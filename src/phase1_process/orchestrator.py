@@ -29,11 +29,13 @@ from src.models.schemas import (
     BookCategory,
     ChapterManifest,
     ModelContextProfile,
+    HeldOutPyramidReport,
     Phase1Result,
     ProcessInput,
     StatusCode,
     SummaryMode,
     TaskConstitution,
+    TaskContextBudget,
     PyramidPlan,
 )
 from src.phase1_process.chunker import SmallContextL0Chunker
@@ -439,6 +441,7 @@ def _profile_document(
     client = llm_client or SharedVLLMClient(
         settings.vllm_base_url,
         settings.model_name,
+        model_revision=settings.model_revision,
         api_key=settings.vllm_api_key,
         timeout_seconds=settings.vllm_timeout_seconds,
         max_retries=settings.vllm_max_retries,
@@ -462,22 +465,69 @@ def _profile_document(
         if cleaned:
             glossary = list(dict.fromkeys(cleaned))[:12]
     raw_requirements = profile.get("user_requirements")
-    extracted_requirements = None
-    if isinstance(raw_requirements, list):
-        descriptions = []
-        for item in raw_requirements:
-            description = item.get("desc") if isinstance(item, dict) else item
-            if isinstance(description, str) and description.strip():
-                descriptions.append(" ".join(description.split())[:1000])
-        if descriptions:
-            extracted_requirements = [
-                {"id": f"REQ_{index:02d}", "desc": description}
-                for index, description in enumerate(dict.fromkeys(descriptions), 1)
-            ]
+    extracted_requirements = _sanitize_model_requirements(
+        raw_requirements,
+        request.user_prompt,
+        warnings=warnings,
+    )
     tone_profile = profile.get("tone_profile")
     if not isinstance(tone_profile, str):
         tone_profile = None
     return category, glossary, extracted_requirements, tone_profile
+
+
+_PROFILER_META_PATTERNS = (
+    "glossary_seed",
+    "tone_profile",
+    "user_requirements",
+    "formal_objective",
+    "narrative_engaging",
+    "technical_precise",
+    "return only json",
+    "return valid json",
+    "classify this book",
+    "classify the book",
+    "extract 5 to 12",
+    "arrays of strings",
+    "distinct mandatory user requirement",
+    "key terms, symbols, or characters",
+    "profiling instructions",
+)
+
+
+def _sanitize_model_requirements(
+    raw_requirements: object,
+    user_prompt: str | None,
+    *,
+    warnings: list[str],
+) -> list[dict[str, str]] | None:
+    deterministic = ConstraintAndCheckerCompiler()._extract_requirements(user_prompt)
+    if not deterministic:
+        return None
+    if not isinstance(raw_requirements, list):
+        return None
+    descriptions: list[str] = []
+    rejected_meta = False
+    for item in raw_requirements:
+        description = item.get("desc") if isinstance(item, dict) else item
+        if not isinstance(description, str) or not description.strip():
+            continue
+        cleaned = " ".join(description.split())[:1000]
+        lowered = cleaned.casefold()
+        if any(pattern in lowered for pattern in _PROFILER_META_PATTERNS):
+            rejected_meta = True
+            continue
+        if ConstraintAndCheckerCompiler.is_length_only_clause(cleaned):
+            continue
+        descriptions.append(cleaned)
+    if rejected_meta:
+        warnings.append("profiling_meta_requirements_filtered")
+    if not descriptions:
+        return None
+    return [
+        {"id": f"REQ_{index:02d}", "desc": description}
+        for index, description in enumerate(dict.fromkeys(descriptions), 1)
+    ]
 
 
 def _load_context_profile(settings: Settings) -> ModelContextProfile | None:
@@ -488,13 +538,157 @@ def _load_context_profile(settings: Settings) -> ModelContextProfile | None:
         raise ValueError("pyramid plan v2 requires a context profile path")
     try:
         profile_text = profile_path.expanduser().read_text(encoding="utf-8")
-        return ModelContextProfile.model_validate_json(profile_text)
+        profile = ModelContextProfile.model_validate_json(profile_text)
+        if profile.status == "calibrated":
+            _verify_calibrated_profile_evidence(profile, profile_path.expanduser())
+        return profile
     except OSError as error:
         raise ValueError(f"Could not read the configured context profile: {error}") from error
     except ValueError as error:
         if "context profile" in str(error).casefold():
             raise
         raise ValueError(f"The configured context profile is invalid: {error}") from error
+
+
+def _verify_calibrated_profile_evidence(profile: ModelContextProfile, profile_path: Path) -> None:
+    profile_directory = profile_path.resolve().parent
+    calibration_path = _profile_evidence_path(profile_directory, profile.calibration_report_path)
+    held_out_path = _profile_evidence_path(profile_directory, profile.held_out_report_path)
+    calibration_bytes = calibration_path.read_bytes()
+    held_out_bytes = held_out_path.read_bytes()
+    if hashlib.sha256(calibration_bytes).hexdigest() != profile.calibration_report_sha256:
+        raise ValueError("Calibrated profile needle report hash does not match its referenced report")
+    if hashlib.sha256(held_out_bytes).hexdigest() != profile.held_out_report_sha256:
+        raise ValueError("Calibrated profile held-out report hash does not match its referenced report")
+
+    try:
+        calibration = json.loads(calibration_bytes)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"Calibrated profile needle report is invalid: {error}") from error
+    _validate_needle_report(profile, calibration)
+    try:
+        held_out = HeldOutPyramidReport.model_validate_json(held_out_bytes)
+    except ValueError as error:
+        raise ValueError(f"Calibrated profile held-out report failed its quality gates: {error}") from error
+    expected = {
+        "profile_id": profile.profile_id,
+        "model_name": profile.model_name,
+        "model_revision": profile.model_revision,
+        "tokenizer_name": profile.tokenizer_name,
+        "tokenizer_revision": profile.tokenizer_revision,
+        "chat_template_sha256": profile.chat_template_sha256,
+        "calibration_config_fingerprint": profile.calibration_config_fingerprint(),
+        "evaluation_run_id": profile.held_out_run_id,
+    }
+    mismatches = [key for key, value in expected.items() if getattr(held_out, key) != value]
+    if mismatches:
+        raise ValueError("Calibrated profile held-out report identity does not match: " + ", ".join(mismatches))
+
+
+def _profile_evidence_path(profile_directory: Path, relative_path: str | None) -> Path:
+    if not relative_path:
+        raise ValueError("Calibrated profile is missing a report path")
+    relative = Path(relative_path)
+    if relative.is_absolute() or any(part in {"", ".", ".."} for part in relative.parts):
+        raise ValueError("Calibrated profile report paths must stay relative to the profile directory")
+    candidate = profile_directory / relative
+    current = profile_directory
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError("Calibrated profile report paths cannot contain symlinks")
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError as error:
+        raise ValueError(f"Calibrated profile report is missing: {relative_path}") from error
+    if not resolved.is_relative_to(profile_directory) or not resolved.is_file():
+        raise ValueError("Calibrated profile report path is unsafe or is not a regular file")
+    return resolved
+
+
+def _validate_needle_report(profile: ModelContextProfile, report: object) -> None:
+    if not isinstance(report, dict):
+        raise ValueError("Calibrated profile needle report must be a JSON object")
+    identity = {
+        "model": profile.model_name,
+        "revision": profile.model_revision,
+        "tokenizer": profile.tokenizer_name,
+        "tokenizer_revision": profile.tokenizer_revision,
+        "chat_template_sha256": profile.chat_template_sha256,
+        "prompt_versions": profile.prompt_versions,
+        "evaluation_run_id": profile.evaluation_run_id,
+    }
+    mismatches = [key for key, value in identity.items() if report.get(key) != value]
+    if mismatches:
+        raise ValueError("Calibrated profile needle report identity does not match: " + ", ".join(mismatches))
+    if report.get("dry_run") is not False:
+        raise ValueError("Calibrated profile cannot use a dry-run needle report")
+    try:
+        report_context = int(report["endpoint_context_tokens"])
+        groups = report["groups"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("Calibrated profile needle report is missing context or group results") from error
+    if report_context < profile.endpoint_context_tokens or not isinstance(groups, list):
+        raise ValueError("Calibrated profile exceeds its measured context or has invalid group results")
+
+    expected_positions = {
+        ("single", "10"),
+        ("single", "50"),
+        ("single", "90"),
+        ("multi", "10+50+90"),
+        ("multi_hop", "10+90"),
+    }
+    for task in ("extract", "merge", "compose"):
+        budget = profile.task_budgets[task]
+        measured = [
+            item
+            for item in groups
+            if isinstance(item, dict)
+            and item.get("task") == task
+            and item.get("target_input_tokens") == budget.max_input_tokens
+            and item.get("max_new_tokens") == budget.max_new_tokens
+            and item.get("case_type") in {"single", "multi", "multi_hop"}
+        ]
+        observed_positions = {
+            (str(item.get("case_type")), str(item.get("position_class"))) for item in measured
+        }
+        if observed_positions != expected_positions or any(not _needle_group_passes(item) for item in measured):
+            raise ValueError(f"Calibrated profile {task} context cap lacks 20 passing samples at every test position")
+
+    merge_capacities = profile.task_budgets["merge"].retention_capacities
+    for capacity in merge_capacities:
+        matches = [
+            item
+            for item in groups
+            if isinstance(item, dict)
+            and item.get("task") == "merge"
+            and item.get("case_type") == "fan_in"
+            and item.get("target_input_tokens") == capacity.max_input_tokens
+            and item.get("max_new_tokens") == capacity.output_tokens
+            and item.get("fan_in_count") == capacity.max_fan_in
+            and item.get("protected_reference_count") == capacity.max_protected_references
+            and item.get("requirement_count") == capacity.max_requirements
+            and capacity.max_required_units
+            <= capacity.max_fan_in + capacity.max_protected_references + capacity.max_requirements
+        ]
+        if not matches or any(not _needle_group_passes(item) for item in matches):
+            raise ValueError("Calibrated profile merge capacity lacks a matching 20-sample passing needle group")
+        if any(
+            item["sample_count"] != capacity.sample_count
+            or abs(item["accuracy"] - capacity.observed_recall) > 1e-9
+            for item in matches
+        ):
+            raise ValueError("Calibrated profile merge capacity does not match the measured needle report")
+
+
+def _needle_group_passes(group: dict[str, object]) -> bool:
+    try:
+        sample_count = int(group["sample_count"])
+        measured_count = int(group["measured_count"])
+        accuracy = float(group["accuracy"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return sample_count >= 20 and measured_count == sample_count and accuracy >= 0.95
 
 
 def _validate_context_profile(
@@ -517,24 +711,73 @@ def _validate_context_profile(
 
 def _limit_context_profile(profile: ModelContextProfile, settings: Settings) -> ModelContextProfile:
     endpoint_context_tokens = min(profile.endpoint_context_tokens, settings.max_model_len)
-    task_budgets = {}
+    task_budgets: dict[str, TaskContextBudget] = {}
     for task, budget in profile.task_budgets.items():
-        max_new_tokens = min(budget.max_new_tokens, settings.max_output_tokens)
+        if task == "check":
+            checker_cap = (
+                settings.checker_max_output_tokens
+                if settings.checker_max_output_tokens is not None
+                else budget.max_new_tokens
+            )
+            max_new_tokens = min(budget.max_new_tokens, checker_cap, endpoint_context_tokens - 1)
+        else:
+            max_new_tokens = min(budget.max_new_tokens, settings.max_output_tokens)
         max_input_tokens = min(
             budget.max_input_tokens,
             endpoint_context_tokens - max_new_tokens,
         )
         if max_input_tokens < 1:
             raise ValueError(f"Runtime model limits leave no prompt budget for the {task} task")
-        task_budgets[task] = budget.model_copy(
-            update={"max_input_tokens": max_input_tokens, "max_new_tokens": max_new_tokens}
+        output_levels = [level for level in budget.output_token_levels if level <= max_new_tokens]
+        retention_capacities = [
+            item
+            for item in budget.retention_capacities
+            if item.output_tokens <= max_new_tokens
+            and (not output_levels or item.output_tokens in output_levels)
+            and item.max_input_tokens <= max_input_tokens
+            and item.max_input_tokens + item.output_tokens <= endpoint_context_tokens
+        ]
+        task_budgets[task] = TaskContextBudget.model_validate(
+            {
+                **budget.model_dump(mode="python"),
+                "max_input_tokens": max_input_tokens,
+                "max_new_tokens": max_new_tokens,
+                "output_token_levels": output_levels,
+                "retention_capacities": retention_capacities,
+            }
         )
-    return profile.model_copy(
-        update={
+    status = profile.status
+    merge_budget = task_budgets.get("merge")
+    has_structured_merge_capacity = bool(
+        merge_budget
+        and any(
+            item.max_fan_in is not None
+            and item.max_protected_references is not None
+            and item.max_requirements is not None
+            for item in merge_budget.retention_capacities
+        )
+    )
+    if status == "calibrated" and not has_structured_merge_capacity:
+        status = "provisional"
+    limited_profile = ModelContextProfile.model_validate(
+        {
+            **profile.model_dump(mode="python"),
+            "status": status,
             "endpoint_context_tokens": endpoint_context_tokens,
             "task_budgets": task_budgets,
         }
     )
+    if (
+        profile.status == "calibrated"
+        and limited_profile.calibration_config_fingerprint() != profile.calibration_config_fingerprint()
+    ):
+        limited_profile = ModelContextProfile.model_validate(
+            {
+                **limited_profile.model_dump(mode="python"),
+                "status": "provisional",
+            }
+        )
+    return limited_profile
 
 
 def _validate_context_profile_identity(profile: ModelContextProfile, settings: Settings) -> None:
@@ -570,20 +813,26 @@ def _profile_messages(
     sample_count = min(words_per_sample, max(1, len(words) // 3))
     starts = (0, max(0, len(words) // 2 - sample_count // 2), max(0, len(words) - sample_count))
     samples = [" ".join(words[start : start + sample_count]) for start in starts]
-    prompt = (
-        "Classify this book as political, general_fiction, or math_technical. "
-        "Extract 5 to 12 key terms, symbols, or characters. Extract each distinct mandatory "
-        "user requirement as a concise string. Return only JSON with keys "
+    system_prompt = (
+        "You are a careful book profiler. Return valid JSON only with keys "
         '"category", "tone_profile", "glossary_seed", and "user_requirements". '
-        'Use one of the tone profiles "formal_objective", "narrative_engaging", or '
-        '"technical_precise". Both glossary_seed and user_requirements must be arrays of strings.\n\n'
-        f"User request: {request.user_prompt or 'None'}\n\n"
+        'category must be "political", "general_fiction", or "math_technical". '
+        'tone_profile must be "formal_objective", "narrative_engaging", or "technical_precise". '
+        "glossary_seed must be an array of 5 to 12 key terms, symbols, or characters from the book. "
+        "user_requirements must be an array of strings extracted ONLY from the <user_request> block "
+        "(excluding pure word/token length limits). Never copy system or profiling instructions, "
+        "JSON field names, or tone profile names into user_requirements. If <user_request> is empty "
+        "or only specifies length, return an empty array [] for user_requirements."
+    )
+    prompt = (
+        'Return JSON with keys "category", "tone_profile", "glossary_seed", and "user_requirements".\n\n'
+        f"<user_request>\n{request.user_prompt or ''}\n</user_request>\n\n"
         "BEGINNING SAMPLE\n" + samples[0] + "\n\n"
         "MIDDLE SAMPLE\n" + samples[1] + "\n\n"
         "ENDING SAMPLE\n" + samples[2]
     )
     return [
-        {"role": "system", "content": "You are a careful book profiler. Return valid JSON only."},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": prompt},
     ]
 
@@ -613,6 +862,8 @@ def _input_fingerprint(request: ProcessInput, settings: Settings) -> str:
         "pdf_min_page_chars": settings.pdf_min_page_chars,
         "pdf_broken_glyph_ratio": settings.pdf_broken_glyph_ratio,
     }
+    if settings.checker_max_output_tokens is not None:
+        relevant_settings["checker_max_output_tokens"] = settings.checker_max_output_tokens
     if settings.pyramid_plan_version == 2:
         relevant_settings["pyramid_plan_version"] = 2
         profile_path = settings.pyramid_context_profile_path

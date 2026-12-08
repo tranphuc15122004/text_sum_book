@@ -20,3 +20,6 @@ def test_context_evaluation_cli_help_runs_from_repository_root() -> None:
     assert result.returncode == 0, result.stderr
     assert "context-retrieval checks" in result.stdout
     assert "--dry-run" in result.stdout
+    assert "--merge-fan-in-sizes" in result.stdout
+    assert "--protected-reference-counts" in result.stdout
+    assert "--requirement-counts" in result.stdout

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import hashlib
 from typing import Any, Protocol, Sequence
 
 from src.config.settings import Settings
@@ -24,8 +25,19 @@ class TokenBudgetError(ValueError):
 
 
 class HuggingFaceTokenCounter:
-    def __init__(self, tokenizer: Tokenizer) -> None:
+    def __init__(
+        self,
+        tokenizer: Tokenizer,
+        *,
+        tokenizer_name: str | None = None,
+        tokenizer_revision: str | None = None,
+    ) -> None:
         self.tokenizer = tokenizer
+        self.tokenizer_name = tokenizer_name
+        self.tokenizer_revision = tokenizer_revision
+        self.chat_template_sha256 = hashlib.sha256(
+            str(getattr(tokenizer, "chat_template", None) or "unavailable-template").encode("utf-8")
+        ).hexdigest()
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "HuggingFaceTokenCounter":
@@ -36,7 +48,11 @@ class HuggingFaceTokenCounter:
             revision=settings.tokenizer_revision,
             local_files_only=settings.offline or settings.local_files_only,
         )
-        return cls(tokenizer)
+        return cls(
+            tokenizer,
+            tokenizer_name=settings.tokenizer_name,
+            tokenizer_revision=settings.tokenizer_revision,
+        )
 
     def count_text(self, text: str) -> int:
         return len(self.tokenizer.encode(text, add_special_tokens=False))

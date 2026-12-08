@@ -1,3 +1,5 @@
+import json
+import hashlib
 import pytest
 from pydantic import ValidationError
 
@@ -13,6 +15,7 @@ from src.models.schemas import (
     PyramidExecutionPlan,
     PyramidNodePlan,
     PyramidPlan,
+    RetentionCapacity,
     StatusCode,
     SummaryMode,
     TaskConstitution,
@@ -21,8 +24,9 @@ from src.models.schemas import (
 from src.config.settings import DEFAULT_QWEN3_REVISION, Settings
 from src.llm.pyramid_prompts import PyramidPromptBuilder
 from src.memory.static_memory import StaticMemoryManager
-from src.phase1_process.orchestrator import process_document
+from src.phase1_process.orchestrator import _limit_context_profile, _load_context_profile, process_document
 from src.phase2_summary.orchestrator import SummaryOrchestrator
+from src.phase2_summary.quality import SummaryCheckReport
 from src.phase2_summary.pyramid_executor import SummaryExecutionError
 from src.phase1_process.constraint_compiler import ConstraintAndCheckerCompiler
 from src.phase1_process.pyramid_planner import AdaptivePyramidPlanner, PyramidPlanningError
@@ -98,6 +102,209 @@ def test_context_profile_rejects_calibrated_profile_without_task_budgets():
         )
 
 
+def _calibrated_profile_data(*, sample_count: int = 20, observed_recall: float = 0.95):
+    profile = _profile()
+    budgets = dict(profile.task_budgets)
+    budgets["merge"] = TaskContextBudget(
+        max_input_tokens=900,
+        max_new_tokens=256,
+        output_token_levels=[128, 256],
+        retention_capacities=[
+            RetentionCapacity(
+                max_input_tokens=512,
+                max_required_units=4,
+                output_tokens=128,
+                observed_recall=observed_recall,
+                sample_count=sample_count,
+                max_fan_in=2,
+                max_protected_references=1,
+                max_requirements=1,
+            )
+        ],
+    )
+    return {
+        **profile.model_dump(mode="python"),
+        "status": "calibrated",
+        "evaluation_run_id": "needle-seed-42",
+        "held_out_run_id": "held-out-run-01",
+        "calibration_report_path": "needle.summary.json",
+        "calibration_report_sha256": "a" * 64,
+        "held_out_report_path": "held_out.json",
+        "held_out_report_sha256": "b" * 64,
+        "task_budgets": budgets,
+    }
+
+
+def test_calibrated_profile_requires_twenty_successful_samples_per_retention_capacity():
+    with pytest.raises(ValidationError, match="20"):
+        ModelContextProfile.model_validate(_calibrated_profile_data(sample_count=19))
+
+    valid = ModelContextProfile.model_validate(_calibrated_profile_data(sample_count=20))
+
+    assert valid.status == "calibrated"
+
+
+def test_calibrated_profile_requires_evaluation_and_held_out_report_references():
+    profile_data = _calibrated_profile_data()
+    profile_data["held_out_report_sha256"] = None
+
+    with pytest.raises(ValidationError, match="held_out_report"):
+        ModelContextProfile.model_validate(profile_data)
+
+
+def test_legacy_v2_plan_fingerprint_remains_valid_after_optional_profile_fields_are_added():
+    profile = _profile()
+    legacy_profile = profile.model_dump(mode="json")
+    for budget in legacy_profile["task_budgets"].values():
+        budget.pop("output_token_levels")
+        budget.pop("retention_capacities")
+    for field in (
+        "held_out_run_id",
+        "calibration_report_path",
+        "calibration_report_sha256",
+        "held_out_report_path",
+        "held_out_report_sha256",
+    ):
+        legacy_profile.pop(field)
+    legacy_fingerprint = hashlib.sha256(
+        json.dumps(legacy_profile, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    plan_data = {
+        "mode": SummaryMode.BOOK_STRUCTURE,
+        "profile": legacy_profile,
+        "profile_fingerprint": legacy_fingerprint,
+        "source_chunk_ids": [],
+        "nodes": [],
+        "output_node_ids": [],
+    }
+
+    restored = PyramidPlan.model_validate(plan_data)
+
+    assert restored.profile_fingerprint == legacy_fingerprint
+    assert PyramidPlan.model_validate_json(restored.model_dump_json()).profile_fingerprint == legacy_fingerprint
+
+
+def test_context_profile_load_verifies_calibration_and_held_out_reports(tmp_path):
+    profile_data = _calibrated_profile_data()
+    profile = ModelContextProfile.model_validate(profile_data)
+    expected_positions = [
+        ("single", "10"),
+        ("single", "50"),
+        ("single", "90"),
+        ("multi", "10+50+90"),
+        ("multi_hop", "10+90"),
+    ]
+    groups = [
+        {
+            "task": task,
+            "target_input_tokens": budget.max_input_tokens,
+            "max_new_tokens": budget.max_new_tokens,
+            "case_type": case_type,
+            "position_class": position,
+            "fan_in_count": 1,
+            "protected_reference_count": 0,
+            "requirement_count": 0,
+            "sample_count": 20,
+            "measured_count": 20,
+            "accuracy": 0.95,
+        }
+        for task in ("extract", "merge", "compose")
+        for budget in [profile.task_budgets[task]]
+        for case_type, position in expected_positions
+    ]
+    groups.append(
+        {
+            "task": "merge",
+            "target_input_tokens": 512,
+            "max_new_tokens": 128,
+            "case_type": "fan_in",
+            "position_class": "2+p1+r1",
+            "fan_in_count": 2,
+            "protected_reference_count": 1,
+            "requirement_count": 1,
+            "sample_count": 20,
+            "measured_count": 20,
+            "accuracy": 0.95,
+        }
+    )
+    needle_report = {
+        "model": profile.model_name,
+        "revision": profile.model_revision,
+        "tokenizer": profile.tokenizer_name,
+        "tokenizer_revision": profile.tokenizer_revision,
+        "chat_template_sha256": profile.chat_template_sha256,
+        "prompt_versions": profile.prompt_versions,
+        "evaluation_run_id": profile.evaluation_run_id,
+        "endpoint_context_tokens": profile.endpoint_context_tokens,
+        "dry_run": False,
+        "groups": groups,
+    }
+    held_out_report = {
+        "schema_version": 1,
+        "status": "passed",
+        "profile_id": profile.profile_id,
+        "model_name": profile.model_name,
+        "model_revision": profile.model_revision,
+        "tokenizer_name": profile.tokenizer_name,
+        "tokenizer_revision": profile.tokenizer_revision,
+        "chat_template_sha256": profile.chat_template_sha256,
+        "calibration_config_fingerprint": profile.calibration_config_fingerprint(),
+        "evaluation_run_id": profile.held_out_run_id,
+        "groups": [
+            {
+                "genre": genre,
+                "sample_count": 20,
+                "required_idea_recall": 0.92,
+                "best_baseline_recall": 0.93,
+                "critical_failures": 0,
+            }
+            for genre in ("general_fiction", "political", "math_technical")
+        ],
+    }
+    calibration_bytes = json.dumps(needle_report).encode("utf-8")
+    held_out_bytes = json.dumps(held_out_report).encode("utf-8")
+    profile_data.update(
+        {
+            "calibration_report_sha256": hashlib.sha256(calibration_bytes).hexdigest(),
+            "held_out_report_sha256": hashlib.sha256(held_out_bytes).hexdigest(),
+        }
+    )
+    profile_path = tmp_path / "context_profile.json"
+    profile_path.write_text(ModelContextProfile.model_validate(profile_data).model_dump_json(), encoding="utf-8")
+    (tmp_path / "needle.summary.json").write_bytes(calibration_bytes)
+    (tmp_path / "held_out.json").write_bytes(held_out_bytes)
+
+    settings = Settings(pyramid_plan_version=2, pyramid_context_profile_path=profile_path)
+
+    assert _load_context_profile(settings).status == "calibrated"
+
+    changed_context_profile = {
+        **profile_data,
+        "endpoint_context_tokens": profile.endpoint_context_tokens - 1,
+    }
+    profile_path.write_text(
+        ModelContextProfile.model_validate(changed_context_profile).model_dump_json(), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="calibration_config_fingerprint"):
+        _load_context_profile(settings)
+
+    profile_path.write_text(ModelContextProfile.model_validate(profile_data).model_dump_json(), encoding="utf-8")
+
+    incomplete_held_out = {**held_out_report, "groups": held_out_report["groups"][:2]}
+    incomplete_bytes = json.dumps(incomplete_held_out).encode("utf-8")
+    (tmp_path / "held_out.json").write_bytes(incomplete_bytes)
+    profile_data["held_out_report_sha256"] = hashlib.sha256(incomplete_bytes).hexdigest()
+    profile_path.write_text(ModelContextProfile.model_validate(profile_data).model_dump_json(), encoding="utf-8")
+    with pytest.raises(ValueError, match="exactly one group for each required quality category"):
+        _load_context_profile(settings)
+
+    (tmp_path / "held_out.json").write_text(json.dumps({**held_out_report, "status": "failed"}), encoding="utf-8")
+    profile_data["held_out_report_sha256"] = hashlib.sha256((tmp_path / "held_out.json").read_bytes()).hexdigest()
+    profile_path.write_text(ModelContextProfile.model_validate(profile_data).model_dump_json(), encoding="utf-8")
+    with pytest.raises(ValueError, match="held-out report failed its quality gates"):
+        _load_context_profile(settings)
+
+
 def test_pyramid_plan_derives_merge_depth_when_omitted():
     plan = PyramidPlan(
         mode=SummaryMode.QUICK_OVERVIEW,
@@ -142,6 +349,144 @@ def test_execution_plan_derives_and_validates_merge_depth():
                 )
             ],
         )
+
+
+def test_task_budget_keeps_measured_output_ladder_and_retention_limits():
+    budget = TaskContextBudget(
+        max_input_tokens=1200,
+        max_new_tokens=512,
+        output_token_levels=[128, 256, 512],
+        retention_capacities=[
+            RetentionCapacity(
+                max_input_tokens=1024,
+                max_required_units=8,
+                output_tokens=256,
+                observed_recall=0.97,
+                sample_count=40,
+            )
+        ],
+    )
+
+    assert budget.output_token_levels == [128, 256, 512]
+    assert budget.retention_capacities[0].max_required_units == 8
+
+
+def test_task_budget_rejects_unmeasured_output_levels_above_the_task_cap():
+    with pytest.raises(ValidationError, match="output token levels"):
+        TaskContextBudget(
+            max_input_tokens=1200,
+            max_new_tokens=256,
+            output_token_levels=[128, 512],
+        )
+
+
+def test_runtime_profile_limits_filter_out_unavailable_measured_capacities():
+    profile = ModelContextProfile(
+        profile_id="calibrated-runtime-limit",
+        status="calibrated",
+        model_name="Qwen/Qwen3-4B",
+        model_revision="rev",
+        tokenizer_name="Qwen/Qwen3-4B",
+        tokenizer_revision="rev",
+        chat_template_sha256="a" * 64,
+        endpoint_context_tokens=2048,
+        prompt_versions={"extract": "extract_v1", "merge": "merge_v2", "compose": "compose_v3"},
+        task_budgets={
+            task: TaskContextBudget(
+                max_input_tokens=900,
+                max_new_tokens=512,
+                output_token_levels=[128, 256, 512],
+                retention_capacities=(
+                    [
+                        RetentionCapacity(
+                            max_input_tokens=512,
+                            max_required_units=2,
+                            output_tokens=128,
+                            observed_recall=0.98,
+                            sample_count=40,
+                            max_fan_in=8,
+                            max_protected_references=2,
+                            max_requirements=2,
+                        ),
+                        RetentionCapacity(
+                            max_input_tokens=700,
+                            max_required_units=4,
+                            output_tokens=256,
+                            observed_recall=0.96,
+                            sample_count=40,
+                            max_fan_in=8,
+                            max_protected_references=2,
+                            max_requirements=4,
+                        ),
+                        RetentionCapacity(
+                            max_input_tokens=900,
+                            max_required_units=8,
+                            output_tokens=512,
+                            observed_recall=0.98,
+                            sample_count=40,
+                            max_fan_in=8,
+                            max_protected_references=4,
+                            max_requirements=8,
+                        ),
+                    ]
+                    if task == "merge"
+                    else []
+                ),
+            )
+            for task in ("extract", "merge", "compose")
+        },
+        evaluation_run_id="needle-seed-42",
+        held_out_run_id="held-out-run-01",
+        calibration_report_path="needle.summary.json",
+        calibration_report_sha256="c" * 64,
+        held_out_report_path="held_out.json",
+        held_out_report_sha256="d" * 64,
+    )
+
+    limited = _limit_context_profile(
+        profile,
+        Settings(max_model_len=1024, max_output_tokens=256),
+    )
+    unchanged = _limit_context_profile(
+        profile,
+        Settings(max_model_len=2048, max_output_tokens=512),
+    )
+
+    merge_budget = limited.task_budgets["merge"]
+    assert limited.status == "provisional"
+    assert unchanged.status == "calibrated"
+    assert merge_budget.max_new_tokens == 256
+    assert merge_budget.max_input_tokens == 768
+    assert merge_budget.output_token_levels == [128, 256]
+    assert [item.output_tokens for item in merge_budget.retention_capacities] == [128, 256]
+    assert all(item.max_input_tokens <= 768 for item in merge_budget.retention_capacities)
+
+    budgets_without_runtime_capacity = dict(profile.task_budgets)
+    budgets_without_runtime_capacity["merge"] = TaskContextBudget(
+        max_input_tokens=900,
+        max_new_tokens=512,
+        output_token_levels=[512],
+        retention_capacities=[
+            RetentionCapacity(
+                max_input_tokens=900,
+                max_required_units=8,
+                output_tokens=512,
+                observed_recall=0.98,
+                sample_count=40,
+                max_fan_in=8,
+                max_protected_references=4,
+                max_requirements=8,
+            )
+        ],
+    )
+    no_measured_runtime_capacity = profile.model_copy(update={"task_budgets": budgets_without_runtime_capacity})
+
+    demoted = _limit_context_profile(
+        no_measured_runtime_capacity,
+        Settings(max_model_len=1024, max_output_tokens=256),
+    )
+
+    assert demoted.status == "provisional"
 
 
 def test_merge_prompt_bounds_large_reference_lists_while_preserving_metadata_notice():
@@ -617,6 +962,28 @@ def test_process_v2_rejects_a_profile_with_stale_prompt_versions_before_reading_
     assert "stale" in (result.error_message or "")
 
 
+def test_summary_rejects_runtime_tokenizer_template_that_differs_from_process_profile():
+    profile = _profile().model_copy(
+        update={
+            "model_revision": DEFAULT_QWEN3_REVISION,
+            "tokenizer_revision": DEFAULT_QWEN3_REVISION,
+            "chat_template_sha256": "a" * 64,
+        }
+    )
+
+    class RuntimeCounter:
+        tokenizer_name = "Qwen/Qwen3-4B"
+        tokenizer_revision = DEFAULT_QWEN3_REVISION
+        chat_template_sha256 = "b" * 64
+
+    class RuntimeClient:
+        model = "Qwen/Qwen3-4B"
+        model_revision = DEFAULT_QWEN3_REVISION
+
+    with pytest.raises(SummaryExecutionError, match="chat_template_sha256"):
+        SummaryOrchestrator._validate_runtime_identity(profile, RuntimeCounter(), RuntimeClient())
+
+
 def test_process_v2_publishes_valid_plan_and_manifest(tmp_path):
     source = tmp_path / "book.txt"
     source.write_text(("A chapter explains its central idea with examples and evidence. " * 40), encoding="utf-8")
@@ -697,9 +1064,225 @@ def test_process_v2_publishes_valid_plan_and_manifest(tmp_path):
     assert (result.job_dir / "pyramid/execution_plan.json").is_file()
     assert (result.job_dir / "pyramid/L4_drafts/L4_draft_v1.md").is_file()
     updated_ledger = StaticMemoryManager.read_frontmatter(result.job_dir / "00_ACTIVE_LEDGER.md")
-    assert updated_ledger["current_seam"] == "SUMMARY_TO_FINISH"
-    assert updated_ledger["summary_state"] == "completed_with_warning"
+    assert updated_ledger["current_phase"] == "SUMMARY"
+    assert updated_ledger["current_seam"] == "SUMMARY_REVIEW"
+    assert updated_ledger["summary_state"] == "needs_review"
     assert updated_ledger["summary_status_code"] == 3
+    report_path = result.job_dir / updated_ledger["summary_check_path"]
+    report = SummaryCheckReport.model_validate_json(report_path.read_text(encoding="utf-8"))
+    assert report.verdict == "needs_review"
+    assert report.structure_passed is True
+    assert report.length.actual < report.length.minimum
+    assert report.draft_path == updated_ledger["summary_draft_path"]
+    assert hashlib.sha256((result.job_dir / report.draft_path).read_bytes()).hexdigest() == report.draft_sha256
+    assert hashlib.sha256((result.job_dir / "pyramid/execution_plan.json").read_bytes()).hexdigest() == report.execution_plan_sha256
+
+
+def test_summary_recovers_before_ledger_commit_and_reuses_the_validated_package(tmp_path, monkeypatch):
+    source = tmp_path / "book.txt"
+    source.write_text("A chapter explains its central idea with examples and evidence. " * 40, encoding="utf-8")
+    profile = _profile(input_tokens=1200, output_tokens=256).model_copy(
+        update={
+            "model_revision": DEFAULT_QWEN3_REVISION,
+            "tokenizer_revision": DEFAULT_QWEN3_REVISION,
+        }
+    )
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(profile.model_dump_json(), encoding="utf-8")
+    settings = Settings(
+        jobs_dir=tmp_path / "jobs",
+        offline=True,
+        target_chunk_tokens=128,
+        pyramid_plan_version=2,
+        pyramid_context_profile_path=profile_path,
+    )
+
+    class Counter(WhitespaceCounter):
+        chat_template_sha256 = "a" * 64
+
+    processed = process_document(
+        ProcessInput(
+            job_id="validated-summary",
+            file_path=str(source),
+            mode=SummaryMode.BOOK_STRUCTURE,
+            category_hint=BookCategory.POLITICAL,
+            user_prompt="Summarize around 100 words. Include the central idea.",
+        ),
+        settings=settings,
+        token_counter=Counter(),
+    )
+    assert processed.success, processed.error_message
+
+    class ValidatingClient:
+        def __init__(self):
+            self.calls = 0
+
+        def chat(self, messages, *, max_output_tokens):
+            self.calls += 1
+            system = messages[0]["content"]
+            if "QUALITY_CHECK" in system:
+                payload = json.loads(messages[-1]["content"])
+                source_path = next(
+                    path for path in payload["allowed_source_paths"] if path.startswith("pyramid/L0_chunks/")
+                )
+                requirements = [
+                    {
+                        "requirement_id": item["requirement_id"],
+                        "status": "verified",
+                        "source_refs": [source_path],
+                        "note": "Located in the supplied source evidence.",
+                    }
+                    for item in payload["requirements"]
+                ]
+                source_evidence = next(
+                    item
+                    for item in payload["evidence"]
+                    if item["kind"] == "source_chunk" and item["text"].strip()
+                )
+                reviewed_units = [
+                    {
+                        "unit_id": item["unit_id"],
+                        "draft_quote": item["text"],
+                        "contains_factual_claims": True,
+                    }
+                    for item in payload["review_units"]
+                ]
+                return json.dumps(
+                    {
+                        "reviewed_units": reviewed_units,
+                        "claims": [
+                            {
+                                "draft_unit_id": item["unit_id"],
+                                "claim": item["text"],
+                                "status": "supported",
+                                "evidence": [
+                                    {
+                                        "source_ref": source_evidence["source_path"],
+                                        "quote": source_evidence["text"].strip()[:80],
+                                    }
+                                ],
+                            }
+                            for item in payload["review_units"]
+                        ],
+                        "requirements": requirements,
+                        "verified_sources": [
+                            {
+                                "requirement_id": item["requirement_id"],
+                                "source_path": source_path,
+                                "locator": {"chunk_id": source_path.rsplit("/", 1)[-1].removesuffix(".md")},
+                            }
+                            for item in payload["requirements"]
+                        ],
+                        "findings": [],
+                    }
+                )
+            return " ".join(["A central idea is explained with evidence, examples, and clear consequences for the reader."] * 7)
+
+    client = ValidatingClient()
+    publish = SummaryOrchestrator._mark_summary_published
+
+    def interrupt_before_ledger(*_args):
+        raise RuntimeError("simulated interruption before ledger commit")
+
+    monkeypatch.setattr(SummaryOrchestrator, "_mark_summary_published", staticmethod(interrupt_before_ledger))
+    with pytest.raises(RuntimeError, match="before ledger commit"):
+        SummaryOrchestrator(Counter(), client).run(processed.job_dir)
+    interrupted_ledger = StaticMemoryManager.read_frontmatter(processed.job_dir / "00_ACTIVE_LEDGER.md")
+    assert interrupted_ledger["current_seam"] == "PROCESS_TO_SUMMARY"
+    assert (processed.job_dir / "pyramid/summary_check.json").is_file()
+    prepared_report_path = processed.job_dir / "pyramid/summary_check.json"
+    prepared_report_bytes = prepared_report_path.read_bytes()
+    inconsistent_report = json.loads(prepared_report_bytes)
+    inconsistent_report["findings"].append(
+        {
+            "severity": "blocking",
+            "code": "test_inconsistent_verdict",
+            "message": "A blocking finding cannot coexist with a passing verdict.",
+        }
+    )
+    prepared_report_path.write_text(json.dumps(inconsistent_report), encoding="utf-8")
+    with pytest.raises(SummaryExecutionError, match="check report is invalid"):
+        SummaryOrchestrator(Counter(), client).run(processed.job_dir)
+    prepared_report_path.write_bytes(prepared_report_bytes)
+    calls_before_recovery = client.calls
+
+    monkeypatch.setattr(SummaryOrchestrator, "_mark_summary_published", staticmethod(publish))
+    summary = SummaryOrchestrator(Counter(), client).run(processed.job_dir)
+    assert client.calls == calls_before_recovery
+    assert "## Document" in summary.final_text
+    ledger_path = processed.job_dir / "00_ACTIVE_LEDGER.md"
+    ledger = StaticMemoryManager.read_frontmatter(ledger_path)
+    assert ledger["current_phase"] == "FINISH"
+    assert ledger["current_seam"] == "SUMMARY_TO_FINISH"
+    assert ledger["summary_state"] == "completed_with_warning"
+    report_path = processed.job_dir / ledger["summary_check_path"]
+    report = SummaryCheckReport.model_validate_json(report_path.read_text(encoding="utf-8"))
+    assert report.verdict == "passed_with_warning"
+    assert all(item.status == "verified" for item in report.requirements)
+    assert report.claims
+    assert all(item.status == "supported" and item.evidence for item in report.claims)
+    assert report.verified_sources
+    assert hashlib.sha256((processed.job_dir / report.draft_path).read_bytes()).hexdigest() == report.draft_sha256
+    assert hashlib.sha256((processed.job_dir / "pyramid/execution_plan.json").read_bytes()).hexdigest() == report.execution_plan_sha256
+    assert ledger["summary_check_sha256"] == hashlib.sha256(report_path.read_bytes()).hexdigest()
+
+    report_bytes = report_path.read_bytes()
+    tampered_report = json.loads(report_bytes)
+    warning = next(item for item in tampered_report["findings"] if item["severity"] == "warning")
+    warning["message"] += " edited after publication"
+    report_path.write_text(json.dumps(tampered_report), encoding="utf-8")
+    with pytest.raises(SummaryExecutionError, match="published Summary check report fingerprint"):
+        SummaryOrchestrator(Counter(), client).run(processed.job_dir)
+    report_path.write_bytes(report_bytes)
+
+    first_call_count = client.calls
+    repeated = SummaryOrchestrator(Counter(), client).run(processed.job_dir)
+    assert client.calls == first_call_count
+    assert repeated.final_text == summary.final_text
+    progress = (processed.job_dir / "03_PROGRESS_AND_STRIKES.md").read_text(encoding="utf-8")
+    assert progress.count("## Phase 2 Summary") == 1
+
+    legacy_ledger_path = processed.job_dir / "00_ACTIVE_LEDGER.md"
+    legacy_metadata = StaticMemoryManager.read_frontmatter(legacy_ledger_path)
+    for key in (
+        "summary_check_path",
+        "summary_check_sha256",
+        "summary_draft_path",
+        "summary_verdict",
+        "summary_warning_count",
+    ):
+        legacy_metadata.pop(key, None)
+    legacy_body = SummaryOrchestrator._markdown_body(legacy_ledger_path.read_text(encoding="utf-8"))
+    StaticMemoryManager._write_markdown(legacy_ledger_path, legacy_metadata, legacy_body)
+    (processed.job_dir / "pyramid/summary_check.json").unlink()
+    calls_before_legacy_recheck = client.calls
+    legacy_rechecked = SummaryOrchestrator(Counter(), client).run(processed.job_dir)
+    assert client.calls > calls_before_legacy_recheck
+    assert legacy_rechecked.final_text == summary.final_text
+    ledger = StaticMemoryManager.read_frontmatter(legacy_ledger_path)
+    assert ledger["summary_check_path"] == "pyramid/summary_check.json"
+    report = SummaryCheckReport.model_validate_json(
+        (processed.job_dir / ledger["summary_check_path"]).read_text(encoding="utf-8")
+    )
+    first_call_count = client.calls
+
+    plan = PyramidPlan.model_validate_json(
+        (processed.job_dir / "pyramid/pyramid_plan.json").read_text(encoding="utf-8")
+    )
+    source_chunk_path = processed.job_dir / f"pyramid/L0_chunks/{plan.source_chunk_ids[0]}.md"
+    source_chunk_bytes = source_chunk_path.read_bytes()
+    changed_source = source_chunk_bytes.replace(b"central idea", b"central fact", 1)
+    source_chunk_path.write_bytes(changed_source)
+    with pytest.raises(SummaryExecutionError, match="changed Process handoff"):
+        SummaryOrchestrator(Counter(), client).run(processed.job_dir)
+    source_chunk_path.write_bytes(source_chunk_bytes)
+    assert client.calls == first_call_count
+
+    draft_path = processed.job_dir / report.draft_path
+    draft_path.write_text(draft_path.read_text(encoding="utf-8") + "tampered", encoding="utf-8")
+    with pytest.raises(SummaryExecutionError, match="draft fingerprint"):
+        SummaryOrchestrator(Counter(), client).run(processed.job_dir)
+    assert client.calls == first_call_count
 
 
 @pytest.mark.parametrize("mode", list(SummaryMode))

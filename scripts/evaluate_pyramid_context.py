@@ -36,6 +36,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--input-sizes", default="1024,2048,4096,6144")
     parser.add_argument("--output-sizes", default="256,512")
     parser.add_argument("--tasks", default="extract,merge,compose")
+    parser.add_argument("--merge-fan-in-sizes", default="1,2,4,8")
+    parser.add_argument("--protected-reference-counts", default="0,1")
+    parser.add_argument("--requirement-counts", default="0,1")
     parser.add_argument("--replicas", type=int, default=1)
     parser.add_argument("--confirm", action="store_true", help="run at least 20 independent cases per cell")
     parser.add_argument("--seed", type=int, default=42)
@@ -56,10 +59,26 @@ def _csv_ints(value: str, label: str) -> list[int]:
     return result
 
 
+def _csv_nonnegative_ints(value: str, label: str) -> list[int]:
+    try:
+        result = [int(item.strip()) for item in value.split(",") if item.strip()]
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"{label} must be a comma-separated integer list") from error
+    if not result or any(item < 0 for item in result):
+        raise argparse.ArgumentTypeError(f"{label} values must be non-negative")
+    return result
+
+
 def main() -> int:
     args = _parser().parse_args()
     input_sizes = _csv_ints(args.input_sizes, "input-sizes")
     output_sizes = _csv_ints(args.output_sizes, "output-sizes")
+    merge_fan_in_sizes = _csv_ints(args.merge_fan_in_sizes, "merge-fan-in-sizes")
+    protected_reference_counts = _csv_nonnegative_ints(
+        args.protected_reference_counts,
+        "protected-reference-counts",
+    )
+    requirement_counts = _csv_nonnegative_ints(args.requirement_counts, "requirement-counts")
     tasks = [task.strip() for task in args.tasks.split(",") if task.strip()]
     max_output = max(output_sizes)
     settings = Settings(
@@ -82,6 +101,7 @@ def main() -> int:
         else SharedVLLMClient(
             args.base_url,
             args.model,
+            model_revision=args.revision,
             api_key=args.api_key,
             timeout_seconds=args.timeout,
             max_retries=args.max_retries,
@@ -112,6 +132,9 @@ def main() -> int:
         endpoint_context_tokens=args.endpoint_context,
         seed=args.seed,
         replicas=max(args.replicas, 20) if args.confirm else args.replicas,
+        merge_fan_in_sizes=merge_fan_in_sizes,
+        protected_reference_counts=protected_reference_counts,
+        requirement_counts=requirement_counts,
     )
     result = ContextEvaluationRunner(
         counter,
@@ -136,6 +159,9 @@ def main() -> int:
                 "revision": args.revision,
                 "tokenizer": args.tokenizer,
                 "tokenizer_revision": args.tokenizer_revision,
+                "chat_template_sha256": result.profile.chat_template_sha256,
+                "prompt_versions": result.profile.prompt_versions,
+                "evaluation_run_id": result.profile.evaluation_run_id,
                 "endpoint_context_tokens": args.endpoint_context,
                 "seed": args.seed,
                 "case_count": len(result.records),

@@ -23,6 +23,7 @@ class Settings:
     max_model_len: int = 8192
     target_chunk_tokens: int = 1536
     max_output_tokens: int = 512
+    checker_max_output_tokens: int | None = None
     max_output_words: int = 6000
     pyramid_plan_version: int = 1
     pyramid_context_profile_path: Path | None = None
@@ -42,6 +43,11 @@ class Settings:
             raise ValueError("max_model_len must exceed max_output_tokens")
         if self.max_output_tokens < 1 or self.max_output_words < 1:
             raise ValueError("output token and word limits must be positive")
+        if self.checker_max_output_tokens is not None:
+            if self.checker_max_output_tokens < 1:
+                raise ValueError("checker_max_output_tokens must be positive")
+            if self.max_model_len <= self.checker_max_output_tokens:
+                raise ValueError("max_model_len must exceed checker_max_output_tokens")
         if self.profile_max_prompt_tokens < 1 or self.profile_max_output_tokens < 1:
             raise ValueError("profiling token limits must be positive")
         if self.vllm_max_retries < 0:

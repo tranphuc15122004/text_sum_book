@@ -7,7 +7,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from math import ceil
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 from src.llm.pyramid_prompts import PyramidPromptBuilder
@@ -21,6 +21,7 @@ from src.models.schemas import (
     SectionBudget,
     SummaryMode,
     TaskConstitution,
+    TaskContextBudget,
 )
 
 
@@ -36,6 +37,26 @@ class ChatClient(Protocol):
 
 class SummaryExecutionError(RuntimeError):
     """Raised when a planned node cannot be rendered within its measured token cap."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Generation:
+    text: str
+    finish_reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _MergePromptFit:
+    messages: list[dict[str, str]]
+    input_tokens: int
+    input_cap: int
+    output_tokens: int | None
+    required_units: int
+    decision: str
+
+    @property
+    def fits(self) -> bool:
+        return self.output_tokens is not None and self.input_tokens <= self.input_cap
 
 
 @dataclass(slots=True)
@@ -60,6 +81,7 @@ class _State:
     execution: PyramidExecutionPlan
     output_node_ids: list[str]
     warnings: list[str]
+    runtime_identity: dict[str, str | None]
 
 
 class PyramidExecutor:
@@ -103,6 +125,7 @@ class PyramidExecutor:
             execution=execution,
             output_node_ids=list(plan.output_node_ids),
             warnings=list(plan.warnings),
+            runtime_identity=self._runtime_identity(),
         )
 
         for node in self._topological_nodes(plan):
@@ -113,6 +136,7 @@ class PyramidExecutor:
             if node.node_id == plan.outline_node_id:
                 self._execute_synthesized_sections(output, state)
 
+        self._append_preserved_sources(state)
         final_text = self._assemble(state)
         self._validate_final_text(final_text, state)
         state.execution.nodes = list(state.node_by_id.values())
@@ -154,30 +178,58 @@ class PyramidExecutor:
             if part_count > 1:
                 return self._execute_output_parts(node, part_count, state)
         effective_node = node
-        if node.operation == "extract":
-            messages = self._render_extract(node, state)
-        else:
-            effective_node, messages = self._fit_node(node, state)
-        input_tokens = self.counter.count_messages(messages)
-        input_cap = self._node_input_cap(effective_node, state)
-        if input_tokens > input_cap:
-            raise SummaryExecutionError(
-                f"{effective_node.node_id} prompt uses {input_tokens} tokens, above its {input_cap}-token cap"
-            )
-        fingerprint = self._prompt_fingerprint(effective_node, messages, state)
-        cached = self._read_cached(effective_node, fingerprint, state)
-        if cached is not None:
-            output, metadata = cached
-            state.warnings.append(f"reused_cached_node:{effective_node.node_id}")
-            return output, metadata
+        retry_count = 0
+        while True:
+            if effective_node.operation == "extract":
+                messages = self._render_extract(effective_node, state)
+            else:
+                effective_node, messages = self._fit_node(effective_node, state)
+            input_tokens = self.counter.count_messages(messages)
+            input_cap = self._node_input_cap(effective_node, state)
+            if input_tokens > input_cap:
+                raise SummaryExecutionError(
+                    f"{effective_node.node_id} prompt uses {input_tokens} tokens, above its {input_cap}-token cap"
+                )
+            fingerprint = self._prompt_fingerprint(effective_node, messages, state)
+            cached = self._read_cached(effective_node, fingerprint, state)
+            if cached is not None:
+                output, metadata = cached
+                state.warnings.append(f"reused_cached_node:{effective_node.node_id}")
+                return output, metadata
 
-        try:
-            output = self.client.chat(
-                messages,
-                max_output_tokens=effective_node.reserved_output_tokens,
-            ).strip()
-        except Exception as error:
-            raise SummaryExecutionError(f"model request failed for {effective_node.node_id}: {error}") from error
+            task_name = self._task_name(effective_node)
+            task_budget = state.plan.profile.task_budgets[task_name]
+            generation_limit = effective_node.reserved_output_tokens
+            generation = self._generate(messages, generation_limit)
+            if generation.finish_reason in {"length", "max_tokens"}:
+                retry_limit = task_budget.max_new_tokens
+                if retry_limit <= generation_limit or input_tokens + retry_limit > state.plan.profile.endpoint_context_tokens:
+                    if effective_node.operation == "merge":
+                        effective_node = self._replan_truncated_merge(effective_node, state)
+                        continue
+                    raise SummaryExecutionError(
+                        f"model truncated {effective_node.node_id} and no larger output limit fits the context"
+                    )
+                retry_messages = self._concise_retry_messages(
+                    messages,
+                    retry_limit=retry_limit,
+                    input_cap=min(
+                        input_cap,
+                        state.plan.profile.endpoint_context_tokens - retry_limit,
+                    ),
+                )
+                generation = self._generate(retry_messages, retry_limit)
+                generation_limit = retry_limit
+                retry_count += 1
+                if generation.finish_reason in {"length", "max_tokens"}:
+                    if effective_node.operation != "merge":
+                        raise SummaryExecutionError(
+                            f"model truncated {effective_node.node_id} again at its maximum measured output limit"
+                        )
+                    effective_node = self._replan_truncated_merge(effective_node, state)
+                    continue
+            break
+        output = generation.text.strip()
         if not output:
             raise SummaryExecutionError(f"model returned an empty output for {effective_node.node_id}")
         output_tokens = self.counter.count_text(output)
@@ -189,6 +241,9 @@ class PyramidExecutor:
             "actual_input_tokens": input_tokens,
             "actual_output_tokens": output_tokens,
             "reserved_output_tokens": effective_node.reserved_output_tokens,
+            "generation_output_limit": generation_limit,
+            "generation_retry_count": retry_count,
+            "finish_reason": generation.finish_reason,
             "source_chunk_ids": effective_node.source_chunk_ids,
             "chapter_ids": effective_node.chapter_ids,
             "protected_source_refs": effective_node.protected_source_refs,
@@ -199,6 +254,103 @@ class PyramidExecutor:
             state.warnings.append(f"output_exceeded_reservation:{effective_node.node_id}")
         self._write_node_artifact(effective_node, output, metadata, state.output_dir)
         return output, metadata
+
+    def _replan_truncated_merge(self, node: PyramidNodePlan, state: _State) -> PyramidNodePlan:
+        if len(node.child_ids) < 3:
+            raise SummaryExecutionError(
+                f"model truncated {node.node_id} at the maximum measured output limit and no smaller merge grouping remains"
+            )
+        level = self._next_reduction_level(node, state)
+        max_group_size = max(2, len(node.child_ids) // 2)
+        reduced_children = self._replan_children(
+            node.child_ids,
+            level,
+            state,
+            max_group_size=max_group_size,
+        )
+        if len(reduced_children) >= len(node.child_ids):
+            raise SummaryExecutionError(
+                f"model truncated {node.node_id}; adaptive regrouping could not reduce its child count"
+            )
+        fit = self._merge_prompt_fit(reduced_children, state)
+        if not fit.fits or fit.output_tokens is None:
+            raise SummaryExecutionError(
+                f"model truncated {node.node_id}; regrouped prompt is not supported: {fit.decision}"
+            )
+        state.execution.revision += 1
+        state.execution.replan_reasons.append(
+            f"revision {state.execution.revision}: {node.node_id} was truncated at the maximum measured output; "
+            f"regrouped {len(node.child_ids)} children into {len(reduced_children)}: {fit.decision}"
+        )
+        updated = node.model_copy(
+            update={
+                "child_ids": reduced_children,
+                "input_cap": fit.input_cap,
+                "estimated_input_tokens": fit.input_tokens,
+                "reserved_output_tokens": fit.output_tokens,
+                "estimated_output_tokens": fit.output_tokens,
+                "retention_required_units": fit.required_units,
+                "retention_output_tokens": fit.output_tokens,
+                "retention_decision": fit.decision,
+                "route_reason": f"replanned after output truncation; {fit.decision}",
+            }
+        )
+        updated = self._refresh_aggregates(updated, state)
+        state.node_by_id[updated.node_id] = updated
+        state.execution.nodes = list(state.node_by_id.values())
+        return updated
+
+    @staticmethod
+    def _task_name(node: PyramidNodePlan) -> str:
+        if node.operation == "extract":
+            return "extract"
+        if node.operation == "merge":
+            return "merge"
+        return "compose"
+
+    def _concise_retry_messages(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        retry_limit: int,
+        input_cap: int,
+    ) -> list[dict[str, str]]:
+        target_words = max(40, int(retry_limit * 0.55))
+        guidance = (
+            f"\n\nImportant: Keep your summary concise (under {target_words} words). "
+            "Omit repetitive routine boilerplate and avoid enumerating identical entries one by one; "
+            "preserve only distinct facts, names, dates, numbers, and exact source references."
+        )
+        candidate = list(messages)
+        if candidate and candidate[-1].get("role") == "user":
+            candidate[-1] = {
+                "role": "user",
+                "content": candidate[-1]["content"] + guidance,
+            }
+            if self.counter.count_messages(candidate) <= input_cap:
+                return candidate
+        return messages
+
+    def _generate(self, messages: list[dict[str, str]], max_output_tokens: int):
+        try:
+            chat_result = getattr(self.client, "chat_result", None)
+            if callable(chat_result):
+                result = chat_result(messages, max_output_tokens=max_output_tokens)
+                if not isinstance(result.text, str) or not isinstance(result.finish_reason, str):
+                    raise SummaryExecutionError("model client returned an invalid completion result")
+                if result.finish_reason not in {"stop", "length", "max_tokens"}:
+                    raise SummaryExecutionError(
+                        f"model returned an incomplete completion with finish reason {result.finish_reason!r}"
+                    )
+                return _Generation(result.text, result.finish_reason)
+            text = self.client.chat(messages, max_output_tokens=max_output_tokens)
+            if not isinstance(text, str):
+                raise SummaryExecutionError("model client returned a non-text completion")
+            return _Generation(text, None)
+        except SummaryExecutionError:
+            raise
+        except Exception as error:
+            raise SummaryExecutionError(f"model request failed: {error}") from error
 
     def _output_part_count(self, node: PyramidNodePlan, state: _State) -> int:
         request_cap = state.plan.profile.task_budgets["compose"].max_new_tokens
@@ -293,10 +445,50 @@ class PyramidExecutor:
     def _fit_node(self, node: PyramidNodePlan, state: _State) -> tuple[PyramidNodePlan, list[dict[str, str]]]:
         current = node
         while True:
-            messages = self._render_aggregate(current, current.child_ids, state)
-            input_tokens = self.counter.count_messages(messages)
-            if input_tokens <= self._node_input_cap(current, state):
-                return current, messages
+            if current.operation == "merge":
+                fit = self._merge_prompt_fit(current.child_ids, state)
+                planned_input_cap = min(fit.input_cap, current.input_cap or fit.input_cap)
+                if fit.fits and fit.input_tokens <= planned_input_cap and fit.output_tokens is not None:
+                    current = current.model_copy(
+                        update={
+                            "input_cap": planned_input_cap,
+                            "estimated_input_tokens": fit.input_tokens,
+                            "reserved_output_tokens": fit.output_tokens,
+                            "estimated_output_tokens": fit.output_tokens,
+                            "retention_required_units": fit.required_units,
+                            "retention_output_tokens": fit.output_tokens,
+                            "retention_decision": fit.decision,
+                            "route_reason": f"Summary selected this merge capacity; {fit.decision}",
+                        }
+                    )
+                    current = self._refresh_aggregates(current, state)
+                    state.node_by_id[current.node_id] = current
+                    if not state.plan.profile.task_budgets["merge"].retention_capacities or "provisional fallback" in fit.decision:
+                        state.warnings.append("retention_capacity_unmeasured:merge")
+                    return current, fit.messages
+                messages = fit.messages
+                input_tokens = fit.input_tokens
+                input_cap = planned_input_cap
+            else:
+                messages = self._render_aggregate(current, current.child_ids, state)
+                input_tokens = self.counter.count_messages(messages)
+                input_cap = self._node_input_cap(current, state)
+                if input_tokens <= input_cap:
+                    return current, messages
+            if input_tokens <= input_cap:
+                level = self._next_reduction_level(current, state)
+                reduced_children = self._replan_children(current.child_ids, level, state)
+                if reduced_children == current.child_ids:
+                    raise SummaryExecutionError(f"{current.node_id} cannot be reduced without dropping source content")
+                state.execution.revision += 1
+                state.execution.replan_reasons.append(
+                    f"revision {state.execution.revision}: {current.node_id} has no measured merge capacity for its load"
+                )
+                current = current.model_copy(update={"child_ids": reduced_children})
+                current = self._refresh_aggregates(current, state)
+                state.node_by_id[current.node_id] = current
+                state.execution.nodes = list(state.node_by_id.values())
+                continue
             level = self._next_reduction_level(current, state)
             reduced_children = self._replan_children(current.child_ids, level, state)
             if reduced_children == current.child_ids:
@@ -310,27 +502,42 @@ class PyramidExecutor:
             state.node_by_id[current.node_id] = current
             state.execution.nodes = list(state.node_by_id.values())
 
-    def _replan_children(self, child_ids: list[str], level: int, state: _State) -> list[str]:
+    def _replan_children(
+        self,
+        child_ids: list[str],
+        level: int,
+        state: _State,
+        *,
+        max_group_size: int | None = None,
+    ) -> list[str]:
         budget = state.plan.profile.task_budgets["merge"]
         groups: list[list[str]] = []
         pending: list[str] = []
         for child_id in child_ids:
+            if max_group_size is not None and len(pending) >= max_group_size:
+                groups.append(pending)
+                pending = []
             candidate = pending + [child_id]
+            fit = self._merge_prompt_fit(candidate, state)
             if len(candidate) == 1:
-                if not self._merge_prompt_fits(candidate, state):
+                if not fit.fits:
                     raise SummaryExecutionError(
-                        f"child {child_id} alone exceeds the measured merge prompt cap"
+                        f"child {child_id} alone cannot fit a merge request: {fit.decision}"
                     )
                 pending = candidate
                 continue
-            if self._merge_prompt_fits(candidate, state):
+            if fit.fits:
                 pending = candidate
                 continue
+            state.execution.replan_reasons.append(
+                f"merge grouping kept {pending} together and deferred {child_id}: {fit.decision}"
+            )
             groups.append(pending)
             pending = [child_id]
-            if not self._merge_prompt_fits(pending, state):
+            fit = self._merge_prompt_fit(pending, state)
+            if not fit.fits:
                 raise SummaryExecutionError(
-                    f"child {child_id} alone exceeds the measured merge prompt cap"
+                    f"child {child_id} alone cannot fit a merge request: {fit.decision}"
                 )
         if pending:
             groups.append(pending)
@@ -343,20 +550,13 @@ class PyramidExecutor:
             if len(group) == 1:
                 reduced.extend(group)
                 continue
-            reserve = self._merge_output_reservation(group, budget.max_new_tokens, state)
-            input_cap = min(budget.max_input_tokens, state.plan.profile.endpoint_context_tokens - reserve)
-            children = self._child_payloads(group, state)
+            fit = self._merge_prompt_fit(group, state)
+            if not fit.fits or fit.output_tokens is None:
+                raise SummaryExecutionError(f"adaptive merge group no longer fits: {fit.decision}")
+            reserve = fit.output_tokens
+            input_cap = fit.input_cap
             protected = self._refs(group, state, "protected_source_refs")
             deferred = self._refs(group, state, "deferred_source_refs")
-            messages = self.prompts.build_merge(
-                children,
-                state.constitution,
-                protected_source_refs=protected,
-                deferred_source_refs=deferred,
-            )
-            input_tokens = self.counter.count_messages(messages)
-            if input_tokens > input_cap:
-                raise SummaryExecutionError("adaptive merge group exceeds its measured context cap")
             node_id = f"L{level}_dynamic_merge_{state.execution.revision:02d}_{len(state.node_by_id) + 1:05d}"
             chunk_ids = self._ordered_unique(
                 chunk_id
@@ -381,12 +581,20 @@ class PyramidExecutor:
                     item for member in group for item in state.node_by_id[member].requirement_ids
                 )),
                 input_cap=input_cap,
-                estimated_input_tokens=input_tokens,
+                estimated_input_tokens=fit.input_tokens,
                 reserved_output_tokens=reserve,
                 estimated_output_tokens=reserve,
                 level=level,
-                route_reason="Summary replanned this branch from actual rendered child outputs",
+                route_reason=(
+                    "Summary replanned this branch from actual rendered child outputs; "
+                    f"{fit.decision}"
+                ),
+                retention_required_units=fit.required_units,
+                retention_output_tokens=reserve,
+                retention_decision=fit.decision,
             )
+            if not budget.retention_capacities or "provisional fallback" in fit.decision:
+                state.warnings.append("retention_capacity_unmeasured:merge")
             state.node_by_id[node_id] = node
             state.execution.nodes.append(node)
             output, metadata = self._execute_node(node, state)
@@ -396,21 +604,105 @@ class PyramidExecutor:
             reduced.append(node_id)
         return reduced
 
-    def _merge_prompt_fits(self, child_ids: list[str], state: _State) -> bool:
+    def _merge_prompt_fit(self, child_ids: list[str], state: _State) -> _MergePromptFit:
         budget = state.plan.profile.task_budgets["merge"]
-        reserve = self._merge_output_reservation(child_ids, budget.max_new_tokens, state)
-        input_cap = min(budget.max_input_tokens, state.plan.profile.endpoint_context_tokens - reserve)
         messages = self.prompts.build_merge(
             self._child_payloads(child_ids, state),
             state.constitution,
             protected_source_refs=self._refs(child_ids, state, "protected_source_refs"),
             deferred_source_refs=self._refs(child_ids, state, "deferred_source_refs"),
         )
-        return self.counter.count_messages(messages) <= input_cap
+        input_tokens = self.counter.count_messages(messages)
+        required_units = self._required_information_units(child_ids, state)
+        if budget.retention_capacities:
+            measured = [
+                item
+                for item in budget.retention_capacities
+                if item.max_input_tokens >= input_tokens
+                and item.max_required_units >= required_units
+                and item.max_fan_in is not None
+                and item.max_fan_in >= len(child_ids)
+                and item.max_protected_references is not None
+                and item.max_protected_references >= len(self._refs(child_ids, state, "protected_source_refs"))
+                and item.max_requirements is not None
+                and item.max_requirements >= len(self._refs(child_ids, state, "requirement_ids"))
+                and item.observed_recall >= 0.95
+            ]
+            if not measured:
+                if state.plan.profile.status != "provisional":
+                    return _MergePromptFit(
+                        messages=messages,
+                        input_tokens=input_tokens,
+                        input_cap=budget.max_input_tokens,
+                        output_tokens=None,
+                        required_units=required_units,
+                        decision=(
+                            f"no measured retention capacity covers {input_tokens} input tokens "
+                            f"and {required_units} required information units"
+                        ),
+                    )
+                reserve, fallback_reason = self._token_based_merge_output(
+                    child_ids,
+                    budget,
+                    state,
+                )
+                decision = (
+                    f"provisional fallback because no retention measurement covers {required_units} "
+                    f"required information units; {fallback_reason}"
+                )
+            else:
+                selected = min(measured, key=lambda item: (item.output_tokens, item.max_required_units))
+                reserve = selected.output_tokens
+                decision = (
+                    f"measured retention capacity selected {reserve} output tokens for "
+                    f"{required_units} required information units at {input_tokens} input tokens "
+                    f"with {selected.observed_recall:.1%} observed recall over {selected.sample_count} cases"
+                )
+        else:
+            reserve, decision = self._token_based_merge_output(child_ids, budget, state)
 
-    def _merge_output_reservation(self, child_ids: list[str], task_max: int, state: _State) -> int:
+        input_cap = min(budget.max_input_tokens, state.plan.profile.endpoint_context_tokens - reserve)
+        if input_tokens > input_cap:
+            decision += f"; rendered prompt uses {input_tokens} tokens above the {input_cap}-token cap"
+        return _MergePromptFit(
+            messages=messages,
+            input_tokens=input_tokens,
+            input_cap=input_cap,
+            output_tokens=reserve,
+            required_units=required_units,
+            decision=decision,
+        )
+
+    def _token_based_merge_output(
+        self,
+        child_ids: list[str],
+        budget: TaskContextBudget,
+        state: _State,
+    ) -> tuple[int, str]:
         child_tokens = sum(self.counter.count_text(state.results[child_id]) for child_id in child_ids)
-        return min(task_max, max(32, ceil(child_tokens * 0.55)))
+        reserve = min(budget.max_new_tokens, max(32, ceil(child_tokens * 0.55)))
+        if budget.output_token_levels:
+            larger_levels = [level for level in budget.output_token_levels if level >= reserve]
+            reserve = min(larger_levels, default=budget.max_new_tokens)
+            return reserve, f"token fallback selected output limit {reserve}"
+        return reserve, f"token fallback reserved {reserve} output tokens"
+
+    @staticmethod
+    def _required_information_units(child_ids: list[str], state: _State) -> int:
+        source_refs = {
+            source_ref
+            for child_id in child_ids
+            for source_ref in state.node_by_id[child_id].protected_source_refs
+        }
+        requirements = {
+            requirement_id
+            for child_id in child_ids
+            for requirement_id in state.node_by_id[child_id].requirement_ids
+        }
+        # Calibration treats each incoming summary as one retention unit. Counting
+        # all descendant L0 chunks here would make the measured fan-in limit unusable
+        # at the next reduction level, where a child already summarizes many chunks.
+        return len(set(child_ids)) + len(source_refs) + len(requirements)
 
     def _render_extract(self, node: PyramidNodePlan, state: _State) -> list[dict[str, str]]:
         if len(node.source_chunk_ids) != 1 or node.source_chunk_ids[0] not in state.chunks:
@@ -521,7 +813,9 @@ class PyramidExecutor:
         state: _State,
     ) -> str:
         payload = {
+            "executor_protocol_version": 4,
             "profile": state.plan.profile_fingerprint,
+            "runtime_identity": state.runtime_identity,
             "node_id": node.node_id,
             "operation": node.operation,
             "prompt_version": node.prompt_version,
@@ -529,6 +823,20 @@ class PyramidExecutor:
             "messages": messages,
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    def _runtime_identity(self) -> dict[str, str | None]:
+        tokenizer = getattr(self.counter, "tokenizer", self.counter)
+        template_hash = getattr(self.counter, "chat_template_sha256", None)
+        template = getattr(tokenizer, "chat_template", None)
+        if template is not None:
+            template_hash = hashlib.sha256(str(template).encode("utf-8")).hexdigest()
+        return {
+            "model_name": getattr(self.client, "model", getattr(self.client, "model_name", None)),
+            "model_revision": getattr(self.client, "model_revision", None),
+            "tokenizer_name": getattr(self.counter, "tokenizer_name", None),
+            "tokenizer_revision": getattr(self.counter, "tokenizer_revision", None),
+            "chat_template_sha256": template_hash,
+        }
 
     def _read_cached(
         self,
@@ -544,7 +852,7 @@ class PyramidExecutor:
             content = path.read_text(encoding="utf-8")
             marker = content.find("\n---\n", 4)
             body = content[marker + len("\n---\n") :].strip() if marker >= 0 else ""
-            if metadata.get("fingerprint") != fingerprint or not body:
+            if metadata.get("fingerprint") != fingerprint or not body or "finish_reason" not in metadata:
                 return None
             return body, metadata
         except (OSError, ValueError):
@@ -558,6 +866,73 @@ class PyramidExecutor:
         output_dir: Path,
     ) -> None:
         StaticMemoryManager._write_markdown(self._node_path(node, output_dir), metadata, output)
+
+    def _append_preserved_sources(self, state: _State) -> None:
+        if not (state.constitution.must_preserve_tables or state.constitution.must_preserve_formulas):
+            return
+        appended_refs: set[str] = set()
+        for node_id in state.output_node_ids:
+            node = state.node_by_id[node_id]
+            candidate_refs = self._ordered_unique(
+                reference
+                for chunk_id in node.source_chunk_ids
+                for reference in state.chunks[chunk_id].metadata.protected_source_refs
+            )
+            candidate_refs = self._ordered_unique(
+                [*candidate_refs, *node.protected_source_refs]
+            )
+            included_refs: list[str] = []
+            appendix: list[str] = []
+            narrative = state.results[node_id]
+            for reference in candidate_refs:
+                if reference in appended_refs:
+                    continue
+                filename = PurePosixPath(reference).name.casefold()
+                is_table = "table" in filename
+                is_formula = "formula" in filename
+                if not ((is_table and state.constitution.must_preserve_tables) or
+                        (is_formula and state.constitution.must_preserve_formulas)):
+                    continue
+                source_path = self._safe_source_path(reference, state.output_dir)
+                if source_path is None or not source_path.is_file():
+                    state.warnings.append(f"protected_source_unavailable_for_verbatim_output:{reference}")
+                    continue
+                source_text = source_path.read_text(encoding="utf-8").strip()
+                if not source_text:
+                    state.warnings.append(f"protected_source_empty_for_verbatim_output:{reference}")
+                    continue
+                appended_refs.add(reference)
+                included_refs.append(reference)
+                narrative = narrative.replace(source_text, "").rstrip()
+                if not appendix:
+                    appendix.append("### Preserved source blocks")
+                appendix.extend(
+                    [
+                        f"<!-- TEXTSUM_PRESERVED_SOURCE: {reference} -->",
+                        f"**Source:** `{reference}`\n\n{source_text}",
+                        "<!-- /TEXTSUM_PRESERVED_SOURCE -->",
+                    ]
+                )
+            metadata = state.metadata_by_node.get(node_id)
+            if metadata is not None and included_refs:
+                metadata["preserved_source_refs"] = included_refs
+                raw_output = state.results[node_id]
+                self._write_node_artifact(node, raw_output, metadata, state.output_dir)
+            if appendix:
+                state.results[node_id] = f"{narrative.rstrip()}\n\n" + "\n\n".join(appendix)
+
+    @staticmethod
+    def _safe_source_path(reference: str, job_dir: Path) -> Path | None:
+        parsed = PurePosixPath(reference)
+        if parsed.is_absolute() or ".." in parsed.parts or "\\" in reference:
+            return None
+        path = job_dir.joinpath(*parsed.parts)
+        try:
+            if path.is_symlink() or not path.resolve().is_relative_to(job_dir.resolve()):
+                return None
+        except OSError:
+            return None
+        return path
 
     @staticmethod
     def _node_path(node: PyramidNodePlan, output_dir: Path) -> Path:

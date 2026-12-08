@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 from src.evaluation.pyramid_context import (
     ContextEvaluationRunner,
@@ -52,6 +53,31 @@ def test_context_cases_place_unique_needles_and_stay_within_endpoint_budget():
     assert all(case.needle_offsets[0] in range(0, 101) for case in single_cases)
 
 
+def test_merge_context_cases_measure_fan_in_references_and_requirements_together():
+    case = build_context_cases(
+        WhitespaceCounter(),
+        _constitution(),
+        tasks=["merge"],
+        input_sizes=[512],
+        output_sizes=[128],
+        endpoint_context_tokens=768,
+        seed=17,
+        replicas=1,
+        merge_fan_in_sizes=[4],
+        protected_reference_counts=[1],
+        requirement_counts=[2],
+    )[-1]
+
+    assert case.fan_in_count == 4
+    assert case.protected_reference_count == 1
+    assert case.requirement_count == 2
+    assert case.required_unit_count == 7
+    assert case.messages[-1]["content"].count("### L1_eval_") == 4
+    assert "pyramid/L0_sources/table_eval_01.md" in case.messages[-1]["content"]
+    assert "REQ_01" in case.messages[-1]["content"]
+    assert len(case.needle_offsets) == case.required_unit_count
+
+
 def test_exact_match_scoring_requires_all_values_for_multi_needle_cases():
     case = build_context_cases(
         WhitespaceCounter(),
@@ -70,6 +96,43 @@ def test_exact_match_scoring_requires_all_values_for_multi_needle_cases():
     assert score_output(complete, case.expected, case.case_type) is True
     assert score_output(incomplete, case.expected, case.case_type) is False
     assert score_output(extra, case.expected, case.case_type) is False
+
+
+def test_single_needle_score_rejects_values_that_only_match_as_substrings():
+    assert score_output("FACT_1=1234", {"FACT_1": "123"}, "single") is False
+
+
+def test_needle_score_requires_exact_keys_and_rejects_duplicate_json_keys():
+    expected = {"FACT_1": "123"}
+    assert score_output('{"fact_1":"123"}', expected, "single") is False
+    assert score_output('{"FACT_1":"123","FACT_1":"123"}', expected, "single") is False
+    assert score_output('```json\n{"FACT_1":"123"}\n```', expected, "single") is True
+
+
+def test_runner_records_finish_reason_and_marks_truncated_completion_incorrect():
+    counter = WhitespaceCounter()
+    case = build_context_cases(
+        counter,
+        _constitution(),
+        tasks=["merge"],
+        input_sizes=[512],
+        output_sizes=[128],
+        endpoint_context_tokens=768,
+        seed=19,
+        replicas=1,
+    )[0]
+
+    class TruncatedClient:
+        def chat_result(self, messages, *, max_output_tokens):
+            return SimpleNamespace(text=json.dumps(case.expected), finish_reason="length")
+
+        def chat(self, messages, *, max_output_tokens):
+            return self.chat_result(messages, max_output_tokens=max_output_tokens).text
+
+    result = ContextEvaluationRunner(counter, TruncatedClient()).run([case])
+
+    assert result.records[0]["finish_reason"] == "length"
+    assert result.records[0]["correct"] is False
 
 
 def test_runner_records_denominators_and_exports_only_provisional_profile():
@@ -108,6 +171,7 @@ def test_runner_records_denominators_and_exports_only_provisional_profile():
     assert result.profile.status == "provisional"
     assert result.profile.task_budgets["compose"].max_new_tokens == 128
     assert result.profile.endpoint_context_tokens == 768
+    assert result.records[0]["required_unit_count"] == original_cases[0].required_unit_count
 
 
 def test_dry_run_reports_unmeasured_accuracy_instead_of_zero():
@@ -133,6 +197,62 @@ def test_dry_run_reports_unmeasured_accuracy_instead_of_zero():
     assert result.summary[0]["sample_count"] == 1
     assert result.summary[0]["measured_count"] == 0
     assert result.summary[0]["accuracy"] is None
+    assert result.profile.task_budgets["extract"].retention_capacities == []
+
+
+def test_profile_records_only_retention_capacities_with_twenty_passing_samples():
+    runner = ContextEvaluationRunner(WhitespaceCounter(), client=object())
+    records = [
+        {
+            "task": "merge",
+            "target_input_tokens": 512,
+            "max_new_tokens": 256,
+            "required_unit_count": 3,
+            "fan_in_count": 2,
+            "protected_reference_count": 0,
+            "requirement_count": 1,
+            "case_type": "fan_in",
+            "position_class": "10+50+90",
+            "correct": True,
+        }
+        for _ in range(20)
+    ]
+
+    profile = runner._provisional_profile(records, endpoint_context_tokens=1024)
+
+    budget = profile.task_budgets["merge"]
+    assert budget.output_token_levels == [256]
+    assert len(budget.retention_capacities) == 1
+    assert budget.retention_capacities[0].max_required_units == 3
+    assert budget.retention_capacities[0].max_fan_in == 2
+    assert budget.retention_capacities[0].max_requirements == 1
+    assert budget.retention_capacities[0].sample_count == 20
+    assert profile.status == "provisional"
+
+
+def test_profile_does_not_pool_samples_from_different_merge_load_shapes():
+    runner = ContextEvaluationRunner(WhitespaceCounter(), client=object())
+    records = []
+    for fan_in, reference_count, requirement_count in ((2, 1, 0), (1, 0, 2)):
+        for _ in range(10):
+            records.append(
+                {
+                    "task": "merge",
+                    "target_input_tokens": 512,
+                    "max_new_tokens": 256,
+                    "required_unit_count": fan_in + reference_count + requirement_count,
+                    "fan_in_count": fan_in,
+                    "protected_reference_count": reference_count,
+                    "requirement_count": requirement_count,
+                    "case_type": "fan_in",
+                    "position_class": f"{fan_in}+p{reference_count}+r{requirement_count}",
+                    "correct": True,
+                }
+            )
+
+    profile = runner._provisional_profile(records, endpoint_context_tokens=1024)
+
+    assert profile.task_budgets["merge"].retention_capacities == []
 
 
 def test_provisional_profile_does_not_jump_over_a_failed_context_cap():

@@ -223,7 +223,11 @@ def test_model_profile_contributes_tone_and_extracted_user_requirements(tmp_path
         captured.update(json.loads(request.content))
         return httpx.Response(
             200,
-            json={"choices": [{"message": {"content": json.dumps(response_body)}}]},
+            json={
+                "choices": [
+                    {"message": {"content": json.dumps(response_body)}, "finish_reason": "stop"}
+                ]
+            },
         )
 
     client = SharedVLLMClient(
@@ -274,3 +278,128 @@ def test_delimiter_like_chapter_title_survives_frontmatter_recovery(tmp_path):
     assert recovered.constitution == first.constitution
     chunk_path = next((first.job_dir / "pyramid/L0_chunks").glob("*.md"))
     assert StaticMemoryManager.read_frontmatter(chunk_path)["chapter_title"] == "--- Content ---"
+
+
+def test_bare_length_request_without_qualifier_compiles_without_error(tmp_path):
+    document = tmp_path / "bare-length.txt"
+    document.write_text(
+        "The report describes the municipal water board measurements and policy debate. " * 30,
+        encoding="utf-8",
+    )
+    result = process_document(
+        ProcessInput(
+            job_id="bare-length-request",
+            file_path=str(document),
+            mode=SummaryMode.QUICK_OVERVIEW,
+            category_hint=BookCategory.POLITICAL,
+            user_prompt="250 words",
+        ),
+        settings=Settings(jobs_dir=tmp_path / "jobs", offline=True),
+    )
+
+    assert result.success is True
+    assert result.constitution.target_word_min == 212
+    assert result.constitution.target_word_max == 287
+    assert result.constitution.user_requirements == []
+
+
+def test_auto_profiler_filters_leaked_meta_instructions_and_length_only_requirements(tmp_path):
+    document = tmp_path / "auto-leak.txt"
+    document.write_text(
+        "Mr. Utterson walked with Mr. Enfield past a dark door in London. " * 30,
+        encoding="utf-8",
+    )
+    leaked_response = {
+        "category": "general_fiction",
+        "tone_profile": "narrative_engaging",
+        "glossary_seed": ["Mr. Utterson", "Mr. Enfield"],
+        "user_requirements": [
+            "Classify the book as political, general_fiction, or math_technical",
+            "Extract 5 to 12 key terms, symbols, or characters",
+            "Return only JSON with keys 'category', 'tone_profile', 'glossary_seed', and 'user_requirements'",
+            "Use one of the tone profiles 'formal_objective', 'narrative_engaging', or 'technical_precise'",
+        ],
+    }
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": json.dumps(leaked_response)}, "finish_reason": "stop"}
+                ]
+            },
+        )
+
+    client = SharedVLLMClient(
+        "http://vllm.test/v1",
+        "Qwen/Qwen3-4B",
+        transport=httpx.MockTransport(handle),
+    )
+    length_only = process_document(
+        ProcessInput(
+            job_id="auto-length-only",
+            file_path=str(document),
+            mode=SummaryMode.BOOK_STRUCTURE,
+            category_hint=BookCategory.AUTO,
+            user_prompt="up to 430 words",
+        ),
+        settings=Settings(jobs_dir=tmp_path / "jobs", local_files_only=True),
+        llm_client=client,
+    )
+    assert length_only.success is True
+    assert length_only.constitution.user_requirements == []
+
+    with_real_requirement = process_document(
+        ProcessInput(
+            job_id="auto-with-req",
+            file_path=str(document),
+            mode=SummaryMode.BOOK_STRUCTURE,
+            category_hint=BookCategory.AUTO,
+            user_prompt="up to 430 words. Highlight the cheque incident.",
+        ),
+        settings=Settings(jobs_dir=tmp_path / "jobs", local_files_only=True),
+        llm_client=client,
+    )
+    assert with_real_requirement.success is True
+    assert with_real_requirement.constitution.user_requirements == [
+        {"id": "REQ_01", "desc": "Highlight the cheque incident."}
+    ]
+    assert "profiling_meta_requirements_filtered" in with_real_requirement.constitution.warnings
+
+
+def test_checker_budget_is_not_clamped_by_default_max_output_tokens():
+    from src.models.schemas import ModelContextProfile, TaskContextBudget
+    from src.phase1_process.orchestrator import _limit_context_profile
+
+    profile = ModelContextProfile(
+        profile_id="checker-budget-test",
+        status="provisional",
+        model_name="Qwen/Qwen3-4B",
+        model_revision="1cfa9a7208912126459214e8b04321603b3df60c",
+        tokenizer_name="Qwen/Qwen3-4B",
+        tokenizer_revision="1cfa9a7208912126459214e8b04321603b3df60c",
+        chat_template_sha256="a" * 64,
+        endpoint_context_tokens=8192,
+        prompt_versions={
+            "extract": "extract_v1",
+            "merge": "merge_v2",
+            "compose": "compose_v3",
+        },
+        task_budgets={
+            "extract": TaskContextBudget(max_input_tokens=4000, max_new_tokens=480),
+            "merge": TaskContextBudget(max_input_tokens=5200, max_new_tokens=640),
+            "compose": TaskContextBudget(max_input_tokens=5200, max_new_tokens=780),
+            "check": TaskContextBudget(max_input_tokens=6000, max_new_tokens=1536),
+        },
+    )
+
+    default_limited = _limit_context_profile(profile, Settings(max_model_len=8192, max_output_tokens=512))
+    assert default_limited.task_budgets["check"].max_new_tokens == 1536
+    assert default_limited.task_budgets["merge"].max_new_tokens == 512
+
+    explicit_limited = _limit_context_profile(
+        profile,
+        Settings(max_model_len=8192, max_output_tokens=512, checker_max_output_tokens=1024),
+    )
+    assert explicit_limited.task_budgets["check"].max_new_tokens == 1024

@@ -47,7 +47,7 @@ class ConstraintAndCheckerCompiler:
         length_match = self.LENGTH_PATTERN.search(request.user_prompt or "")
         if length_match:
             requested_length = int(length_match.group("amount").replace(",", "").replace(".", ""))
-            qualifier = length_match.group("qualifier").casefold()
+            qualifier = (length_match.group("qualifier") or "").casefold()
             is_upper_bound = qualifier in {"under", "at most", "no more than", "less than", "up to", "tối đa", "không quá"}
             is_exclusive_upper_bound = qualifier in {"under", "less than"}
             is_lower_bound = qualifier in {"at least", "ít nhất"}
@@ -268,11 +268,29 @@ class ConstraintAndCheckerCompiler:
             floors[index] += 1
         return [lower_bounds[index] + floors[index] for index in range(len(weights))]
 
+    _LENGTH_FILLER = re.compile(
+        r"(?iu)\b(?:summarize|summary|write|keep|use|make|provide|give|return|please|"
+        r"the|a|an|this|that|response|output|text|book|final|length|limit|budget|"
+        r"to|in|for|of|with|be|must|should|only|just|strictly|target|"
+        r"viết|tóm|tắt|giữ|bản|độ|dài|trong|cho|của|chỉ|khoảng)\b"
+    )
+
+    @classmethod
+    def is_length_only_clause(cls, text: str) -> bool:
+        stripped = text.strip()
+        if not stripped or not cls.LENGTH_PATTERN.search(stripped):
+            return False
+        remainder = cls.LENGTH_PATTERN.sub(" ", stripped)
+        remainder = cls._LENGTH_FILLER.sub(" ", remainder)
+        remainder = re.sub(r"[\W_]+", "", remainder, flags=re.UNICODE)
+        return not remainder
+
     def _extract_requirements(self, user_prompt: str | None) -> list[dict[str, str]]:
         if not user_prompt or not user_prompt.strip():
             return []
-        requirements = [part.strip() for part in self.REQUIREMENT_SPLIT.split(user_prompt) if part.strip()]
-        if not requirements:
-            requirements = [user_prompt.strip()]
+        raw_parts = [part.strip() for part in self.REQUIREMENT_SPLIT.split(user_prompt) if part.strip()]
+        if not raw_parts:
+            raw_parts = [user_prompt.strip()]
+        requirements = [part for part in raw_parts if not self.is_length_only_clause(part)]
         return [{"id": f"REQ_{index:02d}", "desc": text} for index, text in enumerate(requirements, 1)]
 

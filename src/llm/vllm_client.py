@@ -1,5 +1,6 @@
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -7,6 +8,12 @@ import httpx
 
 class LLMError(RuntimeError):
     """Raised when the configured model endpoint cannot return a completion."""
+
+
+@dataclass(frozen=True, slots=True)
+class ChatResult:
+    text: str
+    finish_reason: str | None
 
 
 _SEMAPHORE_LOCK = threading.Lock()
@@ -19,6 +26,7 @@ class SharedVLLMClient:
         base_url: str,
         model: str,
         *,
+        model_revision: str | None = None,
         api_key: str = "EMPTY",
         timeout_seconds: float = 60.0,
         max_retries: int = 1,
@@ -27,6 +35,7 @@ class SharedVLLMClient:
     ) -> None:
         self.endpoint = f"{base_url.rstrip('/')}/chat/completions"
         self.model = model
+        self.model_revision = model_revision
         self.api_key = api_key
         self.timeout_seconds = timeout_seconds
         self.max_retries = max_retries
@@ -40,6 +49,9 @@ class SharedVLLMClient:
             )
 
     def chat(self, messages: list[dict[str, str]], *, max_output_tokens: int) -> str:
+        return self.chat_result(messages, max_output_tokens=max_output_tokens).text
+
+    def chat_result(self, messages: list[dict[str, str]], *, max_output_tokens: int) -> ChatResult:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -66,10 +78,14 @@ class SharedVLLMClient:
                         response.raise_for_status()
                     response.raise_for_status()
                     body = response.json()
-                    content = body["choices"][0]["message"]["content"]
+                    choice = body["choices"][0]
+                    content = choice["message"]["content"]
+                    finish_reason = choice.get("finish_reason")
                     if not isinstance(content, str) or not content.strip():
                         raise LLMError("The model endpoint returned an empty completion.")
-                    return content.strip()
+                    if not isinstance(finish_reason, str) or not finish_reason.strip():
+                        raise LLMError("The model endpoint returned an invalid finish reason.")
+                    return ChatResult(content.strip(), finish_reason)
                 except (httpx.TimeoutException, httpx.TransportError, httpx.HTTPStatusError) as error:
                     last_error = error
                     status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None

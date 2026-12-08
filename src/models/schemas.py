@@ -90,9 +90,38 @@ class L0Chunk(BaseModel):
     context_envelope: str
 
 
+class RetentionCapacity(BaseModel):
+    """Measured output capacity for a prompt size and source-fact load."""
+
+    max_input_tokens: int = Field(gt=0)
+    max_required_units: int = Field(gt=0)
+    output_tokens: int = Field(gt=0)
+    observed_recall: float = Field(ge=0, le=1)
+    sample_count: int = Field(gt=0)
+    max_fan_in: int | None = Field(default=None, gt=0)
+    max_protected_references: int | None = Field(default=None, ge=0)
+    max_requirements: int | None = Field(default=None, ge=0)
+
+
 class TaskContextBudget(BaseModel):
     max_input_tokens: int = Field(gt=0)
     max_new_tokens: int = Field(gt=0)
+    output_token_levels: list[int] = Field(default_factory=list)
+    retention_capacities: list[RetentionCapacity] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_output_capacities(self) -> "TaskContextBudget":
+        if self.output_token_levels != sorted(set(self.output_token_levels)):
+            raise ValueError("output token levels must be unique and sorted in ascending order")
+        if any(level < 1 or level > self.max_new_tokens for level in self.output_token_levels):
+            raise ValueError("output token levels must be positive and within the task output cap")
+        if any(item.output_tokens > self.max_new_tokens for item in self.retention_capacities):
+            raise ValueError("retention capacity output tokens exceed the task output cap")
+        if self.output_token_levels and any(
+            item.output_tokens not in self.output_token_levels for item in self.retention_capacities
+        ):
+            raise ValueError("retention capacities must use a measured output token level")
+        return self
 
 
 class ModelContextProfile(BaseModel):
@@ -109,6 +138,11 @@ class ModelContextProfile(BaseModel):
     prompt_versions: dict[str, str]
     task_budgets: dict[str, TaskContextBudget]
     evaluation_run_id: str | None = None
+    held_out_run_id: str | None = None
+    calibration_report_path: str | None = None
+    calibration_report_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
+    held_out_report_path: str | None = None
+    held_out_report_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
 
     @model_validator(mode="after")
     def validate_task_budgets(self) -> "ModelContextProfile":
@@ -125,12 +159,121 @@ class ModelContextProfile(BaseModel):
                 raise ValueError(
                     "calibrated profile requires extract, merge, and compose budgets and prompt versions"
                 )
+            missing_evidence = [
+                name
+                for name in (
+                    "evaluation_run_id",
+                    "held_out_run_id",
+                    "calibration_report_path",
+                    "calibration_report_sha256",
+                    "held_out_report_path",
+                    "held_out_report_sha256",
+                )
+                if not getattr(self, name)
+            ]
+            if missing_evidence:
+                raise ValueError(
+                    "calibrated profile requires evaluation and held-out report references: "
+                    + ", ".join(missing_evidence)
+                )
+            merge_budget = self.task_budgets["merge"]
+            if not merge_budget.retention_capacities:
+                raise ValueError("calibrated profile requires measured merge retention capacities")
+            for capacity in merge_budget.retention_capacities:
+                if capacity.sample_count < 20:
+                    raise ValueError("calibrated merge retention capacities require at least 20 samples")
+                if capacity.observed_recall < 0.95:
+                    raise ValueError("calibrated merge retention capacities require at least 95% recall")
+                if any(
+                    value is None
+                    for value in (
+                        capacity.max_fan_in,
+                        capacity.max_protected_references,
+                        capacity.max_requirements,
+                    )
+                ):
+                    raise ValueError("calibrated merge retention capacities require all measured load dimensions")
         return self
 
     def fingerprint(self) -> str:
         payload = self.model_dump(mode="json")
+        for field_name in (
+            "held_out_run_id",
+            "calibration_report_path",
+            "calibration_report_sha256",
+            "held_out_report_path",
+            "held_out_report_sha256",
+        ):
+            if payload[field_name] is None:
+                payload.pop(field_name)
+        # These fields were added after Process v2 plans were persisted. An
+        # empty value means the old schema's default behavior and must retain
+        # the original fingerprint; measured, non-empty capacities remain
+        # part of the profile identity.
+        for budget in payload.get("task_budgets", {}).values():
+            for field_name in ("output_token_levels", "retention_capacities"):
+                if not budget.get(field_name):
+                    budget.pop(field_name, None)
         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
+    def calibration_config_fingerprint(self) -> str:
+        payload = {
+            "profile_id": self.profile_id,
+            "model_name": self.model_name,
+            "model_revision": self.model_revision,
+            "tokenizer_name": self.tokenizer_name,
+            "tokenizer_revision": self.tokenizer_revision,
+            "chat_template_sha256": self.chat_template_sha256,
+            "endpoint_context_tokens": self.endpoint_context_tokens,
+            "prompt_versions": self.prompt_versions,
+            "task_budgets": {
+                task: budget.model_dump(mode="json")
+                for task, budget in sorted(self.task_budgets.items())
+            },
+            "evaluation_run_id": self.evaluation_run_id,
+            "held_out_run_id": self.held_out_run_id,
+        }
+        serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(serialized.encode()).hexdigest()
+
+
+class HeldOutQualityGroup(BaseModel):
+    genre: Literal["general_fiction", "political", "math_technical"]
+    sample_count: int = Field(ge=20)
+    required_idea_recall: float = Field(ge=0, le=1)
+    best_baseline_recall: float = Field(ge=0, le=1)
+    critical_failures: int = Field(ge=0)
+
+
+class HeldOutPyramidReport(BaseModel):
+    schema_version: Literal[1] = 1
+    status: Literal["passed"]
+    profile_id: str = Field(min_length=1)
+    model_name: str = Field(min_length=1)
+    model_revision: str = Field(min_length=1)
+    tokenizer_name: str = Field(min_length=1)
+    tokenizer_revision: str = Field(min_length=1)
+    chat_template_sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+    calibration_config_fingerprint: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+    evaluation_run_id: str = Field(min_length=1)
+    groups: list[HeldOutQualityGroup] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_quality_gates(self) -> "HeldOutPyramidReport":
+        required_genres = {"general_fiction", "political", "math_technical"}
+        observed_genres = {group.genre for group in self.groups}
+        if observed_genres != required_genres or len(self.groups) != len(required_genres):
+            raise ValueError(
+                "held-out report must contain exactly one group for each required quality category"
+            )
+        for group in self.groups:
+            if group.critical_failures:
+                raise ValueError(f"held-out group {group.genre} contains critical failures")
+            if group.required_idea_recall < 0.90:
+                raise ValueError(f"held-out group {group.genre} is below the 90% idea-recall gate")
+            if group.required_idea_recall < group.best_baseline_recall - 0.02:
+                raise ValueError(f"held-out group {group.genre} regressed more than two points from baseline")
+        return self
 
 class SectionBudget(BaseModel):
     section_id: str = Field(min_length=1)
@@ -205,6 +348,9 @@ class PyramidNodePlan(BaseModel):
     token_min: int | None = Field(default=None, ge=0)
     token_max: int | None = Field(default=None, ge=1)
     route_reason: str = ""
+    retention_required_units: int | None = Field(default=None, ge=0)
+    retention_output_tokens: int | None = Field(default=None, gt=0)
+    retention_decision: str = ""
 
 
 def _merge_depth_from_nodes(nodes: object) -> int:
