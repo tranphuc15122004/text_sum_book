@@ -1,0 +1,2746 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Khảo sát v2.0: Tóm tắt Sách dài Hiệu quả bằng SLM — Báo cáo Tập đoàn</title>
+  <style>
+    :root {
+      --bg-app: #dbe3ee;
+      --bg-slide: #ffffff;
+      --bg-surface: #f8fafc;
+      --bg-surface-2: #f1f5f9;
+      --bg-navy: #0f172a;
+      --bg-navy-2: #1e293b;
+      --text-primary: #0f172a;
+      --text-secondary: #1e293b;
+      --text-muted: #475569;
+      --border: #cbd5e1;
+      --border-light: #e2e8f0;
+      --accent: #0284c7;
+      --accent-dark: #0369a1;
+      --accent-soft: #e0f2fe;
+      --emerald: #059669;
+      --emerald-soft: #d1fae5;
+      --amber: #d97706;
+      --amber-soft: #fef3c7;
+      --red: #dc2626;
+      --red-soft: #fee2e2;
+      --purple: #7c3aed;
+      --purple-soft: #ede9fe;
+      --shadow-slide: 0 18px 45px -10px rgba(15, 23, 42, 0.24);
+      --radius: 12px;
+      --font-sans: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: "JetBrains Mono", "Fira Code", Consolas, Monaco, monospace;
+
+      /* Unified Modular Typographic Scale (6 Levels) */
+      --fs-cover-title: clamp(32px, 2.4vw, 42px);
+      --fs-slide-title: clamp(21px, 1.55vw, 25px);
+      --fs-kpi:         clamp(21px, 1.55vw, 26px);
+      --fs-card-title:  clamp(15px, 1.05vw, 17px);
+      --fs-body:        clamp(13.5px, 0.94vw, 15px);
+      --fs-table:       clamp(12.5px, 0.85vw, 13.5px);
+      --fs-meta:        12px;
+    }
+
+    html[data-theme="dark"] {
+      --bg-app: #020617;
+      --bg-slide: #0f172a;
+      --bg-surface: #1e293b;
+      --bg-surface-2: #273449;
+      --bg-navy: #020617;
+      --bg-navy-2: #1e293b;
+      --text-primary: #f8fafc;
+      --text-secondary: #e2e8f0;
+      --text-muted: #94a3b8;
+      --border: #334155;
+      --border-light: #1e293b;
+      --accent: #38bdf8;
+      --accent-dark: #7dd3fc;
+      --accent-soft: rgba(56, 189, 248, 0.15);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.15);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.15);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.15);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.15);
+      --shadow-slide: 0 20px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      width: 100%;
+      font-family: var(--font-sans);
+      background: var(--bg-app);
+      color: var(--text-primary);
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Compact Top Toolbar */
+    .topbar {
+      height: 44px;
+      background: var(--bg-navy);
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 16px;
+      font-size: var(--fs-table);
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+      user-select: none;
+      z-index: 50;
+    }
+    .topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand-badge {
+      background: linear-gradient(135deg, #0284c7, #2563eb);
+      color: #fff;
+      font-weight: 700;
+      font-size: var(--fs-meta);
+      letter-spacing: 0.05em;
+      padding: 4px 10px;
+      border-radius: 5px;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+    .deck-title-bar {
+      font-weight: 600;
+      color: #e2e8f0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .topbar-controls { display: flex; align-items: center; gap: 6px; }
+    .tb-btn {
+      background: rgba(255,255,255,0.09);
+      color: #e2e8f0;
+      border: 1px solid rgba(255,255,255,0.16);
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: var(--fs-meta);
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.15s;
+    }
+    .tb-btn:hover { background: rgba(255,255,255,0.2); }
+    .slide-counter {
+      font-family: var(--font-mono);
+      font-size: var(--fs-table);
+      font-weight: 700;
+      color: #cbd5e1;
+      padding: 0 6px;
+      min-width: 68px;
+      text-align: center;
+    }
+
+    /* Full-utilization Stage */
+    .stage {
+      height: calc(100vh - 44px);
+      width: 100vw;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 12px 10px;
+      position: relative;
+    }
+
+    .deck-viewport {
+      width: 100%;
+      max-width: 1680px;
+      height: 100%;
+      max-height: 960px;
+      position: relative;
+    }
+
+    .slide {
+      position: absolute;
+      inset: 0;
+      background: var(--bg-slide);
+      border-radius: 12px;
+      box-shadow: var(--shadow-slide);
+      border: 1px solid var(--border-light);
+      display: none;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .slide.active { display: flex; animation: fadeIn 0.18s ease-out; }
+    @keyframes fadeIn { from { opacity: 0.45; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+
+    /* Cover Slide */
+    .slide.cover-slide {
+      background: linear-gradient(135deg, #0b1324 0%, #0f172a 52%, #0c2442 100%);
+      color: #f8fafc;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      padding: 38px 50px;
+      justify-content: space-between;
+    }
+    .cover-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 0.95fr;
+      gap: 38px;
+      align-items: center;
+      flex: 1;
+    }
+    .cover-kicker {
+      display: inline-flex;
+      align-items: center;
+      background: rgba(56, 189, 248, 0.16);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      color: #7dd3fc;
+      padding: 7px 15px;
+      border-radius: 999px;
+      font-size: var(--fs-meta);
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin-bottom: 18px;
+    }
+    .cover-title {
+      font-size: var(--fs-cover-title);
+      line-height: 1.18;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin-bottom: 16px;
+      color: #ffffff;
+    }
+    .cover-title span { color: #38bdf8; }
+    .cover-subtitle {
+      font-size: var(--fs-card-title);
+      line-height: 1.55;
+      color: #cbd5e1;
+      margin-bottom: 24px;
+    }
+    .cover-meta-row { display: flex; flex-wrap: wrap; gap: 10px; }
+    .cover-pill {
+      background: rgba(255,255,255,0.08);
+      border: 1px solid rgba(255,255,255,0.16);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: var(--fs-table);
+      color: #e2e8f0;
+    }
+    .cover-pill strong { color: #38bdf8; }
+    .cover-right-panel {
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 14px;
+      padding: 24px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .cover-panel-heading {
+      font-size: var(--fs-meta);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #7dd3fc;
+      font-weight: 800;
+    }
+    .cover-stat { border-left: 4px solid #38bdf8; padding-left: 14px; }
+    .cover-stat.green { border-color: #34d399; }
+    .cover-stat.amber { border-color: #fbbf24; }
+    .cover-stat.purple { border-color: #a78bfa; }
+    .cover-stat .val { font-size: var(--fs-kpi); font-weight: 800; color: #fff; line-height: 1.2; }
+    .cover-stat .lbl { font-size: var(--fs-table); color: #cbd5e1; line-height: 1.45; margin-top: 3px; }
+    .cover-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: var(--fs-meta);
+      color: #94a3b8;
+      border-top: 1px solid rgba(255,255,255,0.12);
+      padding-top: 14px;
+    }
+
+    /* Standard Slide Header / Body / Footer */
+    .slide-header {
+      padding: 14px 26px 11px;
+      border-bottom: 1px solid var(--border-light);
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      background: var(--bg-surface);
+    }
+    .eyebrow {
+      font-size: var(--fs-meta);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.07em;
+      color: var(--accent);
+      margin-bottom: 3px;
+    }
+    .slide-title {
+      font-size: var(--fs-slide-title);
+      font-weight: 800;
+      line-height: 1.22;
+      color: var(--text-primary);
+      letter-spacing: -0.015em;
+    }
+    .slide-takeaway {
+      font-size: var(--fs-body);
+      color: var(--text-secondary);
+      margin-top: 4px;
+      line-height: 1.45;
+    }
+    .header-badge {
+      background: var(--accent-soft);
+      color: var(--accent-dark);
+      border: 1px solid rgba(2, 132, 199, 0.28);
+      font-size: var(--fs-meta);
+      font-weight: 700;
+      padding: 6px 12px;
+      border-radius: 7px;
+      white-space: nowrap;
+      margin-top: 2px;
+    }
+
+    .slide-body {
+      flex: 1;
+      min-height: 0;
+      padding: 14px 26px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      justify-content: flex-start;
+    }
+
+    .slide-footer {
+      height: 32px;
+      padding: 0 26px;
+      border-top: 1px solid var(--border-light);
+      background: var(--bg-surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: var(--fs-meta);
+      color: var(--text-muted);
+    }
+
+    /* Grids & Cards */
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: stretch; }
+    .grid-2-wide { display: grid; grid-template-columns: 1.22fr 0.78fr; gap: 16px; align-items: stretch; }
+    .grid-2-chart { display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 16px; align-items: stretch; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: stretch; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; align-items: stretch; }
+    .fill-row { flex: 1; min-height: 0; }
+    .col-stack { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-light);
+      border-radius: var(--radius);
+      padding: 14px 17px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .card.white { background: var(--bg-slide); border-color: var(--border); }
+    .card.accent { border-left: 5px solid var(--accent); }
+    .card.green { border-left: 5px solid var(--emerald); }
+    .card.amber { border-left: 5px solid var(--amber); }
+    .card.red { border-left: 5px solid var(--red); }
+    .card.purple { border-left: 5px solid var(--purple); }
+
+    .card-title {
+      font-size: var(--fs-card-title);
+      font-weight: 800;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      line-height: 1.3;
+    }
+
+    .kpi-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 13px 15px;
+      border-top: 4px solid var(--accent);
+      display: flex;
+      flex-direction: column;
+    }
+    .kpi-card.green { border-top-color: var(--emerald); }
+    .kpi-card.amber { border-top-color: var(--amber); }
+    .kpi-card.red { border-top-color: var(--red); }
+    .kpi-card.purple { border-top-color: var(--purple); }
+    .kpi-num { font-size: var(--fs-kpi); font-weight: 800; color: var(--text-primary); line-height: 1.15; }
+    .kpi-label { font-size: var(--fs-card-title); font-weight: 700; color: var(--text-secondary); margin-top: 5px; }
+    .kpi-sub { font-size: var(--fs-table); color: var(--text-muted); margin-top: 4px; line-height: 1.42; }
+
+    /* Unified Body Typography */
+    p, li { font-size: var(--fs-body); line-height: 1.5; color: var(--text-secondary); }
+    ul.compact { padding-left: 18px; display: flex; flex-direction: column; gap: 7px; }
+    ul.compact li::marker { color: var(--accent); font-weight: 700; }
+    strong { color: var(--text-primary); }
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.9em;
+      background: var(--bg-surface-2);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: var(--accent-dark);
+    }
+
+    /* Callouts & Formulas */
+    .callout {
+      padding: 11px 15px;
+      border-radius: 9px;
+      font-size: var(--fs-body);
+      line-height: 1.48;
+      border: 1px solid transparent;
+    }
+    .callout.info { background: var(--accent-soft); border-color: rgba(2,132,199,0.28); color: var(--text-primary); }
+    .callout.warn { background: var(--amber-soft); border-color: rgba(217,119,6,0.32); color: var(--text-primary); }
+    .callout.danger { background: var(--red-soft); border-color: rgba(220,38,38,0.3); color: var(--text-primary); }
+    .callout.good { background: var(--emerald-soft); border-color: rgba(5,150,105,0.3); color: var(--text-primary); }
+
+    .formula-box {
+      background: var(--bg-navy);
+      color: #f1f5f9;
+      font-family: var(--font-mono);
+      font-size: var(--fs-table);
+      padding: 9px 15px;
+      border-radius: 8px;
+      border-left: 4px solid #38bdf8;
+      overflow-x: auto;
+      line-height: 1.45;
+    }
+
+    .tag {
+      display: inline-block;
+      font-size: var(--fs-meta);
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .tag.blue { background: var(--accent-soft); color: var(--accent-dark); }
+    .tag.green { background: var(--emerald-soft); color: var(--emerald); }
+    .tag.amber { background: var(--amber-soft); color: var(--amber); }
+    .tag.red { background: var(--red-soft); color: var(--red); }
+    .tag.purple { background: var(--purple-soft); color: var(--purple); }
+
+    /* Consistent Tables */
+    .table-wrap {
+      width: 100%;
+      overflow: auto;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--bg-slide);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--fs-table);
+      text-align: left;
+    }
+    th {
+      background: var(--bg-navy-2);
+      color: #f8fafc;
+      font-weight: 700;
+      padding: 8px 11px;
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      white-space: nowrap;
+      font-size: var(--fs-table);
+    }
+    td {
+      padding: 7px 11px;
+      border-bottom: 1px solid var(--border-light);
+      color: var(--text-secondary);
+      vertical-align: top;
+      line-height: 1.42;
+    }
+    .table-compact th { padding: 6px 9px; }
+    .table-compact td { padding: 5.5px 9px; line-height: 1.36; }
+    tr:nth-child(even) td { background: var(--bg-surface); }
+    tr.highlight td { background: var(--accent-soft); font-weight: 600; }
+    tr.warn-row td { background: var(--red-soft); }
+
+    /* Interactive Tabs */
+    .tab-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .tab-btn {
+      background: var(--bg-surface-2);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+      padding: 6px 13px;
+      border-radius: 7px;
+      font-size: var(--fs-table);
+      font-weight: 700;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .tab-btn:hover { border-color: var(--accent); color: var(--accent-dark); }
+    .tab-btn.active { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+
+    /* Chart Card & Harmonized SVG Scaling */
+    .chart-box {
+      background: var(--bg-slide);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+      justify-content: flex-start;
+    }
+    .chart-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .chart-title { font-size: var(--fs-card-title); font-weight: 800; color: var(--text-primary); line-height: 1.3; }
+    .chart-sub { font-size: var(--fs-table); color: var(--text-muted); margin-top: 2px; line-height: 1.38; }
+    .chart-note { font-size: var(--fs-meta); color: var(--text-muted); line-height: 1.4; }
+    .chart-svg-wrap {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .chart-svg { width: 100%; height: 100%; max-height: 100%; display: block; overflow: visible; }
+
+    /* Tier Cards (Slide 25) */
+    .tier-title { font-size: var(--fs-card-title); font-weight: 800; margin-bottom: 2px; }
+    .tier-title.green { color: var(--emerald); }
+    .tier-title.blue { color: var(--accent-dark); }
+    .tier-title.amber { color: var(--amber); }
+    .tier-title.purple { color: var(--purple); }
+    .tier-desc { font-size: var(--fs-table); line-height: 1.45; color: var(--text-secondary); }
+
+    /* Overview Modal */
+    .overlay-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.74);
+      z-index: 90;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .overlay-backdrop.open { display: flex; }
+    .overview-modal {
+      background: var(--bg-slide);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      width: 100%;
+      max-width: 1340px;
+      max-height: 88vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: var(--shadow-slide);
+    }
+    .overview-head {
+      padding: 14px 20px;
+      background: var(--bg-navy);
+      color: #fff;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 800;
+      font-size: var(--fs-card-title);
+    }
+    .overview-grid {
+      padding: 18px;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+      gap: 12px;
+      overflow-y: auto;
+    }
+    .ov-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: transform 0.12s, border-color 0.12s;
+    }
+    .ov-card:hover { transform: translateY(-2px); border-color: var(--accent); }
+    .ov-card.current { border: 2px solid var(--accent); background: var(--accent-soft); }
+    .ov-num { font-family: var(--font-mono); font-size: var(--fs-meta); font-weight: 800; color: var(--accent); }
+    .ov-title { font-size: var(--fs-table); font-weight: 700; color: var(--text-primary); margin-top: 3px; line-height: 1.35; }
+    .ov-sec { font-size: var(--fs-meta); color: var(--text-muted); margin-top: 4px; }
+
+    /* RQ Interactive Cards */
+    .rq-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 11px; }
+    .rq-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 11px 14px;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .rq-card:hover, .rq-card.active { border-color: var(--accent); background: var(--accent-soft); }
+    .rq-id { font-family: var(--font-mono); font-size: var(--fs-meta); font-weight: 800; color: var(--accent); }
+    .rq-q { font-size: var(--fs-card-title); font-weight: 800; color: var(--text-primary); margin-top: 2px; line-height: 1.3; }
+    .rq-short { font-size: var(--fs-table); color: var(--text-secondary); margin-top: 4px; line-height: 1.38; }
+    .rq-detail-title { font-size: var(--fs-card-title); font-weight: 800; color: var(--text-primary); }
+    .rq-detail-body { margin-top: 6px; display: block; font-size: var(--fs-body); line-height: 1.52; color: var(--text-secondary); }
+
+    /* Progress bar */
+    .progress-track { position: fixed; bottom: 0; left: 0; right: 0; height: 3px; background: rgba(148,163,184,0.2); z-index: 60; }
+    .progress-fill { height: 100%; background: linear-gradient(90deg, #0284c7, #38bdf8); transition: width 0.25s ease; }
+
+    @media (max-width: 1080px) {
+      .grid-2, .grid-2-wide, .grid-2-chart, .grid-3, .grid-4, .cover-grid, .rq-grid { grid-template-columns: 1fr; }
+      .stage { padding: 6px; }
+      .slide-header, .slide-body { padding-left: 16px; padding-right: 16px; }
+    }
+
+    @media print {
+      @page { size: landscape; margin: 6mm; }
+      html, body { height: auto; overflow: visible; background: #fff; }
+      .topbar, .progress-track, .overlay-backdrop { display: none !important; }
+      .stage { height: auto; width: 100%; padding: 0; display: block; }
+      .deck-viewport { max-width: none; max-height: none; height: auto; }
+      .slide {
+        position: static !important;
+        display: flex !important;
+        page-break-after: always;
+        break-after: page;
+        min-height: 188mm;
+        max-height: 194mm;
+        box-shadow: none !important;
+        margin-bottom: 8mm;
+      }
+      .slide-body { overflow: visible !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="brand-badge">R&amp;D Survey v2.0</span>
+      <span class="deck-title-bar">Tóm tắt Văn bản Quy mô Sách dài Hiệu quả bằng Mô hình Ngôn ngữ Nhỏ (SLM)</span>
+    </div>
+    <div class="topbar-controls">
+      <button class="tb-btn" id="btn-prev" title="Slide trước (←)">◀ Trước</button>
+      <span class="slide-counter" id="slide-counter">1 / 27</span>
+      <button class="tb-btn" id="btn-next" title="Slide tiếp (→)">Tiếp ▶</button>
+      <button class="tb-btn" id="btn-overview" title="Mục lục tổng quan (O)">☰ Mục lục</button>
+      <button class="tb-btn" id="btn-theme" title="Chuyển sáng/tối (T)">◐ Giao diện</button>
+      <button class="tb-btn" id="btn-print" title="In / Xuất PDF">⎙ Xuất PDF</button>
+      <button class="tb-btn" id="btn-fs" title="Toàn màn hình (F)">⛶</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div class="deck-viewport" id="deck">
+
+      <!-- SLIDE 1: COVER -->
+      <section class="slide cover-slide active" data-title="Trang bìa: Tổng quan Đề tài" data-section="Mở đầu">
+        <div class="cover-grid">
+          <div>
+            <div class="cover-kicker">Báo cáo Tập đoàn • Giai đoạn 2–3 (Research &amp; Technology Survey v2.0)</div>
+            <h1 class="cover-title">Tóm tắt Văn bản Quy mô Sách dài Hiệu quả bằng <span>Mô hình Ngôn ngữ Nhỏ (SLM)</span></h1>
+            <p class="cover-subtitle">
+              Tổng hợp bằng chứng định lượng trung lập trên ba trục nguồn <strong>Học thuật (2022–2026)</strong>, <strong>Mã nguồn mở</strong> và <strong>Sản phẩm thương mại</strong> — làm cơ sở quyết định kiến trúc Giai đoạn 4–5 cho bài toán tóm tắt sách chất lượng cao, kiểm soát chặt và tự chủ chi phí.
+            </p>
+            <div class="cover-meta-row">
+              <div class="cover-pill"><strong>Quy mô sách:</strong> 200–350 trang (60K–100K từ)</div>
+              <div class="cover-pill"><strong>Dải mô hình:</strong> SLM 2B–20B Self-Hosted</div>
+              <div class="cover-pill"><strong>Độ phủ:</strong> 3 Thể loại × 3 Chế độ + <code>user_prompt</code></div>
+              <div class="cover-pill"><strong>Lộ trình:</strong> Tiếng Anh → Mở rộng Tiếng Việt</div>
+              <div class="cover-pill"><strong>Mốc dữ liệu:</strong> Tháng 11/2026</div>
+            </div>
+          </div>
+          <div class="cover-right-panel">
+            <div class="cover-panel-heading">4 Tín hiệu Chiến lược cho Tập đoàn</div>
+            <div class="cover-stat">
+              <div class="val">5× – 10× bước nhảy chất lượng</div>
+              <div class="lbl">SLM 8B + khung giữ nguồn (<code>Extract-S</code>) vượt <code>Llama-3.1-70B</code> Zero-shot trên SuperSummary &amp; Multi-LexSum</div>
+            </div>
+            <div class="cover-stat green">
+              <div class="val">77.4% vs 75.9% GPT-4o</div>
+              <div class="lbl">SLM chuyên biệt (<code>Bespoke-MiniCheck-7B</code>, <code>LongCite-8B</code>, OCR VLM 0.9B) vượt Frontier đa năng về trích dẫn &amp; kiểm chứng</div>
+            </div>
+            <div class="cover-stat amber">
+              <div class="val">$0.007 – $0.097 / sách</div>
+              <div class="lbl">Tự host Elastic / On-Prem rẻ hơn 4×–60× so với Frontier API ($0.24–$1.27), nhưng <strong>GPU 24/7 tải thấp sẽ lỗ</strong></div>
+            </div>
+            <div class="cover-stat purple">
+              <div class="val">H0 đúng có điều kiện biên</div>
+              <div class="lbl">Giữ trung lập trước thực nghiệm: đối chứng 3 ứng viên (SLM Elastic, Cascade 90/10, Frontier API) ở Giai đoạn 4–5</div>
+            </div>
+          </div>
+        </div>
+        <div class="cover-footer">
+          <span>Nguồn: <code>doc/survey/Tóm Tắt Sách Bằng SLM.docx</code> (v2.0) • Khung 6 Giai đoạn R&amp;D (hiện ở Giai đoạn 2–3)</span>
+          <span>Phím tắt: <code>←/→</code> chuyển slide • <code>O</code> mục lục 27 slides • <code>T</code> sáng/tối • <code>F</code> toàn màn hình</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 2: EXECUTIVE SUMMARY -->
+      <section class="slide" data-title="Tóm tắt Điều hành &amp; Nghịch lý Cốt lõi" data-section="Điều hành">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Tóm tắt Điều hành (Executive Summary)</div>
+            <h2 class="slide-title">Nghịch lý SLM 4B–14B &amp; Kết luận Kiểm chứng Giả thuyết H0</h2>
+            <p class="slide-takeaway">SLM chạy đơn lượt thất bại trên sách 100K từ, nhưng SLM kết hợp khung giữ nguồn, kiểm chứng NLI và hậu huấn luyện hẹp đạt chất lượng vượt hoặc tiệm cận Frontier.</p>
+          </div>
+          <span class="header-badge">Quyết định cấp Lãnh đạo</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-4">
+            <div class="kpi-card">
+              <div class="kpi-num">LongCite-8B +6.4 F1</div>
+              <div class="kpi-label">Bám trích dẫn vượt GPT-4o</div>
+              <div class="kpi-sub">Vượt Claude-3-Sonnet +4.8 F1; thêm SelfCite BoN đạt 77.5 F1 trên LongBench-Cite 128K</div>
+            </div>
+            <div class="kpi-card green">
+              <div class="kpi-num">96.34% &amp; 77.4%</div>
+              <div class="kpi-label">SLM chuyên biệt thắng Frontier</div>
+              <div class="kpi-sub">PaddleOCR-VL 0.9B vượt Gemini 3 Pro (92.91%); MiniCheck-7B vượt GPT-4o (75.9%)</div>
+            </div>
+            <div class="kpi-card amber">
+              <div class="kpi-num">294 – 2,275 sách/th</div>
+              <div class="kpi-label">Điểm hòa vốn GPU 24/7 vs Sonnet 5.5</div>
+              <div class="kpi-sub">Thuê GPU 24/7 tải thấp bất lợi trước Budget API ($0.007–$0.023); buộc dùng Elastic/On-Prem</div>
+            </div>
+            <div class="kpi-card purple">
+              <div class="kpi-num">1.26× Tiếng Việt</div>
+              <div class="kpi-label">Khả thi tokenization Qwen3 + NFC</div>
+              <div class="kpi-sub">DeepSeek-OCR đạt 1.68% CER scan; nhưng cộng đồng thiếu hoàn toàn benchmark sách dài VN</div>
+            </div>
+          </div>
+
+          <div class="grid-2 fill-row">
+            <div class="card green">
+              <div class="card-title">Bằng chứng ủng hộ Giả thuyết H0 <span class="tag green">Chất lượng &amp; Tự chủ</span></div>
+              <ul class="compact">
+                <li><strong>Kiến trúc giữ nguồn bù 5×–10× tham số:</strong> <code>Llama-3.1-8B + Extract-S</code> thắng <code>Llama-3.1-70B Zero-shot</code> trên Multi-LexSum &amp; SuperSummary; <code>RL-MemAgent-7B/14B</code> ngoại suy 3.5M token (giảm &lt;10%).</li>
+                <li><strong>Bảo mật &amp; Xử lý PDF Toán/Scan:</strong> Tự vận hành hoàn toàn (zero data egress), đọc được &gt;100 trang PDF scan &amp; LaTeX (vượt rào cản tắt thị giác 100 trang của Claude).</li>
+                <li><strong>Giảm chi phí 4×–60× khi chạy đúng hạ tầng:</strong> Kết hợp Hybrid OCR + điều phối tập trung TAF ≤ 2.2× + Speculative Decoding giữ chi phí Elastic/On-Prem ở $0.007–$0.097/sách.</li>
+              </ul>
+            </div>
+            <div class="card red">
+              <div class="card-title">3 Phản biện Lớn buộc Đặt Điều kiện Biên <span class="tag red">Rủi ro cần kiểm soát</span></div>
+              <ul class="compact">
+                <li><strong>Kỹ thuật tối ưu phổ biến gây phản tác dụng:</strong> Cắt KV-cache cục bộ (<code>SnapKV/PyramidKV/AdaKV</code>) làm tụt <strong>6.6–10.0 điểm</strong> GovReport; Peer-Debate MAS đội <strong>+263%..+515% token</strong> &amp; khuếch đại lỗi <strong>5.1×–7.8×</strong> (Independent <strong>17.2×</strong>); SFT thuần gây <em>Context-Parametric Inversion</em>.</li>
+                <li><strong>Áp lực giá từ API 11/2026:</strong> <code>GPT-6 Luna</code> ($0.016), <code>DeepSeek V4.1-Flash</code> ($0.023), <code>Groq 8B</code> ($0.007) khiến thuê cloud GPU 24/7 ở quy mô nhỏ mất lợi thế chi phí.</li>
+                <li><strong>Khoảng trống suy luận toàn cục:</strong> Trên suy luận đa bước mơ hồ (<code>NoCha</code>, <code>LongBench v2</code>), Frontier 2026 vẫn dẫn SLM 8B–14B <strong>15–35 điểm %</strong>.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="callout info">
+            <strong>Kết luận chiến lược:</strong> H0 thắng trong vùng điều kiện biên rõ ràng: <strong>(i) Khung tập trung TAF ≤ 2.2× + Extract-S + NLI</strong>, <strong>(ii) Hybrid OCR + tăng tốc không mất mát để hạ giờ GPU</strong>, và <strong>(iii) GPU Elastic / On-Prem</strong>. Khi cần tối đa suy luận toàn cục mà được phép gọi cloud 10%, <strong>Hybrid Cascade 90/10 ($0.115/sách)</strong> là đối trọng cần thử nghiệm song song.
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 2 • Executive Summary</span>
+          <span>Tài liệu nguồn: Khảo sát Nghiên cứu &amp; Công nghệ Toàn diện v2.0 (11/2026)</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 3: PROBLEM FRAMING & CONSTRAINTS -->
+      <section class="slide" data-title="Bối cảnh Bài toán &amp; 6 Ràng buộc Sản phẩm" data-section="Bối cảnh">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Phần 1 • Khung Bài toán &amp; Kỷ luật Nghiên cứu</div>
+            <h2 class="slide-title">Mục tiêu Ứng dụng: Tóm tắt Sách dài (60K–100K từ) &amp; 6 Ràng buộc Cốt lõi</h2>
+            <p class="slide-takeaway">Trọng tâm đề tài là giải quyết bài toán tóm tắt sách đa thể loại, đa chế độ và kiểm soát chặt bằng SLM tự host — khảo sát được giữ trung lập ở Giai đoạn 2–3.</p>
+          </div>
+          <span class="header-badge">Giai đoạn 2–3 / 6</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-3">
+            <div class="card accent">
+              <div class="card-title">1. Quy mô &amp; Dữ liệu Thực tế</div>
+              <ul class="compact">
+                <li><strong>200–350 trang</strong> (~60,000–100,000 từ).</li>
+                <li><strong>~81K–135K token EN</strong> (1.35 tok/từ); tăng lên <strong>102K–254K token VN</strong> tùy tokenizer.</li>
+                <li>Đầu vào gồm PDF text-layer, scan cũ, nhiều cột; nhiễu header/footer, TOC lệch trang, <em>back matter</em>.</li>
+              </ul>
+            </div>
+            <div class="card green">
+              <div class="card-title">2. Ba Thể loại Sách Trọng tâm</div>
+              <ul class="compact">
+                <li><strong>Chính trị / Chính sách:</strong> Giữ lập luận đa chiều, thuật ngữ chuẩn, chống thiên lệch khung diễn giải.</li>
+                <li><strong>Truyện / Bình dân:</strong> Theo dõi trạng thái nhân vật &amp; nhân quả xuyên chương; hay thiếu mục lục.</li>
+                <li><strong>Toán / Kỹ thuật:</strong> Bảo toàn chính xác ký hiệu LaTeX, điều kiện biên định lý, bảng số liệu.</li>
+              </ul>
+            </div>
+            <div class="card purple">
+              <div class="card-title">3. Ba Chế độ &amp; <code>user_prompt</code></div>
+              <ul class="compact">
+                <li><strong>Mode 1:</strong> Tóm tắt điều hành (~300–500 từ).</li>
+                <li><strong>Mode 2:</strong> Chi tiết theo cấu trúc chương/mục (~2,500–5,000 từ), không fallback sang Mode 3.</li>
+                <li><strong>Mode 3:</strong> Tổng hợp theo chủ đề / góc nhìn <code>user_prompt</code> (~1,500–2,500 từ).</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="grid-2 fill-row">
+            <div class="card amber">
+              <div class="card-title">4–6. Hạ tầng SLM, Kinh tế 2 lớp &amp; Lộ trình Tiếng Việt</div>
+              <ul class="compact">
+                <li><strong>Hạ tầng đích:</strong> Tự vận hành (self-hosted) SLM <strong>2B–20B</strong> trên GPU hạn chế <strong>16GB–24GB VRAM</strong> (T4 16GB vs L4/4090 24GB).</li>
+                <li><strong>Kinh tế 2 lớp:</strong> Tối ưu đồng thời <em>Lớp 1</em> (dữ liệu + fine-tuning) và <em>Lớp 2</em> (chi phí biên mỗi cuốn sách). Tối ưu tốc độ chỉ là phương tiện hạ chi phí &amp; độ trễ, không thay thế mục tiêu chất lượng.</li>
+                <li><strong>Mở rộng Tiếng Việt:</strong> Giai đoạn 1 chuẩn hóa trên Tiếng Anh → Giai đoạn 2 mở rộng Tiếng Việt (tokenization, OCR dấu thanh, NLI).</li>
+              </ul>
+            </div>
+            <div class="card white">
+              <div class="card-title">Quy trình R&amp;D 6 Giai đoạn (Problem-Driven)</div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>Giai đoạn</th><th>Trọng tâm &amp; Nguyên tắc</th><th>Trạng thái</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td><strong>GĐ 1</strong></td><td>Định nghĩa Bài toán &amp; Yêu cầu Sản phẩm</td><td><span class="tag green">Đã chốt</span></td></tr>
+                    <tr class="highlight"><td><strong>GĐ 2–3</strong></td><td>Khảo sát (Học thuật · OSS · Thương mại) &amp; Gap — <em>tách khỏi prototype hiện có</em></td><td><span class="tag blue">Báo cáo v2.0</span></td></tr>
+                    <tr><td><strong>GĐ 4–5</strong></td><td>Chọn giải pháp đối chứng &amp; Thiết kế / Adaptation</td><td><span class="tag amber">Bước tiếp theo</span></td></tr>
+                    <tr><td><strong>GĐ 6</strong></td><td>Đánh giá thực nghiệm &amp; Triển khai sản phẩm</td><td><span class="tag purple">Chờ thực nghiệm</span></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 3 • Problem Framing &amp; Scope</span>
+          <span>5 Trục kỹ thuật × 9 Câu hỏi nghiên cứu (RQ1–RQ9)</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 4: SECTION 1.1A - CLAIMED VS EFFECTIVE CONTEXT -->
+      <section class="slide" data-title="1.1A Khoảng cách Ngữ cảnh Quảng cáo vs. Hiệu dụng" data-section="Thực tại SLM">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 1.1 (Phần A) • Giới hạn Vật lý &amp; Nhận thức của Xử lý Đơn lượt</div>
+            <h2 class="slide-title">Vực thẳm giữa Ngữ cảnh Quảng cáo (128K–1M) và Ngữ cảnh Hiệu dụng Thực tế</h2>
+            <p class="slide-takeaway">SLM 4B–14B đạt &gt;85%–95% trên bài test trùng từ khóa (RULER), nhưng sụp đổ về dưới 15% ở 32K khi buộc suy luận ngữ nghĩa ẩn (NoLiMa).</p>
+          </div>
+          <span class="header-badge">RULER vs. NoLiMa</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2-chart fill-row">
+            <div class="chart-box">
+              <div class="chart-header">
+                <div>
+                  <div class="chart-title">Suy thoái từ RULER (có manh mối từ vựng) sang NoLiMa (suy luận ẩn)</div>
+                  <div class="chart-sub">Chuyển tab để đối chiếu độ dốc sụp đổ của SLM 4B–14B và Frontier LLM</div>
+                </div>
+                <div class="tab-bar" id="ctx-chart-tabs">
+                  <button class="tab-btn active" data-chart="ruler">RULER (4K–128K)</button>
+                  <button class="tab-btn" data-chart="nolima">NoLiMa (1K–32K)</button>
+                </div>
+              </div>
+              <div class="chart-svg-wrap"><svg id="svg-ctx-cliff" class="chart-svg" viewBox="0 0 680 360" preserveAspectRatio="xMidYMid meet"></svg></div>
+              <div class="chart-note">
+                Nguồn: RULER (COLM 2024) &amp; NoLiMa (ICML 2025). Ngưỡng hiệu dụng RULER = 85.6% (Llama2-7B @4K).
+              </div>
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:12px;">
+              <div class="card red">
+                <div class="card-title">Sụp đổ khi mất trùng khớp từ vựng (NoLiMa, ICML 2025)</div>
+                <ul class="compact">
+                  <li><strong><code>Llama-3.1-8B</code> (quảng cáo 128K):</strong> Ngữ cảnh hiệu dụng chỉ còn <strong>1K token</strong>, rơi xuống <strong>14.2%</strong> tại 32K.</li>
+                  <li><strong><code>Gemma-3-12B</code> &amp; <code>4B</code>:</strong> Tụt xuống <strong>7.3%</strong> (12B) và <strong>0.9%</strong> (4B) tại 32K.</li>
+                  <li><strong>Ngay cả Frontier cũng thu hẹp mạnh:</strong> <code>Claude 3.5 Sonnet</code> (200K) dừng ở 4K hiệu dụng (29.8% @32K); <code>GPT-4.1</code> (1M) dừng ở 16K (64.7% @128K).</li>
+                </ul>
+              </div>
+              <div class="card amber">
+                <div class="card-title">4 Nghiên cứu Độc lập Khẳng định Quy luật Suy giảm</div>
+                <ul class="compact">
+                  <li><strong><code>BABILong</code> (NeurIPS 2024):</strong> Chỉ khai thác hiệu quả <strong>10%–20%</strong> cửa sổ ngữ cảnh khi xâu chuỗi nhiều dữ kiện.</li>
+                  <li><strong><code>Context Rot</code> (Chroma 07/2025, 18 model):</strong> Nhiễu từ các đoạn cùng chủ đề phình to phi tuyến khi đầu vào dài (đúng đặc trưng lặp khái niệm của sách).</li>
+                  <li><strong><code>LongBench v2</code> (ACL 2025):</strong> SLM 7B–9B chỉ đạt <strong>30.4%–35.6%</strong> (Llama-3.1-8B rơi về <strong>21.3%</strong> &lt; đoán bừa 25% ở 128K–2M; vs Người 53.7%, Opus 4.8 69.1%).</li>
+                  <li><strong>Theo dõi trạng thái (arXiv:2611.02361):</strong> <code>Qwen2.5-14B</code> rơi từ <strong>0.83</strong> (8 sự kiện) xuống <strong>0.48</strong> (256 sự kiện).</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 4 • Mục 1.1A: Claimed vs. Effective Context</span>
+          <span>Kết luận kỹ thuật: Cửa sổ làm việc hiệu quả cho mỗi lượt gọi SLM 4B–14B nên giới hạn ở 4K–8K tokens</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 5: SECTION 1.1B - FRONTIER QUALITY CEILING -->
+      <section class="slide" data-title="1.1B Trần Chất lượng Frontier LLM trên Sách Mới" data-section="Thực tại SLM">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 1.1 (Phần B) • Trần Chất lượng Hiện tại của Các Mô hình Lớn Đơn lượt</div>
+            <h2 class="slide-title">Trôi chảy Bề mặt vs. Sai lệch Sự thật: Ngay cả Frontier LLM 1 Lượt Vẫn Vấp Trần</h2>
+            <p class="slide-takeaway">Trên sách xuất bản mới không bị nhiễm dữ liệu tiền huấn luyện (BooookScore, FABLES), một bản tóm tắt trôi chảy vẫn có thể sai lệch nghiêm trọng về sự thật xuyên chương.</p>
+          </div>
+          <span class="header-badge">FABLES &amp; BooookScore</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-3">
+            <div class="kpi-card red">
+              <div class="kpi-num">58.3% – 84.6%</div>
+              <div class="kpi-label">Bản tóm tắt Frontier bị gắn lỗi sự thật</div>
+              <div class="kpi-sub">FABLES (26 sách mới, 3,158 mệnh đề): Claude-3-Opus 58.3%, GPT-4-Turbo 69.2%, GPT-4 80.8%, Mixtral 84.6%</div>
+            </div>
+            <div class="kpi-card amber">
+              <div class="kpi-num">48.8% &amp; 61.1%</div>
+              <div class="kpi-label">Lỗi trạng thái &amp; nhân quả xuyên chương</div>
+              <div class="kpi-sub">Đòi hỏi suy luận logic gián tiếp — không thể phát hiện bằng đối khớp từng câu đơn lẻ</div>
+            </div>
+            <div class="kpi-card purple">
+              <div class="kpi-num">≥ 20% Recency Bias</div>
+              <div class="kpi-label">Thiên lệch đoạn kết &amp; nhiễu phụ lục</div>
+              <div class="kpi-sub">Claude-3-Opus thiên lệch phần kết ≥20%; gần mọi model trộn tiểu sử/lời cảm ơn cuối sách</div>
+            </div>
+          </div>
+
+          <div class="grid-2 fill-row">
+            <div class="card accent">
+              <div class="card-title">Bẫy Ô nhiễm <code>BookSum</code> &amp; Bài học Từ <code>BooookScore</code> (ICLR 2024)</div>
+              <ul class="compact">
+                <li><strong>Ô nhiễm dữ liệu (Data Contamination):</strong> Bộ chuẩn kinh điển <code>BookSum</code> (~112K tok) đã nằm trong kho tiền huấn luyện của hầu hết LLM → điểm cao trên BookSum không tách bạch được năng lực đọc hiểu với trí nhớ thuộc lòng.</li>
+                <li><strong>Định nghĩa 8 lỗi mạch lạc (100 sách mới ~190K tok, 1,193 chú thích):</strong> Bỏ sót thực thể, bỏ sót sự kiện, bỏ sót nhân quả, đứt gãy mạch, sai trọng tâm, lỗi ngôn ngữ, mâu thuẫn nội tại và lặp lại.</li>
+                <li><strong>Đánh đổi căn bản:</strong> Cập nhật tăng dần thắng về mức độ chi tiết (<strong>83% vs 11%</strong>), nhưng gộp phân cấp thắng về cấu trúc (<strong>59% vs 35%</strong>), nhất quán logic (<strong>53% vs 38%</strong>) và tổng thể (<strong>54%</strong>).</li>
+              </ul>
+            </div>
+
+            <div class="card green">
+              <div class="card-title">Hàm ý Sống còn cho Thiết kế Hệ thống Đánh giá &amp; Tóm tắt</div>
+              <ul class="compact">
+                <li><strong>Không tin cậy điểm ROUGE / mạch lạc đơn lẻ:</strong> Một bản tóm tắt đạt điểm mạch lạc cao trên <code>BooookScore</code> vẫn có thể <em>"mạch lạc một cách sai sự thật"</em> trên <code>FABLES</code>.</li>
+                <li><strong>Tỷ lệ mệnh đề trung thực (FABLES):</strong> Đạt 90% ở <code>Claude-3-Opus</code>, 78% ở <code>GPT-4/Turbo</code>, 72% ở <code>GPT-3.5</code> và 70% ở <code>Mixtral</code> — chứng tỏ ngay cả API lớn chạy 1 lượt cũng chưa giải quyết trọn vẹn bài toán.</li>
+                <li><strong>Tách 4 trục đo lường cho 3 thể loại:</strong> (1) Trung thực, (2) Chọn lọc &amp; cân bằng đầu–giữa–cuối sách, (3) Mạch lạc xuyên chương, (4) Tuân thủ <code>user_prompt</code> &amp; ngân sách độ dài.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 5 • Mục 1.1B: Frontier Quality Ceiling</span>
+          <span>BooookScore (ICLR 2024) • FABLES (COLM 2024) • arXiv:2603.09981</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 6: SECTION 1.2 - HEAD TO HEAD SLM VS FRONTIER -->
+      <section class="slide" data-title="1.2 Đối đầu Định lượng: SLM vs. Frontier LLM" data-section="Thực tại SLM">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 1.2 • Bằng chứng Thực nghiệm Đối đầu Trực diện (2024–2026)</div>
+            <h2 class="slide-title">SLM (2B–20B) + Hệ thống / Hậu huấn luyện vs. Frontier LLM</h2>
+            <p class="slide-takeaway">SLM đơn lượt thua rõ ràng (HELMET 47.0 vs GPT-4o 63.8; NovelQA 30.9% vs 46.9%), nhưng vượt hoặc tiệm cận Frontier ở trích dẫn, kiểm chứng và tóm tắt giữ nguồn.</p>
+          </div>
+          <span class="header-badge">10 Benchmark Đối chứng</span>
+        </div>
+        <div class="slide-body">
+          <div class="tab-bar" id="h2h-filter">
+            <button class="tab-btn active" data-group="all">Tất cả (10)</button>
+            <button class="tab-btn" data-group="arch">Kiến trúc Giữ nguồn &amp; Bộ nhớ</button>
+            <button class="tab-btn" data-group="verify">Trích dẫn &amp; Kiểm chứng</button>
+            <button class="tab-btn" data-group="ref">Đa ngữ &amp; Tham chiếu MoE</button>
+          </div>
+
+          <div class="table-wrap table-compact fill-row">
+            <table id="tbl-h2h">
+              <thead>
+                <tr>
+                  <th>Benchmark / Tác vụ</th>
+                  <th>Cấu hình SLM + Kỹ thuật</th>
+                  <th>Điểm SLM</th>
+                  <th>Đối thủ Frontier / Lớn hơn</th>
+                  <th>Điểm Đối thủ</th>
+                  <th>Kết luận &amp; Điều kiện biên</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr data-group="arch" class="highlight">
+                  <td><strong>Multi-LexSum</strong> (Pháp lý dài)</td>
+                  <td><code>Llama-3.1-8B</code> + Context HMerge (<code>Extract-S</code>)</td>
+                  <td>ROUGE <strong>25.8</strong> / BScore <strong>63.3</strong> / PRISMA <strong>47.5</strong> / AScore <strong>79.4</strong></td>
+                  <td><code>Llama-3.1-70B</code> Zero-shot</td>
+                  <td>23.6 / 60.7 / 41.5 / 77.6</td>
+                  <td>8B + Extract-S thắng 70B đơn lượt trên 4/5 chỉ số (trừ SUMMAC 40.6 vs 43.5)</td>
+                </tr>
+                <tr data-group="arch" class="highlight">
+                  <td><strong>SuperSummary</strong> (Tóm tắt sách)</td>
+                  <td><code>Llama-3.1-8B</code> + Context HMerge (<code>Extract-S</code>)</td>
+                  <td>ROUGE <strong>21.2</strong> / BScore <strong>63.7</strong> / PRISMA <strong>39.2</strong></td>
+                  <td><code>Llama-3.1-70B</code> Zero-shot</td>
+                  <td>18.9 / 58.1 / 35.2</td>
+                  <td><code>Retrieve-R/Cite-R</code> đẩy AlignScore lên <strong>70.2–71.8</strong> (vs 57.9) nhưng giảm PRISMA còn 20.3–23.3</td>
+                </tr>
+                <tr data-group="verify" class="highlight">
+                  <td><strong>LongBench-Cite</strong> (Trích dẫn 128K)</td>
+                  <td><code>LongCite-8B</code> (SFT 45k) + <code>SelfCite</code> BoN</td>
+                  <td>Vượt GPT-4o <strong>+6.4 F1</strong>; +SelfCite: <strong>73.8 → 77.5</strong></td>
+                  <td><code>GPT-4o</code>, <code>Claude-3-Sonnet</code>, <code>GLM-4</code></td>
+                  <td>Thua +4.8 (Sonnet), +6.6 (GLM-4)</td>
+                  <td>Cần SFT 44.6K mẫu dài + 76K mẫu ngắn; độ mịn trích dẫn gấp 2×</td>
+                </tr>
+                <tr data-group="verify">
+                  <td><strong>NoCha</strong> (Suy luận sách ~127K)</td>
+                  <td><code>Llama-CLIPPER</code> (8B) &amp; <code>Qwen-CLIPPER</code> (&lt;10B)</td>
+                  <td>Llama-8B: 16.5% → <strong>32.2%</strong>; Qwen: <strong>SOTA &lt;10B</strong></td>
+                  <td><code>Gemini 1.5 Flash 8B</code>, <code>o1-mini</code>, <code>o1-preview</code></td>
+                  <td><code>Claude-3.5</code> 40.3%, <code>o1-preview</code> <strong>67.4%</strong></td>
+                  <td>Vượt 1.5 Flash 8B &amp; o1-mini, nhưng còn thua xa Frontier reasoning ở suy luận toàn cục</td>
+                </tr>
+                <tr data-group="arch">
+                  <td><strong>RULER-HQA &amp; QA</strong> (đến 3.5M)</td>
+                  <td><code>RL-MemAgent-7B/14B</code> (Qwen2.5 + RLVR 8K)</td>
+                  <td><strong>&gt;95%</strong> @512K; giảm &lt;5%–10% @3.5M</td>
+                  <td><code>Qwen2.5-14B-1M</code>, <code>R1-Distill-32B</code></td>
+                  <td><code>Qwen2.5-1M</code> sập <strong>~0%</strong> @896K</td>
+                  <td>Bộ nhớ O(1) mỗi bước, nhưng chạy tuần tự 35 bước cho sách 100K từ</td>
+                </tr>
+                <tr data-group="verify" class="highlight">
+                  <td><strong>LLM-AggreFact</strong> (Kiểm chứng)</td>
+                  <td><code>MiniCheck-FT5</code> (0.77B) &amp; <code>Bespoke-7B</code></td>
+                  <td><code>Bespoke-7B</code>: <strong>77.4%</strong>; <code>FT5</code>: ngang GPT-4</td>
+                  <td><code>GPT-4o-2024-05-13</code>, <code>GPT-4</code></td>
+                  <td><code>GPT-4o</code>: <strong>75.9%</strong></td>
+                  <td>FT5 rẻ hơn <strong>400×</strong> GPT-4 (&gt;500 doc/phút); lưu ý Bespoke-7B dùng <code>CC BY-NC 4.0</code></td>
+                </tr>
+                <tr data-group="arch">
+                  <td><strong>BookSum &amp; NarrativeQA</strong></td>
+                  <td><code>Claude-3-Haiku</code> + <code>Chain-of-Agents</code> (8K)</td>
+                  <td>BookSum <strong>13.70</strong> / NarrativeQA <strong>18.80</strong></td>
+                  <td><code>Claude-3-Opus</code> Vanilla (200K)</td>
+                  <td>14.00 / 6.56</td>
+                  <td><strong>Phản chứng:</strong> trên InfiniteBench, <code>Llama3-70B+CoA</code> sập còn 15.97 (vs MapReduce 68.66)</td>
+                </tr>
+                <tr data-group="verify">
+                  <td><strong>XSum / SAMSum</strong> (Ảo giác)</td>
+                  <td><code>Qwen2.5</code> (0.5B–7B) + <code>SCRPO</code> (offline DPO)</td>
+                  <td>MiniCheck <strong>0.761</strong> (in) / <strong>0.793</strong> (cross)</td>
+                  <td>Baseline &amp; Inference self-refine</td>
+                  <td>0.701 / 0.722</td>
+                  <td>0 độ trễ suy luận tăng thêm; mới thử trên tin tức/hội thoại ngắn–trung bình</td>
+                </tr>
+                <tr data-group="ref">
+                  <td><strong>Sea-WildBench</strong> (Đông Nam Á/VN)</td>
+                  <td><code>Sailor2-20B-Chat</code> (+400B SEA tokens)</td>
+                  <td>Win-rate <strong>~50%</strong> (ngang cơ)</td>
+                  <td><code>GPT-4o-0806</code></td>
+                  <td>Win-rate ~50%</td>
+                  <td>Apache-2.0 (tác giả tự báo cáo); 20B INT4 (~11.4 GiB) rất chật trên T4 16GB</td>
+                </tr>
+                <tr data-group="ref">
+                  <td><strong>LongBench v2</strong> (Tham chiếu MoE)</td>
+                  <td><code>Qwen3-30B-A3B</code> / <code>Qwen3.5-35B-A3B</code> (3B active)</td>
+                  <td><strong>50.1%</strong> (2025) → <strong>59.0%</strong> (2026)</td>
+                  <td><code>GPT-4o</code> (51.4%), <code>Opus 4.8</code> (69.1%)</td>
+                  <td><code>GPT-5 mini</code> 56.8%</td>
+                  <td>Tổng trọng số 30B–35B vượt ngưỡng 20B &amp; chật 24GB VRAM (~18–21 GiB INT4)</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="grid-3">
+            <div class="callout good"><strong>1. Kiến trúc = 5×–10× Tham số:</strong> Phân rã giữ nguồn &amp; trích dẫn giúp 8B vượt 70B đơn lượt.</div>
+            <div class="callout info"><strong>2. Chuyên biệt thắng Đa năng:</strong> MiniCheck 0.77B–7B &amp; OCR VLM 0.9B thắng GPT-4o / Gemini 3 Pro.</div>
+            <div class="callout warn"><strong>3. Khoảng cách 15–35 điểm %:</strong> Suy luận toàn cục đa bước mơ hồ vẫn là vùng mạnh của Frontier.</div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 6 • Mục 1.2: Head-to-Head Evidence</span>
+          <span>Bấm nút lọc phía trên để xem từng nhóm đối chứng</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 7: SECTION 1.3 - HARDWARE & T4 SM75 TRAP -->
+      <section class="slide" data-title="1.3 Thực tại 16GB–24GB VRAM &amp; Bẫy NVIDIA T4 (SM75)" data-section="Phần cứng">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 1.3 • Giới hạn Phần cứng Thực tế trên Cloud &amp; On-Prem</div>
+            <h2 class="slide-title">Nút thắt KV-Cache &amp; Bẫy Kiến trúc NVIDIA T4 (Turing SM75)</h2>
+            <p class="slide-takeaway">Trên T4 16GB (~12.2 GiB khả dụng), vLLM v0.24+ bỏ FlashInfer khiến mất FP8 KV-cache; mọi SLM chú ý toàn cục 8B–14B đều OOM ở 135K token.</p>
+          </div>
+          <span class="header-badge">Physical VRAM Model</span>
+        </div>
+        <div class="slide-body">
+          <div class="formula-box">
+            VRAM_KV = 2 · B · H_kv · d_head · b_kv · ( L_global · S + L_local · min(S, W_swa) ) &nbsp;&nbsp;|&nbsp;&nbsp; Decode tok/s ≈ Băng_thông / (Trọng_số + KV)
+          </div>
+          <div class="grid-2-chart fill-row">
+            <div class="chart-box">
+              <div class="chart-header">
+                <div>
+                  <div class="chart-title">Ngữ cảnh Tối đa (K tokens) trên T4 16GB (FP16 KV) vs. L4 24GB (FP8 KV)</div>
+                  <div class="chart-sub">Đường đỏ = 135K token (1 sách chuẩn). Chỉ Gemma-3-4B (SWA 5:1) vừa T4 nhưng sập 0.9% NoLiMa!</div>
+                </div>
+              </div>
+              <div class="chart-svg-wrap"><svg id="svg-vram-ctx" class="chart-svg" viewBox="0 0 680 360" preserveAspectRatio="xMidYMid meet"></svg></div>
+            </div>
+
+            <div class="col-stack">
+              <div class="card red">
+                <div class="card-title">Bẫy tương thích GPU T4 (SM75, 2018, 300 GB/s)</div>
+                <ul class="compact">
+                  <li><strong>VRAM khả dụng thực tế:</strong> ~15.0 GiB → ~13.5 GiB (util 0.90) → còn <strong>~12.2 GiB</strong> cho Trọng số + KV.</li>
+                  <li><strong>Thiếu BF16 &amp; FA2:</strong> FlashAttention-2 đòi SM ≥ 8.0, buộc hạ về <code>TRITON_ATTN</code>/<code>SDPA</code>.</li>
+                  <li><strong>Mất FP8 KV từ vLLM v0.24.0:</strong> FlashInfer bị gỡ trên SM75 → ép <strong>FP16 KV (2B/pt)</strong>, gấp đôi VRAM so với L4/4090 (SM89, FP8 KV 1B).</li>
+                </ul>
+              </div>
+              <div class="table-wrap table-compact fill-row">
+                <table>
+                  <thead>
+                    <tr><th>SLM (INT4 ~4.9b)</th><th>W<sub>INT4</sub></th><th>KV 32K FP16</th><th>T4 Max</th><th>L4 Max</th><th>T4 tok/s</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td><strong>Qwen3-4B</strong></td><td>2.28G</td><td>4.50G</td><td>70K</td><td>237K</td><td>~75.9</td></tr>
+                    <tr><td><strong>Qwen3-8B</strong></td><td>4.68G</td><td>4.50G</td><td>53K</td><td>202K</td><td>~41.2</td></tr>
+                    <tr><td><strong>Qwen3-14B</strong></td><td>8.44G</td><td>5.00G</td><td>24K</td><td>134K</td><td>~23.8</td></tr>
+                    <tr><td><strong>Llama-3.1-8B</strong></td><td>4.56G</td><td>4.00G</td><td>61K</td><td>230K</td><td>~42.7</td></tr>
+                    <tr><td><strong>Gemma-3-4B</strong> (SWA)</td><td>2.45G</td><td>0.74G</td><td>256K</td><td>256K</td><td>~81.7</td></tr>
+                    <tr><td><strong>Gemma-3-12B</strong> (SWA)</td><td>6.96G</td><td>2.31G</td><td>78K</td><td>256K</td><td>~28.7</td></tr>
+                    <tr><td><strong>Phi-4-14B</strong></td><td>8.39G</td><td>6.25G</td><td>19K</td><td>108K</td><td>~23.6</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="callout good">
+                <strong>Kết luận hạ tầng:</strong> Chia đoạn <strong>4K–8K token</strong> hạ KV xuống <strong>~0.5–1.1 GiB/chuỗi</strong> → gom lô 4–8 đoạn trên 16–24GB VRAM. (Lưu ý thêm <code>Qwen3.5-4B/9B</code> lai tuyến tính &amp; <code>Gemma-4-E4B/12B</code> 2026).
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 7 • Mục 1.3: Hardware Reality</span>
+          <span>GQA/SWA KV Formula &amp; vLLM SM75 Regression (Issue #47549)</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 8: SECTION 2.1A - VLM OCR BENCHMARKS & BLIND SPOTS -->
+      <section class="slide" data-title="2.1A VLM OCR Siêu nhỏ (0.8B–1.3B) &amp; Điểm mù Thực tế" data-section="Đầu vào &amp; OCR">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 2.1 (Phần A) • Bước ngoặt Tầng Bóc tách PDF/OCR</div>
+            <h2 class="slide-title">VLM OCR Siêu nhỏ (≤1.3B) Vượt Frontier VLM, Nhưng Vẫn Có 3 Điểm mù Thực tế</h2>
+            <p class="slide-takeaway">Một ký tự công thức sai hay cột bảng vỡ làm hỏng toàn bộ tóm tắt phía sau; các VLM OCR 0.8B–1.3B đã vượt Gemini 3 Pro &amp; GPT-5.2 với chỉ 2–8 GB VRAM.</p>
+          </div>
+          <span class="header-badge">OmniDocBench v1.6</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2-chart fill-row">
+            <div class="chart-box">
+              <div class="chart-header">
+                <div>
+                  <div class="chart-title">OmniDocBench v1.6 (1,651 trang PDF thuộc 10 loại tài liệu)</div>
+                  <div class="chart-sub">Toàn bộ Top 7 dẫn đầu đều là VLM chuyên biệt ≤1.3B; PaddleOCR-VL Formula CDM 97.53, MinerU2.5-Pro 97.45</div>
+                </div>
+              </div>
+              <div class="chart-svg-wrap"><svg id="svg-ocr-bench" class="chart-svg" viewBox="0 0 680 360" preserveAspectRatio="xMidYMid meet"></svg></div>
+            </div>
+
+            <div class="col-stack">
+              <div class="card red">
+                <div class="card-title">Điểm mù 1: Sách Scan Cũ (Old Scans trên olmOCR-Bench)</div>
+                <ul class="compact">
+                  <li><code>olmOCR v0.4.0</code> (7B, ≥12GB VRAM) dẫn đầu 82.4% tổng thể &amp; 82.3% OldScansMath, nhưng <strong>Old Scans thường tụt còn 47.7%</strong>.</li>
+                  <li><code>PaddleOCR-VL</code> đạt 80.0% tổng thể (ArXiv 85.7%) nhưng rơi về <strong>37.8%</strong> trên Old Scans; <code>Marker</code>, <code>DeepSeek-OCR</code>, <code>MinerU 2.5.4</code> chỉ quanh <strong>33.3%–33.7%</strong>.</li>
+                  <li><code>DeepSeek-OCR 2</code> (3.4B) có tỷ lệ lặp chữ <strong>4.17%</strong> và suy giảm khi &gt;10 text token / vision token.</li>
+                </ul>
+              </div>
+              <div class="card amber">
+                <div class="card-title">Điểm mù 2: Tốc độ CPU vs. Toán học của Docling</div>
+                <ul class="compact">
+                  <li><code>Docling</code> (IBM/Linux Foundation, <strong>MIT</strong>) dẫn đầu Heading (0.824), lọc tốt header/footer, chạy CPU mượt trên PDF số.</li>
+                  <li>Tuy nhiên yếu tích phân/ma trận phức tạp (<strong>&lt;70% BLEU</strong> vs &gt;90% của MinerU) và nghẽn Python GIL khiến GPU đơn chỉ đạt <strong>24%–29%</strong> công suất.</li>
+                </ul>
+              </div>
+              <div class="card purple">
+                <div class="card-title">Điểm mù 3: Cạm bẫy Giấy phép Thương mại (Kiểm toán 09/2026)</div>
+                <ul class="compact">
+                  <li><strong>Rủi ro pháp lý:</strong> <code>Marker</code> (GPL-3.0 + OpenRAIL-M ngưỡng <strong>$5M</strong> doanh thu/vốn); <code>MinerU</code> (AGPL-3.0 / ngưỡng &gt;100M MAU hoặc &gt;$20M/tháng); <code>PyMuPDF4LLM</code> (AGPL-3.0).</li>
+                  <li><strong>Thông thoáng thương mại:</strong> <code>Docling</code> (MIT), <code>PaddleOCR-VL-1.6</code> (Apache-2.0), <code>OpenDataLoader</code> (Apache-2.0), <code>GLM-OCR</code> (MIT).</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 8 • Mục 2.1A: VLM OCR Benchmarks &amp; Blind Spots</span>
+          <span>OmniDocBench v1.6 (CVPR 2025) • olmOCR-Bench (Ai2, 7,010 tests) • License Audit (09/2026)</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 9: SECTION 2.1B - HYBRID ROUTER, TOOLS TABLE & TOC INDUCTION -->
+      <section class="slide" data-title="2.1B Định tuyến 2% Tofu Gate, 11 Công cụ &amp; Khôi phục TOC" data-section="Đầu vào &amp; OCR">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 2.1 (Phần B) • Kiến trúc Ingestion Tối ưu &amp; Tái cấu trúc Sách</div>
+            <h2 class="slide-title">Định tuyến Lai "2% Tofu Gate", Bảng 11 Công cụ Parsing &amp; Khôi phục Cây Mục lục</h2>
+            <p class="slide-takeaway">Đẩy đúng ~20% trang bẩn/công thức sang VLM OCR rút thời gian 300 trang trên T4 từ 12.5 phút xuống 2.86 phút (~$0.025/sách), kèm bước hòa giải TOC bắt buộc.</p>
+          </div>
+          <span class="header-badge">Hybrid Ingestion</span>
+        </div>
+        <div class="slide-body">
+          <div class="table-wrap table-compact fill-row">
+            <table>
+              <thead>
+                <tr>
+                  <th>Công cụ / Pipeline</th>
+                  <th>Kiến trúc</th>
+                  <th>Benchmark</th>
+                  <th>VRAM</th>
+                  <th>300 trang (Thời gian / Chi phí)</th>
+                  <th>Giấy phép</th>
+                  <th>Vai trò tối ưu</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>PyMuPDF4LLM</strong></td><td>C (MuPDF)</td><td>OpenDataLoader 0.732</td><td>0 GB (CPU)</td><td>0.46 ph / ~$0.0005</td><td><span class="tag red">AGPL-3.0</span></td><td>PDF điện tử sạch; mù scan/Toán</td></tr>
+                <tr class="highlight"><td><strong>Hybrid "2% Tofu Gate"</strong></td><td>80% Native + 20% PaddleOCR-VL</td><td>96.34% trang bẩn</td><td>~2 GB (T4)</td><td><strong>~2.86 ph</strong> / <strong>~$0.0251</strong></td><td>Thay PyMuPDF bằng MIT</td><td><strong>Điểm ngọt 16GB VRAM</strong></td></tr>
+                <tr><td><strong>Docling</strong> (IBM / LF)</td><td>Layout + TableFormer</td><td>OpenDataLoader 0.882</td><td>CPU / 4–6G</td><td>3.81 ph CPU ($0.004) / 2.40 ph L4</td><td><span class="tag green">MIT</span></td><td>Chính trị/bảng &amp; heading; tự do pháp lý</td></tr>
+                <tr><td><strong>OpenDataLoader [hybrid]</strong></td><td>Rule + docling-fast</td><td>0.907 (tự công bố)</td><td>CPU</td><td>2.32 ph / ~$0.004</td><td><span class="tag green">Apache-2.0</span></td><td>Bbox đầy đủ, chống prompt injection</td></tr>
+                <tr><td><strong>PaddleOCR-VL-1.6</strong></td><td>VLM 0.9B</td><td>OmniDoc <strong>96.34</strong></td><td>2–4 GB</td><td>12.5 ph T4 ($0.11) / 6.9 ph L40S</td><td><span class="tag green">Apache-2.0</span></td><td>Đa năng 100+ ngôn ngữ, Toán CDM 97.53</td></tr>
+                <tr><td><strong>MinerU 2.5-Pro</strong></td><td>VLM 1.2B + UniMERNet</td><td>OmniDoc <strong>95.75</strong></td><td>≥8 GB</td><td>12.0 ph L40S ($0.32)</td><td><span class="tag red">AGPL/$20M</span></td><td>Mạnh nhất Toán/IM2LaTeX (&gt;90% BLEU)</td></tr>
+                <tr><td><strong>Marker (Surya 2)</strong></td><td>VLM ~650M</td><td>olmOCR 76.1–83.2</td><td>3–5 GB</td><td>6.0 ph L40S ($0.19)</td><td><span class="tag amber">GPL+$5M</span></td><td>Nhanh trên GPU; yếu Toán nếu tắt LLM</td></tr>
+                <tr><td><strong>DeepSeek-OCR 1/2</strong></td><td>VLM 3.3–3.4B</td><td>OmniDoc 91.09</td><td>~8.5 GB</td><td>~5.7 ph (RTX 3090)</td><td><span class="tag green">MIT/Apache</span></td><td>Dẫn đầu OCR Tiếng Việt (1.68% CER)</td></tr>
+                <tr><td><strong>olmOCR v0.4.0</strong> (Ai2)</td><td>VLM 7B</td><td>olmOCR <strong>82.4</strong></td><td>≥12 GB</td><td>Nặng hơn nhóm 1B</td><td><span class="tag green">Apache-2.0</span></td><td>Tốt nhất cho OldScansMath (82.3%)</td></tr>
+                <tr><td><strong>pdf-craft</strong> (oomol-lab)</td><td>Chuyên sách scan</td><td>Chưa có chuẩn</td><td>GPU cục bộ</td><td>Phụ thuộc GPU</td><td><span class="tag green">OSS</span></td><td>Tự lọc header/footer &amp; sinh EPUB TOC</td></tr>
+                <tr><td><strong>Cloud OCR</strong> (Textract/Azure)</td><td>Managed API</td><td>Mạnh bảng (Azure)</td><td>Cloud</td><td>~1.5 ph / $0.45–$3.00</td><td><span class="tag red">Đóng</span></td><td>Rủi ro rò rỉ; tự host L40S rẻ hơn Azure</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="grid-2">
+            <div class="card accent">
+              <div class="card-title">Khôi phục Cây Mục lục (TOC Induction &amp; Reconciliation)</div>
+              <ul class="compact">
+                <li><strong>Khoảng trống công cụ:</strong> ~20% sách thiếu TOC hoặc lệch số trang vật lý; Docling/Marker/Azure/DocAI đều không tự hòa giải cây mục lục toàn cục (<code>HRDoc</code>, <code>SHED</code>, <code>READOC</code>, <code>PageParser</code>).</li>
+                <li><strong>Giải pháp 2 nhánh:</strong> Ưu tiên bookmark/TOC + ánh xạ hình học; sách không mục lục dùng font/khoảng trắng + SLM phân cấp, hoặc phân đoạn tự sự <code>Boundary Matters</code> (Markov +10.8% trôi chảy) / <code>LumberChunker</code>.</li>
+              </ul>
+            </div>
+            <div class="card red">
+              <div class="card-title">Bắt buộc Lọc Nhiễu Biên &amp; Cắt <code>Back Matter</code></div>
+              <ul class="compact">
+                <li><strong>Lọc lặp theo tọa độ biên (furniture):</strong> Loại số trang, header/footer lặp qua trang trước khi gộp đoạn.</li>
+                <li><strong>Tách bỏ <code>Back Matter</code> (Phụ lục / Tài liệu tham khảo / Tiểu sử):</strong> <code>FABLES</code> chứng minh phần cuối sách kích hoạt ảo giác lẫn nhân vật ở gần như mọi LLM, còn <code>LightRAG</code> bị timeout vì ngập thực thể rác từ References.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 9 • Mục 2.1B: Hybrid Routing &amp; Structure Induction</span>
+          <span>Trên T4 16GB, chạy tách pha OCR → SLM (stage-swapping) để không tranh chấp KV-cache</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 10: SECTION 2.2 - MODE & LENGTH CONTROLLABILITY -->
+      <section class="slide" data-title="2.2 Kiểm soát 3 Chế độ, Độ dài &amp; Chống Ảo giác Cuối" data-section="Kiểm soát &amp; Thể loại">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 2.2 • Kiểm soát Độ dài, Chế độ &amp; Tuân thủ user_prompt</div>
+            <h2 class="slide-title">Vì sao Không thể Giao Mode 2 Dài (2.5K–5K từ) cho Một Lượt Sinh Tự do?</h2>
+            <p class="slide-takeaway">Transformer thiếu bộ đếm từ nội tại (LIFEBENCH) và bị dịch chuyển attention khi sinh dài (Hallucinate at the Last) — bắt buộc chia ngân sách &amp; sinh theo chương.</p>
+          </div>
+          <span class="header-badge">LIFEBENCH &amp; Attention Shift</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-3">
+            <div class="kpi-card red">
+              <div class="kpi-num">-18.8 điểm LS</div>
+              <div class="kpi-label">Tóm tắt tụt độ dài nặng nhất</div>
+              <div class="kpi-sub">LIFEBENCH (NeurIPS 2025, 10.8K mẫu): tăng nguồn 1K→8K từ tụt thêm 13.6đ</div>
+            </div>
+            <div class="kpi-card amber">
+              <div class="kpi-num">LD 77% – 92%</div>
+              <div class="kpi-label">Llama-3.1-8B sụp ở 2K–4K từ</div>
+              <div class="kpi-sub">LS rơi về 9.2 (2,048 từ) và 3.2 (4,096 từ); ngay cả GPT-4o cũng rơi về LS 4.1</div>
+            </div>
+            <div class="kpi-card purple">
+              <div class="kpi-num">+2% – +6% độ trễ</div>
+              <div class="kpi-label">Chi phí ép JSON bằng XGrammar-2</div>
+              <div class="kpi-sub">Trên SGLang cache ấm (IFEval Qwen3.5-9B 91.5%, Llama-3.1-8B-Q8 95.7% JSON)</div>
+            </div>
+          </div>
+
+          <div class="grid-2 fill-row">
+            <div class="card red">
+              <div class="card-title">Cơ chế Đổ vỡ của Sinh Một lượt Dài</div>
+              <ul class="compact">
+                <li><strong><code>Hallucinate at the Last</code> (arXiv:2505.15291v3, 01/2026):</strong> Thử nghiệm trên <code>Llama-3.1-8B</code>, <code>Gemma-3-12B</code>, <code>Qwen2.5-7B</code>, <code>GPT-4o-mini</code> khi sinh ≥800 từ cho thấy <strong>ảo giác dồn đặc về cuối bản tóm tắt</strong>.</li>
+                <li><strong>Nguyên nhân:</strong> Càng sinh dài, trọng số attention càng trôi từ văn bản gốc sang chính chuỗi token vừa tự sinh (SLM càng nặng hơn khi ép viết Mode 2 dài 3,500–5,000 từ liên tục).</li>
+                <li><strong>Cạm bẫy đo lường (<code>LCFO</code> ACL 2025):</strong> Chỉ số tự động chỉ tương quan <strong>~0.4</strong> với con người; tải nhận thức người chấm đạt đỉnh ở ~2,500 từ.</li>
+              </ul>
+            </div>
+
+            <div class="card green">
+              <div class="card-title">4 Lớp Phòng vệ Bắt buộc trong Pipeline</div>
+              <ul class="compact">
+                <li><strong>1. <code>Plan-and-Write</code> phân bổ ngân sách từng mục:</strong> Khóa tỷ trọng số từ cho từng chương trước khi viết (triệt tiêu <em>Recency Bias</em> đoạn cuối sách).</li>
+                <li><strong>2. Sinh cô lập từng chương (300–600 từ/lượt):</strong> Dựa trực tiếp trên trích đoạn nguồn cục bộ → triệt tiêu hoàn toàn <em>Hallucinate at the Last</em>.</li>
+                <li><strong>3. Vòng chỉnh sửa lặp theo sai số ε (NAACL 2025):</strong> Chỉ điều chỉnh mục vượt ngưỡng dung sai mà không làm hỏng mạch ngữ nghĩa.</li>
+                <li><strong>4. Ép cấu trúc <code>XGrammar-2</code> (nhưng tách khỏi kiểm chứng sự thật):</strong> Bảo đảm 100% cú pháp Markdown/JSON 4 tầng, còn độ đúng sự thật giao cho tầng NLI.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 10 • Mục 2.2: Mode &amp; Length Control</span>
+          <span>LIFEBENCH (NeurIPS 2025) • Hallucinate at the Last (2026) • Plan-and-Write • XGrammar-2</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 11: SECTION 2.3 - 3 GENRES FAILURE MODES -->
+      <section class="slide" data-title="2.3 Đặc thù &amp; Chế độ Lỗi Cốt lõi theo 3 Thể loại" data-section="Kiểm soát &amp; Thể loại">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 2.3 • Định tuyến Chiến lược theo Thể loại Sách</div>
+            <h2 class="slide-title">Mỗi Thể loại Sách Gây ra Một Kiểu Thất bại Cấu trúc Riêng cho SLM</h2>
+            <p class="slide-takeaway">Không thể dùng một prompt cố định chung cho cả 3 thể loại: Chính trị sợ lệch khung diễn ngôn, Truyện sợ đứt nhân quả nhân vật, Toán sợ vỡ ký hiệu &amp; mất điều kiện biên.</p>
+          </div>
+          <span class="header-badge">3 Genre Archetypes</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-3 fill-row">
+            <div class="card accent">
+              <div class="card-title">1. Chính trị &amp; Chính sách <span class="tag blue">Framing Bias</span></div>
+              <p><strong>Chế độ lỗi đặc thù:</strong></p>
+              <ul class="compact">
+                <li><strong>Hội tụ khung diễn ngôn (AAAI 2025):</strong> LLM có xu hướng tự nghiêng về một lập trường thay vì giữ trung lập đa chiều.</li>
+                <li><strong>Lexical &amp; Informational Bias:</strong> Dùng ngôn từ cảm tính hoặc bỏ sót luận điểm phản biện.</li>
+              </ul>
+              <p style="margin-top:6px;"><strong>Biện pháp xử lý đã kiểm chứng:</strong></p>
+              <ul class="compact">
+                <li><strong>Đồ thị quan hệ sự kiện (Lei &amp; Huang, ACL 2025 trên <code>NeuS</code>):</strong> Giảm đồng thời kích động cảm xúc VAD &amp; phân cực AllSides, tăng ROUGE/không ảo giác (κ = 0.67).</li>
+                <li>Ép cấu trúc <em>Luận điểm – Bằng chứng – Phản biện</em> + kiểm chứng NLI số liệu &amp; mốc thời gian.</li>
+              </ul>
+            </div>
+
+            <div class="card purple">
+              <div class="card-title">2. Truyện &amp; Văn học Bình dân <span class="tag purple">Coherence</span></div>
+              <p><strong>Chế độ lỗi đặc thù:</strong></p>
+              <ul class="compact">
+                <li><strong>Mật độ phụ thuộc xa cao nhất:</strong> 48.8% lỗi trạng thái nhân vật &amp; 61.1% lỗi nhân quả xuyên chương (FABLES).</li>
+                <li><strong>Bỏ sót hệ thống:</strong> Mất 8.33%–15.38% quan hệ nhân vật &amp; 3.85%–19.23% chủ đề; hay thiếu mục lục cấu trúc.</li>
+              </ul>
+              <p style="margin-top:6px;"><strong>Biện pháp xử lý đã kiểm chứng:</strong></p>
+              <ul class="compact">
+                <li>Tránh Map-Reduce tách rời tuyệt đối làm đứt định danh nhân vật.</li>
+                <li>Duy trì <strong>Sổ trạng thái nhân vật gọn (JSON Entity Ledger)</strong> chạy kèm từng chương.</li>
+                <li>Tách ranh giới tự sự bằng <code>Boundary Matters</code> / <code>LumberChunker</code> &amp; cắt sạch <em>back matter</em>.</li>
+              </ul>
+            </div>
+
+            <div class="card amber">
+              <div class="card-title">3. Toán học &amp; Kỹ thuật <span class="tag amber">LaTeX Integrity</span></div>
+              <p><strong>Chế độ lỗi đặc thù:</strong></p>
+              <ul class="compact">
+                <li><strong>Nhạy cảm tuyệt đối ở 2 đầu:</strong> Sai 1 ký hiệu OCR hỏng cả định lý; <code>TeXpert</code> (2025) cho thấy ngay cả GPT-4o &amp; DeepSeek-v3 vẫn sai môi trường LaTeX &amp; bảng lớn.</li>
+                <li><strong>Mất giả thiết biên &amp; suy giảm INT4:</strong> Nén quá tay làm mất điều kiện định lý; INT4 làm yếu suy luận đại số.</li>
+              </ul>
+              <p style="margin-top:6px;"><strong>Biện pháp xử lý đã kiểm chứng:</strong></p>
+              <ul class="compact">
+                <li>Bắt buộc parser chuyên toán CDM &gt;95% (<code>PaddleOCR-VL-1.6</code> / <code>MinerU2.5-Pro</code>).</li>
+                <li>Khóa nguyên khối công thức trích dẫn nguồn (<code>Extract-S</code>) + kiểm tra cú pháp LaTeX tự động.</li>
+                <li>Ưu tiên Q6_K/FP8 hoặc bật Thinking có trần ngân sách cho bước kiểm tra chứng minh.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 11 • Mục 2.3: Genre-Specific Failure Modes</span>
+          <span>AAAI 2025 &amp; NeuS (ACL 2025) • FABLES/NoCha/NovelQA • TeXpert (2025)</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 12: SECTION 3.1B & 3.1C - KV-CACHE INTEGRITY & SERVING ENGINE -->
+      <section class="slide" data-title="3.1B–C Bảo toàn Chất lượng KV-Cache &amp; Serving Engine" data-section="Điều kiện Vận hành">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 3.1 (Phần B &amp; C) • Điều kiện Hạ tầng để Pipeline Nhiều bước Chạy Ổn định</div>
+            <h2 class="slide-title">Ranh giới Trung thực KV-Cache (Tránh Eviction Cục bộ) &amp; Chọn Serving Engine</h2>
+            <p class="slide-takeaway">Để chạy ổn định trên 16GB–24GB VRAM, phải tránh bẫy cắt KV-cache làm hỏng tóm tắt toàn cục (SnapKV/AdaKV mất 7.4–10.0 điểm) và chọn đúng engine cho batch nhiều chương.</p>
+          </div>
+          <span class="header-badge">Quality-Safe Memory</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2-chart fill-row">
+            <div class="chart-box">
+              <div class="chart-header">
+                <div>
+                  <div class="chart-title">Bẫy Nén KV-Cache (Ngân sách 50%, Llama-3-8B-1048k — DuoAttention ICLR 2025)</div>
+                  <div class="chart-sub">Eviction giữ ổn QA cuối prompt (QMSum) nhưng vứt bỏ thông tin đầu/giữa sách, đánh sập GovReport!</div>
+                </div>
+              </div>
+              <div class="chart-svg-wrap"><svg id="svg-kv-trap" class="chart-svg" viewBox="0 0 680 330" preserveAspectRatio="xMidYMid meet"></svg></div>
+              <div class="chart-note">
+                ACL 2026 (<em>Pitfalls of KV Compression</em>) cảnh báo thêm hiện tượng <strong>mất chỉ dẫn chọn lọc</strong> (quên ràng buộc <code>user_prompt</code>).
+              </div>
+            </div>
+
+            <div class="col-stack">
+              <div class="card green">
+                <div class="card-title">Cơ chế Quản lý KV-Cache An toàn cho Tóm tắt Sách</div>
+                <ul class="compact">
+                  <li><strong><code>DuoAttention</code> (ICLR 2025):</strong> Giữ 100% Retrieval Heads, cắt Streaming Heads → giữ <strong>96%–100%</strong> điểm GovReport/MultiNews, giảm VRAM <strong>1.67×–2.55×</strong>, decode nhanh 1.50×–2.18×.</li>
+                  <li><strong><code>Quest</code> (ICML 2024) &amp; <code>ChunkKV</code> (NeurIPS 2025):</strong> Quest nạp động trang KV (2.23× decode, không giảm peak VRAM); ChunkKV giữ cụm ngữ nghĩa (suy hao 0.5%). <code>MInference 1.0</code> tăng tốc prefill 2.9× @128K.</li>
+                  <li><strong>Lượng tử hóa KV:</strong> <strong>FP8/INT8</strong> an toàn (&lt;1% PPL); <strong>K8V4</strong> cắt 25% trên llama.cpp; tránh INT4/2-bit phẳng trên Qwen (Qwen3-8B +7% PPL ở INT4, +96% ở INT2).</li>
+                </ul>
+              </div>
+
+              <div class="card purple">
+                <div class="card-title">Lựa chọn Serving Engine cho Pipeline Nhiều Chương</div>
+                <ul class="compact">
+                  <li><strong><code>SGLang</code>:</strong> Mặc định <code>RadixAttention</code> (giảm 20–40% TTFT khi trùng tiền tố &gt;60%) + <code>XGrammar</code> ấm (+2–6% JSON vs +6–42% vLLM); 1,725 tok/s ở 50 luồng.</li>
+                  <li><strong><code>vLLM</code> (~92.7K★):</strong> Trưởng thành nhất cho SpecDec nâng cao; cần bật <code>--enable-prefix-caching</code> &amp; giới hạn <code>max_num_seqs</code> trên GPU thiếu FA2.</li>
+                  <li><strong><code>llama.cpp</code> vs <code>Ollama</code>:</strong> <code>llama.cpp</code> hợp đơn luồng + K8V4; <strong>tránh mặc định <code>Ollama</code></strong> (<code>num_ctx=2048</code> âm thầm cắt sách &amp; chậm hơn 52× ở 50 luồng).</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 12 • Mục 3.1B &amp; C: KV-Cache Integrity &amp; Serving Engine</span>
+          <span>DuoAttention (ICLR 2025) • Quest (ICML 2024) • ChunkKV (NeurIPS 2025) • Winder.AI / Spheron (2026)</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 13: SECTION 3.1A - LOSSLESS SPECULATIVE DECODING AS COST/LATENCY ENABLER -->
+      <section class="slide" data-title="3.1A Giải mã Suy đoán: Hạ Chi phí GPU Không Đánh đổi Chất lượng" data-section="Điều kiện Vận hành">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 3.1 (Phần A) • Vai trò phụ trợ: Hạ Thời gian Chạy &amp; Chi phí GPU cho Pipeline Nhiều bước</div>
+            <h2 class="slide-title">Speculative Decoding Không Mất mát — Giải bài toán Độ trễ &amp; Giá thành khi Tự Host</h2>
+            <p class="slide-takeaway">Tốc độ giải mã không phải mục tiêu tự thân, nhưng là đòn bẩy bắt buộc để pipeline nhiều bước (34–59 lượt gọi) không mất 20–30 phút/sách và không đội tiền GPU.</p>
+          </div>
+          <span class="header-badge">100% Lossless Quality</span>
+        </div>
+        <div class="slide-body">
+          <div class="callout info">
+            <strong>Vì sao phần này quan trọng với bài toán chi phí &amp; trải nghiệm?</strong> Chi phí Elastic GPU tính theo giây (<code>(t_book/3600) × R_GPU</code>). Nhờ đầu ra tóm tắt lặp lại dày đặc tên nhân vật, thuật ngữ và công thức từ văn bản nguồn, Speculative Decoding cho phép tăng tốc <strong>2×–5.5×</strong> mà <strong>phân phối xác suất trùng khớp 100% toán học với mô hình gốc</strong> — tuyệt đối không gây ảo giác thêm.
+          </div>
+
+          <div class="grid-2 fill-row">
+            <div class="card accent">
+              <div class="card-title">4 Nhánh Kỹ thuật Bổ trợ theo Từng Mức tải</div>
+              <ul class="compact">
+                <li><strong>1. Prompt-Lookup (PLD / N-gram):</strong> <strong>0 GB VRAM thêm</strong>, không cần train, đối khớp n-gram trực tiếp từ đoạn sách đầu vào (&lt;1 ms) → tăng <strong>2×–4×</strong> (Multi-Lookup <strong>4.23×</strong>), tích hợp sẵn trong <code>vLLM</code> &amp; <code>llama.cpp</code>.</li>
+                <li><strong>2. EAGLE-3 / P-EAGLE / DFlash (~1–3 GB VRAM):</strong> <code>EAGLE-3</code> đạt tới <strong>6.5×</strong> ở batch 1 (4.40× Llama-3.1-8B); <code>P-EAGLE</code> (vLLM 03/2026) sinh song song K token tăng acceptance +30–31%.</li>
+                <li><strong>3. Hybrid Verified Decoding (HVD, 05/2026):</strong> Chuyển mạch động giữa n-gram &amp; EAGLE-3 ngay trong vLLM.</li>
+                <li><strong>4. <code>MagicDec</code> (ICLR 2025) &amp; <code>TriForce</code>:</strong> Nén KV pha nháp (512 tok) giữ tăng tốc <strong>1.84×–2.00×</strong> ngay cả ở batch lớn 32–128 trên 32K–100K.</li>
+              </ul>
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:12px;">
+              <div class="formula-box">
+                Speedup = Ω(γ, α) / [ γ · (T_D / T_T) + T_V(γ) / T_T ], &nbsp; Ω(γ, α) = (1 − α^(γ+1)) / (1 − α)
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>Benchmark (HVD, vLLM)</th><th>Qwen3-8B</th><th>Qwen3-4B</th><th>Llama-3.1-8B</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr class="highlight"><td><strong>InfiniteBench</strong> (&gt;100K)</td><td><strong>5.03×</strong> (2.42× vs E3)</td><td><strong>5.53×</strong> (2.51× vs E3)</td><td><strong>2.23×</strong> (2.84× vs E3)</td></tr>
+                    <tr><td><strong>CNN/DailyMail</strong></td><td><strong>2.33×</strong> (0.94× vs E3)</td><td><strong>1.79×</strong> (0.99× vs E3)</td><td><strong>2.43×</strong> (0.94× vs E3)</td></tr>
+                    <tr><td><strong>GovReport</strong> (Dài)</td><td><strong>2.03×</strong> (0.95× vs E3)</td><td><strong>1.52×</strong> (1.01× vs E3)</td><td><strong>0.95×</strong> (ngoại lệ!)</td></tr>
+                    <tr class="highlight"><td><strong>TB 16 Benchmark</strong></td><td><strong>3.16×</strong></td><td><strong>2.53×</strong></td><td><strong>3.20×</strong></td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="callout warn">
+                <strong>Giới hạn biên:</strong> Nhiệt độ cao (<code>T = 1.0</code>) hạ acceptance từ 75–85% xuống 40–55%; ngoại lệ 0.95× trên Llama-3.1-8B GovReport cho thấy phải tự đo kiểm trên phân phối sách thực.
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 13 • Mục 3.1A: Lossless Speculative Decoding</span>
+          <span>PLD • EAGLE-3 (arXiv:2503.01840) • HVD (arXiv:2606.01019) • MagicDec (ICLR 2025)</span>
+        </div>
+      </section>
+
+<!-- PART_2_START -->
+
+      <!-- SLIDE 14: SECTION 3.2 - TEST-TIME COMPUTE & VERIFICATION -->
+      <section class="slide" data-title="3.2 Đòn bẩy Chất lượng Test-Time &amp; Kiểm chứng Mệnh đề" data-section="Chất lượng &amp; Tuning">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 3.2 • Tối ưu Chất lượng tại Thời điểm Suy luận (Test-Time Compute)</div>
+            <h2 class="slide-title">Phân bổ Tính toán Chọn lọc &amp; Kiểm chứng NLI 2 Lớp (Thay LLM-as-a-Judge)</h2>
+            <p class="slide-takeaway">Áp dụng Thinking, CoD và BoN đúng khâu then chốt tránh bẫy Overthinking (7:1 token); dùng MiniCheck + CoVe thay mô hình chat tự chấm chịu 12 thiên lệch CALM.</p>
+          </div>
+          <span class="header-badge">Test-Time Quality</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 fill-row">
+            <div style="display:flex; flex-direction:column; gap:12px;">
+              <div class="card accent">
+                <div class="card-title">1. Tư duy Thích ứng — Tránh bẫy Overthinking (Zentor 2026)</div>
+                <ul class="compact">
+                  <li>Trên <code>Qwen3.8-27B</code>, cấu hình mặc định <code>xhigh</code> đốt <strong>22,276 token suy nghĩ (21 phút)</strong> để xuất 3,223 token (<strong>tỷ lệ 7:1</strong>).</li>
+                  <li>Tắt Thinking rút còn <strong>137 giây (nhanh hơn 9.2×)</strong> mà chất lượng tóm tắt/định dạng gần như không đổi.</li>
+                  <li><strong>Nguyên tắc:</strong> Tắt Thinking ở toàn bộ 30–45 lệnh Map &amp; biên tập; chỉ bật có trần <strong>500–2K tok</strong> (+ <code>NoWait</code> cắt 27%–51% CoT) cho <em>Planner, Toán &amp; Hòa giải mâu thuẫn</em>.</li>
+                </ul>
+              </div>
+              <div class="card purple">
+                <div class="card-title">2. <code>Chain-of-Density</code> (CoD) &amp; <code>Best-of-N / ConSUM</code></div>
+                <ul class="compact">
+                  <li><strong><code>CoD</code> (Adams et al.):</strong> Đẩy mật độ thực thể 0.089 → 0.167 qua 5 bước. <strong>Bước 3 là điểm ngọt</strong> (mật độ ~0.15, 61% người chọn); nhân 3×–5× token nên <strong>chỉ dùng cho Mode 1 ngắn</strong>.</li>
+                  <li><strong><code>BoN / ConSUM</code> (NAIST 2026):</strong> Lấy N=4–8 ứng viên, chọn theo đồng thuận &amp; nhất quán nguồn (khắc phục MBR thường phá cấu trúc); chỉ đặt ở <strong>tầng tổng hợp cuối L3</strong> (~5–10% token).</li>
+                </ul>
+              </div>
+            </div>
+
+            <div style="display:flex; flex-direction:column; gap:12px;">
+              <div class="card red">
+                <div class="card-title">3. Vì sao Không tin cậy LLM-as-a-Judge Tự chấm?</div>
+                <ul class="compact">
+                  <li><strong><code>GroundedVQA</code> (2026):</strong> Dùng mô hình chat đa năng tự kiểm chứng trích dẫn là không đáng tin cậy bất kể prompt.</li>
+                  <li><strong>12 thiên lệch khung <code>CALM</code>:</strong> Thiên lệch độ dài (&gt;90% chọn bản dài hơn dù nhồi chữ thừa, lệch 0.5–1.5/5 điểm), thiên lệch vị trí (GPT-4 chỉ nhất quán 2/3), trích dẫn giả (authority bias) và tự ưa chuộng (self-preference).</li>
+                </ul>
+              </div>
+              <div class="card green">
+                <div class="card-title">4. Kiến trúc Kiểm chứng 2 Lớp Thực dụng cho SLM</div>
+                <ul class="compact">
+                  <li><strong>Lớp lọc nhanh NLI chuyên biệt:</strong> <code>MiniCheck-FT5</code> (0.77B, ~1.5GB VRAM, ngang GPT-4, rẻ hơn <strong>400×</strong>) hoặc <code>Bespoke-MiniCheck-7B</code> (<strong>77.4%</strong> LLM-AggreFact &gt; GPT-4o 75.9%, &gt;500 doc/phút; lưu ý <code>CC BY-NC 4.0</code>).</li>
+                  <li><strong>Lớp suy luận xuyên chương có chọn lọc:</strong> Gọi <code>Chain-of-Verification (CoVe)</code> (+28% FactScore, 55.9→71.4) hoặc <code>LLM-ReSum</code> riêng cho các mệnh đề bị gắn cờ độ tin cậy thấp.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 14 • Mục 3.2: Test-Time Compute &amp; Claim Verification</span>
+          <span>Zentor Qwen3.8 Overthinking • NoWait • CoD • ConSUM • CALM • MiniCheck • CoVe</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 15: SECTION 3.3 - TARGETED POST-TRAINING -->
+      <section class="slide" data-title="3.3 Hậu huấn luyện Trọng điểm &amp; 3 Bằng chứng Phản biện" data-section="Chất lượng &amp; Tuning">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 3.3 • Hậu huấn luyện Nhẹ (QLoRA, DPO, GRPO/DAPO)</div>
+            <h2 class="slide-title">Targeted Post-Training: Khi nào Nên Fine-Tune &amp; 3 Bẫy Phải Tránh</h2>
+            <p class="slide-takeaway">Unsloth QLoRA trên 1 GPU 16–24GB giúp fine-tune hẹp với chi phí rất thấp, nhưng GRPO vượt trội DPO từ mốc ≥7B và fine-tuning không thể thay thế phân rã hệ thống.</p>
+          </div>
+          <span class="header-badge">QLoRA &amp; GRPO/RLVR</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 fill-row">
+            <div class="card green">
+              <div class="card-title">Hiệu quả Kỹ thuật &amp; So sánh DPO vs. GRPO/DAPO</div>
+              <ul class="compact">
+                <li><strong>Vật lý QLoRA 4-bit (<code>Unsloth</code>):</strong> <code>Llama-3.1-8B</code> (rank 32, batch 1) chỉ cần 6–14 GB VRAM, chạy tới <strong>40,724 token trên 16GB</strong> &amp; 78,475 token trên 24GB; 14B vừa 16–20 GB. Đặt <code>target_modules="all-linear"</code> (Thinking Machines 2025).</li>
+                <li><strong><code>DPO</code> (<code>TrueBrief</code> 0.5B 0.73→0.77, <code>SCRPO</code> 0.761→0.793):</strong> Tốt cho điều chỉnh văn phong, 0 độ trễ; nhưng theo INLG 2026, <strong>57%–78% đáp án đúng của DPO không suy ra từ lập luận nó tự viết</strong>.</li>
+                <li><strong><code>GRPO / DAPO (RLVR)</code>:</strong> Dùng phần thưởng kiểm toán trực tiếp (số từ <code>LIFEBENCH</code>, cú pháp <code>TeXpert</code>, entailment <code>MiniCheck</code>); tăng gắn kết lập luận–kết luận <strong>+0.14 đến +0.31</strong> (p &lt; 10⁻⁷), <code>DAPO</code> chặn hack độ dài.</li>
+                <li><strong>Ngưỡng quy mô bắt buộc:</strong> Ở mốc 3B, tỷ lệ parseable cấu trúc sụp còn <strong>34%–37%</strong> rồi hồi phục lên <strong>82% ở 7B</strong> → chỉ dùng RLVR trên SLM <strong>7B–14B</strong>; ≤4B dựa vào <code>XGrammar</code>.</li>
+              </ul>
+            </div>
+
+            <div class="card red">
+              <div class="card-title">3 Bằng chứng Phản biện: Không Coi Fine-Tune là Cây đũa Thần</div>
+              <ul class="compact">
+                <li><strong>1. <em>Context-Parametric Inversion</em> (Goyal et al., ICLR 2025 Oral):</strong> Tinh chỉnh chỉ dẫn (SFT) có thể làm giảm độ phụ thuộc vào văn bản nguồn, đẩy mô hình ưu tiên trí nhớ tham số và tự bịa chi tiết khi gặp sách mới.</li>
+                <li><strong>2. Xói mòn khả năng theo <code>user_prompt</code> đa dạng:</strong> Train thuần trên mẫu tóm tắt đơn điệu làm hỏng khả năng tuân thủ ràng buộc độ dài/lệnh khác → bắt buộc trộn dữ liệu tổng quát (như <code>LongCite</code> trộn 44.6K mẫu trích dẫn với 76K <code>ShareGPT</code>).</li>
+                <li><strong>3. Nhiễu dữ liệu tổng hợp &amp; chuyển giao lệch (<code>CLIPPER</code> COLM 2025):</strong> Sinh dữ liệu QA trực tiếp từ toàn sách không nén có tỷ lệ lỗi tới <strong>73.1%</strong> (hạ còn <strong>16.7%</strong> khi nén thành dàn ý chương trước); hơn nữa tăng NoCha lại làm giảm 4% InfiniteBench QA.</li>
+              </ul>
+            </div>
+          </div>
+          <div class="callout info">
+            <strong>Kết luận ứng dụng:</strong> Tránh Long-Context SFT 64K (đòi 8×80GB GPU, $2K–$5K+). Chỉ dùng QLoRA + GRPO ($150–$500 cho 3K mẫu tinh tuyển) vào các kỹ năng hẹp (độ dài, LaTeX, trích dẫn) bên trong framework.
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 15 • Mục 3.3: Targeted Post-Training</span>
+          <span>Unsloth • LoRA Without Regret • INLG 2026 • Context-Parametric Inversion (ICLR 2025) • CLIPPER (COLM 2025)</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 16: SECTION 4.1 - DATASETS & BENCHMARKS -->
+      <section class="slide" data-title="4.1 Hệ thống hóa 13 Nhóm Datasets &amp; Benchmarks" data-section="Hệ sinh thái">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 4.1 • Kho Dữ liệu Huấn luyện &amp; Đánh giá</div>
+            <h2 class="slide-title">Phân tách Tập Nhiễm Dữ liệu vs. Bộ Chuẩn Sạch Quy mô Sách (13 Nhóm)</h2>
+            <p class="slide-takeaway">Không dùng BookSum làm thước đo đánh giá công bằng; kết hợp FABLES, NoCha, NovelQA, LIFEBENCH, NeuS, TeXpert cho 3 thể loại &amp; 3 chế độ (và nhận diện khoảng trống Tiếng Việt).</p>
+          </div>
+          <span class="header-badge">Data Landscape</span>
+        </div>
+        <div class="slide-body">
+          <div class="table-wrap table-compact fill-row">
+            <table>
+              <thead>
+                <tr>
+                  <th>Dataset / Benchmark</th>
+                  <th>Miền &amp; Ngôn ngữ</th>
+                  <th>Quy mô &amp; Độ dài TB</th>
+                  <th>Bản chất tác vụ</th>
+                  <th>Rủi ro nhiễm &amp; Vai trò thực tiễn</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="warn-row"><td><strong>BookSum</strong> (EMNLP 2022)</td><td>Văn học/Kịch (EN)</td><td>403 sách (~112K tok), 12K chg</td><td>Tóm tắt 3 cấp (SparkNotes)</td><td><span class="tag red">Rất cao</span> Đã nhiễm pretraining → chỉ train phân cấp, KHÔNG đánh giá công bằng</td></tr>
+                <tr class="highlight"><td><strong>BooookScore</strong> (ICLR 2024)</td><td>Sách mới đa loại (EN)</td><td>100 sách (~190K tok), 1,193 lỗi</td><td>Đánh giá mạch lạc (8 loại lỗi)</td><td><span class="tag green">Thấp</span> Chỉ đo mạch lạc, không đo trung thực sự thật</td></tr>
+                <tr class="highlight"><td><strong>FABLES</strong> (COLM 2024)</td><td>Tiểu thuyết 2023–24</td><td>26 sách (121.5K tok), 3,158 mệnh đề</td><td>Trung thực &amp; bỏ sót (đọc hết sách)</td><td><span class="tag green">Rất thấp</span> Chuẩn vàng học thuật về lỗi sự thật &amp; recency bias</td></tr>
+                <tr class="highlight"><td><strong>NoCha</strong> (EMNLP 2024)</td><td>Tiểu thuyết 2023–24</td><td>67 sách (~127K tok), 1,001 cặp Đ/S</td><td>Kiểm chứng suy luận toàn cục</td><td><span class="tag green">Rất thấp</span> Khắc nghiệt nhất về hiểu cốt truyện dài (CC BY 4.0)</td></tr>
+                <tr><td><strong>NovelQA</strong> (ICLR 2025)</td><td>Tiểu thuyết &gt;50K từ</td><td>89 sách (&gt;200K tok), 2,305 QA</td><td>QA đa bước, thời gian, nhân vật</td><td><span class="tag green">Thấp (bản quyền)</span> Đo suy giảm vượt mốc 100K token</td></tr>
+                <tr><td><strong>SQuALITY</strong></td><td>Truyện KHVT (EN)</td><td>127 truyện (~5.2K tok), 625 câu</td><td>Tóm tắt định hướng câu hỏi</td><td><span class="tag amber">TB</span> Rất hợp test Chế độ 3 (<code>user_prompt</code>) cấp chương (CC BY)</td></tr>
+                <tr><td><strong>Multi-LexSum &amp; GovReport</strong></td><td>Pháp lý / Chính phủ</td><td>4.5K vụ (&gt;75K từ) / 19.5K báo cáo</td><td>Tóm tắt đa cấp chuyên gia</td><td><span class="tag amber">TB</span> Bộ chuẩn mạnh nhất cho <strong>Thể loại Chính trị/Chính sách</strong></td></tr>
+                <tr><td><strong>ArXiv/PubMed &amp; TeXpert</strong></td><td>Khoa học / LaTeX</td><td>Hàng trăm nghìn bài + bộ LaTeX</td><td>Tóm tắt khoa học &amp; cú pháp LaTeX</td><td>Chuẩn kiểm thử <strong>Thể loại Toán/Kỹ thuật</strong> &amp; lỗi bảng/môi trường</td></tr>
+                <tr class="highlight"><td><strong>LCFO &amp; LIFEBENCH</strong> (2025)</td><td>7 miền (EN / ZH)</td><td>LCFO ~5K từ; LIFEBENCH 10.8K mẫu</td><td>Nén 20/10/5% &amp; ép 16–8,192 từ</td><td>Cốt lõi kiểm định <strong>3 chế độ &amp; sai lệch độ dài (LS/LD)</strong></td></tr>
+                <tr><td><strong>InfiniteBench, LongBench v2, HELMET, RULER, NoLiMa</strong></td><td>Đa miền (EN / ZH)</td><td>32K → 2M token (<code>En.Sum</code>)</td><td>Chẩn đoán ngữ cảnh hiệu dụng</td><td>Phát hiện sụp đổ phi từ vựng (NoLiMa) &amp; suy luận dài (LongBench v2)</td></tr>
+                <tr><td><strong>LongCite-45k, LongAlign-10k, CLIPPER-19k, LLM-AggreFact</strong></td><td>Đa miền + Verify</td><td>8K–128K tok; 10K–45K mẫu</td><td>SFT trích dẫn &amp; kiểm chứng</td><td>Kho hậu huấn luyện sẵn trên Hugging Face giảm chi phí tạo data</td></tr>
+                <tr><td><strong>NeuS</strong> (ACL 2025)</td><td>Tin đa lập trường (EN)</td><td>307 cụm bài + tóm tắt trung lập</td><td>Giảm framing &amp; ideological bias</td><td>Chuyên dụng đo tính khách quan <strong>Thể loại Chính trị</strong></td></tr>
+                <tr class="warn-row"><td><strong>VietNews, ViMs, VieSum, mLongRR, VieDocOCR</strong></td><td>Tiếng Việt</td><td>144K tin ngắn; 12.7K ảnh OCR</td><td>Tin ngắn, QA đa ngữ, OCR</td><td><span class="tag red">Khoảng trống lớn</span> Hoàn toàn CHƯA có tập tóm tắt sách dài Tiếng Việt</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 16 • Mục 4.1: Datasets &amp; Benchmarks</span>
+          <span>Phân tách rạch ròi tập nhiễm dữ liệu trước khi xây bộ chuẩn vàng nội bộ 15–30 sách</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 17: SECTION 4.2 - OPEN-SOURCE REPOS -->
+      <section class="slide" data-title="4.2 Hệ sinh thái 9 Kho Mã nguồn mở Sách dài" data-section="Hệ sinh thái">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 4.2 • Open-Source Book &amp; Long-Doc Summarization Ecosystem</div>
+            <h2 class="slide-title">Hệ thống hóa 9 Kho Mã nguồn mở Tiêu biểu &amp; Mảnh ghép Tái sử dụng</h2>
+            <p class="slide-takeaway">Chưa có dự án GitHub đơn lẻ nào đáp ứng đồng thời cả 5 ràng buộc (16–24GB + 3 thể loại + 3 chế độ + verify + Tiếng Việt), nhưng từng mô-đun nền đã sẵn sàng.</p>
+          </div>
+          <span class="header-badge">Open-Source Ecosystem</span>
+        </div>
+        <div class="slide-body">
+          <div class="table-wrap table-compact fill-row">
+            <table>
+              <thead>
+                <tr>
+                  <th>Kho Mã nguồn mở (GitHub)</th>
+                  <th>Quy mô / Giấy phép</th>
+                  <th>Trường phái cốt lõi</th>
+                  <th>Điểm mạnh Kỹ thuật</th>
+                  <th>Hạn chế khi áp dụng cho SLM 16–24GB &amp; Sách dài</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><strong><code>lilakk/BooookScore</code></strong></td><td>Python v2 / Research</td><td>HMerge &amp; Incremental</td><td>Cài đặt chuẩn 2 luồng + bộ chấm mạch lạc tự động</td><td>Đánh giá phụ thuộc GPT-4; không kiểm tra độ trung thực sự thật</td></tr>
+                <tr><td><strong><code>thunlp/LLMxMapReduce</code></strong> (V1–V3)</td><td>873★ / Mở học thuật</td><td>Map–Collapse–Reduce</td><td>68.66 trên InfiniteBench (vượt GPT-4 57.34); V2/V3 viết khảo sát</td><td><strong>Tác giả khuyên không tự host cục bộ cho V2</strong> do gọi đồng thời &amp; tốn token lớn</td></tr>
+                <tr class="highlight"><td><strong><code>VectifyAI/PageIndex</code></strong></td><td><strong>40.4K★</strong> (10/2026) / <strong>MIT</strong></td><td>Vectorless Tree-Index RAG</td><td>98.7% FinanceBench; lập chỉ mục TOC PDF 13s–4.5 phút</td><td>Hợp Q&amp;A tài liệu có TOC chuẩn; yếu tiểu thuyết phẳng &amp; PDF scan/toán; tốn nhiều lượt query</td></tr>
+                <tr><td><strong><code>HKUDS/LightRAG</code></strong></td><td><strong>40.9K★</strong> / MIT</td><td>Đồ thị thực thể nhẹ</td><td>Nhẹ hơn GraphRAG, hỗ trợ cập nhật gia tăng, có WebUI/API</td><td>Đòi SLM ≥50 tok/s tránh timeout; Qwen cục bộ hay lặp vô hạn ở References nếu không lọc</td></tr>
+                <tr><td><strong><code>microsoft/graphrag</code></strong></td><td>Phổ biến / MIT</td><td>Graph + Leiden</td><td>Mạnh tổng hợp chủ đề xuyên kho nhiều tài liệu lớn</td><td>Quá đắt cho 1 sách lẻ (TAF <strong>6.71×</strong>, &gt;300 lượt LLM); LazyGraphRAG dồn phí sang lúc hỏi</td></tr>
+                <tr><td><strong><code>parthsarthi03/raptor</code> &amp; <code>Graph-RAPTOR</code></strong></td><td>Stanford (ICLR 24) / MIT</td><td>Gom cụm đệ quy (UMAP+GMM)</td><td>+20% QuALITY; Graph-RAPTOR hỗ trợ tách ngữ nghĩa &amp; BGE-M3</td><td>Gom cụm ngữ nghĩa làm <strong>xáo trộn thứ tự thời gian truyện &amp; chứng minh Toán</strong></td></tr>
+                <tr><td><strong><code>Future-House/paper-qa</code></strong> (PaperQA2)</td><td>Apache-2.0</td><td>Agentic RAG (RCS)</td><td>Tích hợp Docling/nemotron-parse, xử lý bảng/toán, trích dẫn chặt</td><td>Tối ưu cho kho bài báo khoa học 10–20 trang; CalVer không cam kết tương thích ngược</td></tr>
+                <tr><td><strong><code>cognitivetech/ollama-ebook-summary</code></strong></td><td>Cộng đồng</td><td>Tách chương → ~2K chunk</td><td>Thực dụng cho cá nhân chạy 7B cục bộ (có LoRA gạch đầu dòng)</td><td>Tác giả tự ghi nhận lỗi ảo giác trích dẫn ở 7B; thiếu hợp nhất xuyên chương &amp; kiểm chứng</td></tr>
+                <tr class="highlight"><td><strong><code>THUDM/LongCite</code>, <code>LongAlign</code>, <code>MiniCheck</code></strong></td><td>Mở / CC BY-NC (7B)</td><td>Training &amp; Verifier</td><td>Cung cấp sẵn trọng số <code>LongCite-8B</code>, <code>MiniCheck-FT5/7B</code></td><td>LongAlign cần 8×80GB GPU; Bespoke-MiniCheck-7B giới hạn phi thương mại (CC BY-NC 4.0)</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 17 • Mục 4.2: Open-Source Ecosystem</span>
+          <span>Khả năng lắp ghép: Extract-S + PageIndex (Mode 3) + MiniCheck/LongCite + Docling/PaddleOCR-VL</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 18: SECTION 4.3 - COMMERCIAL PRODUCTS & MARKET GAPS -->
+      <section class="slide" data-title="4.3 Sản phẩm Thương mại &amp; 4 Khoảng trống Thị trường" data-section="Hệ sinh thái">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 4.3 • Khảo sát Thị trường Sản phẩm Thương mại (Tháng 5–11/2026)</div>
+            <h2 class="slide-title">Giá bán, Điểm gãy Thực tế của 8 Nhóm Sản phẩm &amp; 4 Khoảng trống Thị trường</h2>
+            <p class="slide-takeaway">Thị trường phân cực giữa thư viện tóm tắt đóng (Blinkist, Shortform) và công cụ AI đám mây (Notebook, Claude, ChatGPT) — bỏ ngỏ phân khúc tự host bảo mật &amp; Toán/Scan 300 trang.</p>
+          </div>
+          <span class="header-badge">Market Gap Analysis</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2-wide fill-row">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Sản phẩm (2026)</th><th>Giá tham khảo</th><th>Giới hạn &amp; Điểm mạnh</th><th>Điểm gãy thực tế (Failure Modes)</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><strong>Blinkist</strong></td><td>$99.99–$174.99/năm</td><td>6.5K–9K+ đầu sách cố định (~15 ph)</td><td>Nông, thiếu phản biện, không nhận sách Toán/nội bộ; chỉ EN/DE</td></tr>
+                  <tr><td><strong>Shortform</strong></td><td>$24/th hoặc $197/năm</td><td>10–20 tr/sách biên tập sâu theo chương</td><td>Danh mục đóng (kinh doanh/tự lực), không cho tải sách riêng/VN</td></tr>
+                  <tr><td><strong>Headway / Dialogue</strong></td><td>$90–$156 / $35.99/năm</td><td>Gamification / Podcast hội thoại</td><td>Mỏng chiều sâu, nội dung AI thiếu đồng nhất biên tập</td></tr>
+                  <tr><td><strong>Gemini Notebook</strong> (07/2026)</td><td>Free (50 src); Pro $19.99</td><td>200MB / 500K từ; trích dẫn bấm nhảy</td><td>Cloud Google; PDF đơn lẻ lớn dễ rơi chi tiết; khó ép Mode 2 dài 4K từ</td></tr>
+                  <tr class="warn-row"><td><strong>Claude (Projects/Web)</strong></td><td>Pro $20 / Team $30</td><td>Tới 1,000 trang PDF; lập luận dày tốt</td><td><strong>Ngưỡng 100 trang tắt thị giác!</strong> Trang 101–1,000 chỉ đọc lớp chữ → mất công thức ảnh &amp; scan</td></tr>
+                  <tr class="warn-row"><td><strong>ChatGPT (Plus/Go)</strong></td><td>$8–$25/tháng</td><td>512MB/tệp; có thể ép Python pdfplumber</td><td>Lỗi <strong>chunk-boundary truncation</strong>, lộn cột bảng, mù PDF scan mặc định</td></tr>
+                  <tr><td><strong>ChatPDF / Humata / Adobe</strong></td><td>$4.99–$49/tháng</td><td>Q&amp;A trích dẫn số trang chuẩn</td><td>Tối ưu Q&amp;A đơn lẻ, yếu tóm tắt đa chế độ toàn sách; cước trang đắt</td></tr>
+                  <tr><td><strong>Elicit / SciSpace</strong></td><td>$12–$90/tháng</td><td>Ma trận nghiên cứu, giải thích công thức</td><td>Thiết kế cho bài báo 10–20 trang hơn là sách 350 trang; không tự host</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="card green" style="justify-content:space-between;">
+              <div>
+                <div class="card-title">4 Khoảng trống Chiến lược Chưa Sản phẩm nào Phủ trọn</div>
+                <ul class="compact" style="margin-top:8px;">
+                  <li><strong>1. Tự vận hành Bảo mật (Zero Data Egress):</strong> Doanh nghiệp, viện nghiên cứu và nhà xuất bản cần xử lý giáo trình/tài liệu nội bộ trên GPU nội bộ 16–24GB VRAM.</li>
+                  <li><strong>2. Đọc trọn vẹn PDF Scan &amp; Toán &gt;100 trang:</strong> Vượt rào cản tắt thị giác ở trang 101 của Claude và lỗi cắt đoạn hộp đen của ChatGPT.</li>
+                  <li><strong>3. Kiểm soát 3 Chế độ &amp; Ngân sách từ Cứng:</strong> Xuất đúng Mode 1/2/3 theo cấu trúc chương và <code>user_prompt</code> thay vì tóm tắt cảm tính.</li>
+                  <li><strong>4. Kiểm chứng Minh bạch Cấp Mệnh đề:</strong> Cho phép người đọc kiểm toán trực tiếp nguồn gốc từng nhận định thay vì RAG hộp đen.</li>
+                </ul>
+              </div>
+              <div class="callout info">
+                Đây chính là vùng giá trị khác biệt giúp dự án Tập đoàn tránh cạnh tranh trực diện với các app tóm tắt đại chúng giá rẻ.
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 18 • Mục 4.3: Commercial Products &amp; Market Gaps</span>
+          <span>Tổng hợp đối chiếu bảng giá &amp; giới hạn thực tế tháng 5–11/2026</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 19: SECTION 4.4A - VIETNAMESE TOKENIZATION & OCR -->
+      <section class="slide" data-title="4.4A Tiếng Việt: Thuế Tokenization &amp; OCR Dấu thanh" data-section="Tiếng Việt">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 4.4 (Phần A) • Đánh giá Hạ tầng Tiền xử lý &amp; Token Tiếng Việt</div>
+            <h2 class="slide-title">Thuế Token Thế hệ Mới Chỉ Còn 1.26× (Qwen3) &amp; Bước nhảy OCR Tiếng Việt Cục bộ</h2>
+            <p class="slide-takeaway">Định kiến "Tiếng Việt tốn gấp 4–5×" đã lỗi thời trên Qwen3 (1.26×) nếu chuẩn hóa Unicode NFC; DeepSeek-OCR v1 (1.68% CER) và SenOCR-Vi giải quyết tốt bản scan dấu thanh.</p>
+          </div>
+          <span class="header-badge">VN Token &amp; OCR</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 fill-row">
+            <div class="chart-box">
+              <div class="chart-header">
+                <div>
+                  <div class="chart-title">Thuế Token Tiếng Việt (× so với EN) trên Sách 100K từ EN (~135K tok)</div>
+                  <div class="chart-sub">Qwen3 giữ 170.1K tok (43 đoạn 4K, +26%) vs DeepSeek-V3.2 phình 253.8K tok (64 đoạn, +88%)</div>
+                </div>
+              </div>
+              <div class="chart-svg-wrap"><svg id="svg-vn-token" class="chart-svg" viewBox="0 0 680 300" preserveAspectRatio="xMidYMid meet"></svg></div>
+              <div class="callout warn">
+                <strong>2 Quy tắc Tiền xử lý Bắt buộc:</strong> (1) Chuẩn hóa <code>unicodedata.normalize("NFC", text)</code> đầu đường ống (tránh NFD tổ hợp 3 codepoint phình thêm ~1.3×–1.5× token); (2) Viết <strong>System Prompt bằng tiếng Anh</strong> + lệnh xuất tiếng Việt (tiết kiệm 30%–40% token hệ thống).
+              </div>
+            </div>
+
+            <div class="chart-box">
+              <div class="chart-header">
+                <div>
+                  <div class="chart-title">OCR Tiếng Việt Cục bộ (% CER ↓) trên AIDev Benchmark (11/2026)</div>
+                  <div class="chart-sub">Đo trên 12 tài liệu (RTX 3090, ~1s/ảnh, ~4,700đ/1,000 trang — cần kiểm chứng thêm trên sách Toán đa cột)</div>
+                </div>
+              </div>
+              <div class="chart-svg-wrap"><svg id="svg-vn-ocr" class="chart-svg" viewBox="0 0 680 300" preserveAspectRatio="xMidYMid meet"></svg></div>
+              <div class="callout info">
+                <strong>Nhánh LoRA &amp; Phục hồi Dấu hậu kỳ:</strong> <code>SenOCR-Vi</code> (0.96B, LoRA 1.26% trên PaddleOCR-VL-1.6) đạt <strong>82.83</strong> (vượt ChatGPT-5.2 82.10, sát Sonnet-4.6 83.10). Scan cũ mất dấu dùng <code>vn-diacritic-vit5-base</code> (900MB, <strong>99.43%</strong> chính xác hành chính).
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 19 • Mục 4.4A: Vietnamese Tokenization &amp; OCR</span>
+          <span>FertiScope (FLORES-200) • Viblo • AIDev (11/2026) • SenOCR-Vi (VietAlpha 08/2026) • nrl-ai/nom-vn</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 20: SECTION 4.4B - VIETNAMESE SLMs & CRITICAL GAPS -->
+      <section class="slide" data-title="4.4B 3 SLM Tiếng Việt Ứng viên &amp; 2 Khoảng trống Lớn" data-section="Tiếng Việt">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 4.4 (Phần B) • Lộ trình Mở rộng Tiếng Việt (Giai đoạn 2)</div>
+            <h2 class="slide-title">Lựa chọn 3 Họ SLM Tiếng Việt 2025–2026 &amp; Hai Khoảng trống Phải Tự Lấp</h2>
+            <p class="slide-takeaway">Hạ tầng mô hình nền đã sẵn sàng với Qwen3, Sailor2 và Gemma-3, nhưng toàn bộ hệ sinh thái mở hiện thiếu benchmark sách dài và bộ kiểm chứng NLI tiếng Việt.</p>
+          </div>
+          <span class="header-badge">VN Models &amp; Gaps</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-3">
+            <div class="card green">
+              <div class="card-title">1. <code>Qwen3-8B / 14B</code> <span class="tag green">Ưu tiên #1</span></div>
+              <ul class="compact">
+                <li>Tiền huấn luyện 36T token phủ 119 ngôn ngữ; <strong>thuế token VN thấp nhất (1.26×)</strong>.</li>
+                <li>Mạnh STEM/Toán, gọi công cụ &amp; Dual Thinking.</li>
+                <li><em>Lưu ý vận hành:</em> Tăng <code>presence_penalty</code> quá cao để chống lặp có thể kích hoạt pha trộn Anh–Trung–Việt.</li>
+              </ul>
+            </div>
+            <div class="card accent">
+              <div class="card-title">2. <code>Sailor2-8B / 20B</code> <span class="tag blue">Apache-2.0</span></div>
+              <ul class="compact">
+                <li>Tiền huấn luyện liên tục từ Qwen2.5 trên <strong>102B token tiếng Việt</strong> (400B SEA tokens).</li>
+                <li>Bản 20B đạt win-rate ~50% (ngang cơ GPT-4o) trên <code>Sea-WildBench</code>.</li>
+                <li><em>Giới hạn VRAM:</em> Bản 20B INT4 (~11.4 GiB) rất chật trên T4 16GB khi ngữ cảnh dài.</li>
+              </ul>
+            </div>
+            <div class="card purple">
+              <div class="card-title">3. <code>Gemma-3-12B</code> <span class="tag purple">SWA 5:1</span></div>
+              <ul class="compact">
+                <li>Văn phong đa ngôn ngữ tự nhiên; KV-cache siêu nhỏ nhờ SWA 5:1 (78K T4 / 256K L4).</li>
+                <li><em>Cần tự đo:</em> Chưa có số đo fertility tiếng Việt độc lập công khai.</li>
+                <li><em>Tránh thế hệ cũ (2023–24):</em> VinaLLaMA-7B, Vistral-7B, PhoGPT-4B chỉ có cửa sổ 4K–8K &amp; yếu Toán.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="grid-2 fill-row">
+            <div class="card red">
+              <div class="card-title">Khoảng trống #1: Không tồn tại Benchmark Sách dài Tiếng Việt</div>
+              <ul class="compact">
+                <li>Các tập mở hiện có (<code>VietNews/VNDS</code> 144K tin, <code>ViMs</code> 300 cụm, <code>VieSum</code>) đều là <strong>tin tức ngắn</strong>.</li>
+                <li>Trên <code>mLongRR</code> (EMNLP MRL 2024), tiếng Việt bám sát tiếng Anh ở 1 bước nhưng <strong>cùng sụp đổ khi suy luận 3 bước</strong> (~96% → ~40%).</li>
+                <li>Đặc thù từ ghép đa âm tiết tiếng Việt đòi hỏi chuẩn hóa quy ước đếm <em>từ / âm tiết</em> khi kiểm soát ngân sách độ dài &amp; tính ROUGE.</li>
+              </ul>
+            </div>
+            <div class="card amber">
+              <div class="card-title">Khoảng trống #2: Thiếu Bộ Kiểm chứng NLI Tiếng Việt Mở</div>
+              <ul class="compact">
+                <li><code>Vectara HHEM-2.1-Open</code> chỉ hỗ trợ tiếng Anh (bản thương mại HHEM-2.3 mới hỗ trợ 11 ngôn ngữ).</li>
+                <li><code>MiniCheck-FT5</code> &amp; <code>Bespoke-MiniCheck-7B</code> chủ yếu huấn luyện trên dữ liệu tiếng Anh (và bản 7B là phi thương mại <code>CC BY-NC 4.0</code>).</li>
+                <li><strong>Hành động GĐ 4–5:</strong> Phải tự xây tập kiểm thử sách Việt &amp; tinh chỉnh/kiểm định mô hình NLI song ngữ Anh–Việt.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 20 • Mục 4.4B: Vietnamese SLMs &amp; Readiness Gaps</span>
+          <span>Qwen3 • Sailor2 • Gemma-3 • mLongRR (EMNLP 2024) • HHEM-2.1/2.3</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 21: SECTION 5.1 - MAS COORDINATION LAWS -->
+      <section class="slide" data-title="5.1 Định luật Điều phối Đa tác tử (Kim et al.)" data-section="So sánh Phương pháp">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 5.1 • Cơ sở Khoa học về Kiến trúc Điều phối</div>
+            <h2 class="slide-title">Định luật Điều phối Đa tác tử (Kim et al., Google Research/MIT — 260 Cấu hình)</h2>
+            <p class="slide-takeaway">Hiệu quả đa tác tử không do độ khó bài toán quyết định mà phụ thuộc vào tính khả phân (decomposability); Peer-Debate và Independent MAS là bẫy chi phí và khuếch đại lỗi.</p>
+          </div>
+          <span class="header-badge">MAS Scaling Laws</span>
+        </div>
+        <div class="slide-body">
+          <div class="chart-box">
+            <div class="chart-header">
+              <div>
+                <div class="chart-title">Hệ số Khuếch đại Lỗi &amp; Chi phí Token Phụ trội theo Hình thái Điều phối (CV &lt; 0.02 trên OpenAI, Google, Anthropic)</div>
+                <div class="chart-sub">Chỉ Centralized MAS có nút điều phối kiểm chứng tập trung mới kìm được khuếch đại lỗi xuống mức thấp nhất (4.4×)</div>
+              </div>
+            </div>
+            <div class="chart-svg-wrap"><svg id="svg-mas-laws" class="chart-svg" viewBox="0 0 1320 245" preserveAspectRatio="xMidYMid meet"></svg></div>
+          </div>
+
+          <div class="grid-3 fill-row">
+            <div class="card green">
+              <div class="card-title">1. Tính Khả phân Quyết định Lợi ích</div>
+              <ul class="compact">
+                <li><strong>Tác vụ khả phân song song (<code>Finance-Agent</code>):</strong> Centralized MAS tăng hiệu năng <strong>+80.8%</strong> so với đơn tác tử (SAS).</li>
+                <li><strong>Tác vụ phụ thuộc tuần tự chặt (<code>PlanCraft</code>):</strong> Mọi kiến trúc MAS đều làm giảm mạnh hiệu năng từ <strong>-39.1% đến -70.0%</strong>.</li>
+              </ul>
+            </div>
+            <div class="card accent">
+              <div class="card-title">2. Ngưỡng Bão hòa Năng lực (~45%)</div>
+              <ul class="compact">
+                <li>Khi mô hình đơn lượt đã vượt ngưỡng ~45%, thêm lớp đa tác tử dễ sinh lợi suất âm (p = 0.004).</li>
+                <li>Giải thích vì sao <strong>SLM</strong> (nền đơn lượt rất thấp trên sách 135K) hưởng lợi từ điều phối tập trung kỷ luật hơn nhiều so với Frontier LLM.</li>
+              </ul>
+            </div>
+            <div class="card red">
+              <div class="card-title">3. Tránh Xa Peer-Debate &amp; Độc lập</div>
+              <ul class="compact">
+                <li><strong>Independent MAS</strong> không kiểm chứng khuếch đại lỗi tới <strong>17.2×</strong>.</li>
+                <li><strong>Decentralized Peer-Debate / Hybrid</strong> đốt thêm <strong>+263%..+515% token</strong> (3.6×–6.2×) nhưng lỗi vẫn 5.1×–7.8× (cosine trùng lặp 0.50).</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 21 • Mục 5.1: Multi-Agent Coordination Laws</span>
+          <span>Kim et al. (Google Research / MIT, arXiv v3 — 260 configurations, 6 benchmarks, 3 model families)</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 22: SECTION 5.2 - 9 PARADIGMS MATRIX -->
+      <section class="slide" data-title="5.2 Ma trận 9 Trường phái Xử lý Sách dài" data-section="So sánh Phương pháp">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 5.2 • Ma trận So sánh Xuyên Phương pháp (9 Trường phái × 5 Nhóm Tiêu chí)</div>
+            <h2 class="slide-title">Chuẩn hóa Đánh giá 9 Trường phái trên Sách 135K Token (34 Chunk 4K, Mode 2)</h2>
+            <p class="slide-takeaway">Extract-S (TAF 1.54×, Depth 3) và Centralized MAS + Verify (TAF 2.16×, Depth 6) đạt cân bằng tốt nhất giữa chất lượng trung thực, chi phí và khả năng mở rộng Tiếng Việt.</p>
+          </div>
+          <span class="header-badge">Cross-Paradigm Matrix</span>
+        </div>
+        <div class="slide-body">
+          <div class="table-wrap table-compact fill-row">
+            <table>
+              <thead>
+                <tr>
+                  <th>Trường phái (9 Paradigms)</th>
+                  <th>TAF</th>
+                  <th>Depth (Lượt)</th>
+                  <th>Tốc độ (T4 / L4 / 4090)</th>
+                  <th>Chất lượng &amp; Kiểm soát 3 Chế độ / 3 Thể loại</th>
+                  <th>Chi phí L2 Elastic &amp; Tiếng Việt</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>1. Single-Pass Long-Context</strong></td><td>1.04×</td><td>1 (1)</td><td>OOM T4 / 5.2p L4</td><td>Frontier mạnh suy luận nhưng bị Context Rot/Recency/LIFEBENCH; SLM sụp</td><td>$0.32–$1.27 Frontier / $0.016–$0.046 Budget; dễ dính phạt VN</td></tr>
+                <tr><td><strong>2. Hierarchical / Map-Reduce</strong></td><td>1.41×</td><td>3 (41)</td><td>6.1p T4 / 3.8p L4</td><td>Mạch lạc tốt (89–91), hợp Mode 1–2; rơi chi tiết xuyên chương (Truyện yếu)</td><td>$0.014–$0.057 GPU / ~$0.56 Sonnet; mượt sang VN (43 đoạn)</td></tr>
+                <tr class="highlight"><td><strong>3. Context-Aware HMerge (Extract-S)</strong></td><td><strong>1.54×</strong></td><td><strong>3 (41)</strong></td><td><strong>6.5p T4 / 3.9p L4</strong></td><td><strong>Đột phá SLM:</strong> 8B thắng 70B zero-shot; giữ nguyên LaTeX &amp; trích dẫn nguồn</td><td><strong>$0.014–$0.057</strong> GPU / $0.59 Sonnet; sang VN tự nhiên</td></tr>
+                <tr><td><strong>4. Incremental / Chain-of-Agents</strong></td><td>2.27×</td><td>35 (35)</td><td>29.5p T4 / 33.5p L4</td><td>Giữ chi tiết &amp; mạch truyện tốt (83% thích chi tiết), nhưng tuần tự rất chậm</td><td>Đắt vì giữ GPU lâu; API ×2.5–4; VN nhân lên 43 bước</td></tr>
+                <tr><td><strong>5. RL Memory Agent (MemAgent)</strong></td><td>1.62×</td><td>35 (35)</td><td>15.1p T4 / 15.6p L4</td><td>Ngoại suy 3.5M QA xuất sắc; khó xuất Mode 2 5K từ từ memory 1K; L1 RL rất cao</td><td>L1 rất cao (multi-GPU RLVR); chưa có checkpoint VN mở</td></tr>
+                <tr><td><strong>6. Tree Indexing (RAPTOR / PageIndex)</strong></td><td>1.82×</td><td>4 (68)</td><td>8.0p T4 / 5.0p L4</td><td><strong>Mạnh nhất Mode 3</strong> (PageIndex 98.7%); RAPTOR xáo trộn thứ tự truyện/toán</td><td>L2 TB (tái dùng nhiều truy vấn); PageIndex dễ sang VN có text</td></tr>
+                <tr><td><strong>7. GraphRAG / LightRAG</strong></td><td>2.44–6.71×</td><td>Cao (125–307)</td><td>12–34p T4 / 8–24p L4</td><td>Mạnh kho đa sách; 1 sách lẻ quá đắt (307 lượt), Qwen dễ loop ở References</td><td>Rất đắt (~905K tok GraphRAG); nhạy tách từ VN</td></tr>
+                <tr class="highlight"><td><strong>8. Centralized MAS + Targeted Verify</strong></td><td><strong>2.16×</strong></td><td><strong>6 (59)</strong></td><td><strong>8.2p T4 / 4.6p L4 / 1.8p 4090</strong></td><td><strong>Cân bằng tối ưu:</strong> lỗi kìm 4.4×, Planner + Extract-S + NLI + sửa cục bộ 20–30%</td><td><strong>$0.024–$0.097</strong> E2E / Cascade $0.115; cần NLI verifier VN</td></tr>
+                <tr class="warn-row"><td><strong>9. Unconstrained Peer-Debate MAS</strong></td><td>5.45×</td><td>12 (~180)</td><td>23.8p T4 / 14.9p L4</td><td>Khuếch đại lỗi 5.1×–7.8×, đồng thuận ảo, sụp đổ kiểm soát độ dài</td><td>$2.17–$8.70 API / đốt 3× GPU — Không khuyến nghị</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 22 • Mục 5.2: 9-Paradigm Standardized Comparison Matrix</span>
+          <span>TAF = (Input + Output) / Book Tokens (135K) • Đầu ra Mode 2 = 3,500 từ (~4,725 tokens)</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 23: SECTION 5.3A - 2-LAYER COST & BREAKEVEN CHARTS -->
+      <section class="slide" data-title="5.3A Mô hình Chi phí 2 Lớp &amp; Điểm Hòa vốn (11/2026)" data-section="Kinh tế học">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 5.3 (Phần A) • Kinh tế học 2 Lớp Minh bạch (Nguồn Giá Chính thức 11/2026)</div>
+            <h2 class="slide-title">Chi phí E2E mỗi Cuốn sách (100K từ) &amp; Điểm Hòa vốn GPU 24/7 vs. API</h2>
+            <p class="slide-takeaway">Ở chế độ Elastic/On-Prem, SLM tự host chỉ tốn $0.007–$0.097/sách (rẻ hơn Frontier 4×–60×); nhưng nếu thuê GPU 24/7 ở tải thấp, chi phí đơn vị đội lên rất cao.</p>
+          </div>
+          <span class="header-badge">Unit Economics 11/2026</span>
+        </div>
+        <div class="slide-body">
+          <div class="formula-box">
+            TCO_book(N) = (C_syn_data + C_train_GPU + C_eval_runs) / N &nbsp;[L1: ~$78/lượt, budget $150–$500 = $0.015–$0.05/sách @10K sách]&nbsp; + &nbsp;(C_OCR + C_infer + C_overhead) [L2]
+          </div>
+          <div class="grid-2 fill-row">
+            <div class="chart-box">
+              <div class="chart-header">
+                <div>
+                  <div class="chart-title">Panel A: Chi phí Biên mỗi Cuốn sách ($/sách, 11/2026)</div>
+                  <div class="chart-sub">E2E Self-host = Hybrid OCR + CentMAS + SpecDec; API = 1-Pass chuẩn</div>
+                </div>
+              </div>
+              <div class="chart-svg-wrap"><svg id="svg-cost-per-book" class="chart-svg" viewBox="0 0 680 345" preserveAspectRatio="xMidYMid meet"></svg></div>
+            </div>
+
+            <div class="chart-box">
+              <div class="chart-header">
+                <div>
+                  <div class="chart-title">Panel B: Điểm Hòa vốn GPU Thuê Cố định 24/7 (Sách / tháng)</div>
+                  <div class="chart-sub">Dưới ngưỡng này, thuê GPU 24/7 ĐẮT HƠN gọi API từng lượt (AWS T4 100 sách/tháng = $3.79/sách!)</div>
+                </div>
+              </div>
+              <div class="chart-svg-wrap"><svg id="svg-breakeven" class="chart-svg" viewBox="0 0 680 270" preserveAspectRatio="xMidYMid meet"></svg></div>
+              <div class="callout good">
+                <strong>Lớp 1 (Upfront):</strong> 3K mẫu SFT/GRPO tốn trực tiếp <strong>~$78</strong> (ngân sách thử nghiệm $150–$500) vs <code>LongAlign</code> 64K tốn <strong>$2,000–$5,000+</strong>. Bộ chuẩn vàng 15–30 sách tốn ~$780–$3,000 (hạ xuống vài trăm USD với quy trình lai <code>CLIPPER</code>).
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 23 • Mục 5.3A: Two-Layer Cost Model &amp; Breakeven</span>
+          <span>Giá chính thức OpenAI, Anthropic, Google, DeepSeek, Groq, AWS, RunPod (kiểm tra tháng 11/2026)</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 24: SECTION 5.3B - PRICING TRAPS & INFRASTRUCTURE STRATEGY -->
+      <section class="slide" data-title="5.3B 4 Bẫy Giá API &amp; Chiến lược Tối ưu Hạ tầng" data-section="Kinh tế học">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 5.3 (Phần B) • Chi tiết Vận hành Kinh tế &amp; Cạm bẫy Bảng giá 2026–2027</div>
+            <h2 class="slide-title">4 Bẫy Định giá API Cần Tránh &amp; Vì sao GPU Giá/giờ Rẻ Nhất Không Phải Rẻ Nhất/Sách</h2>
+            <p class="slide-takeaway">Phạt ngữ cảnh dài (Haiku 5×), giờ cao điểm trùng giờ hành chính VN (DeepSeek 2×), lịch tăng giá Google 12/2026–01/2027 và lợi thế hiệu suất 3×–4× của A10G/RTX 4090 trước T4.</p>
+          </div>
+          <span class="header-badge">Pricing Traps &amp; Infra</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-2 fill-row">
+            <div class="card red">
+              <div class="card-title">4 Cơ chế Định giá &amp; Bẫy Ẩn của API Thương mại</div>
+              <ul class="compact">
+                <li><strong>1. Nghịch lý phạt ngữ cảnh dài:</strong> <code>Claude Haiku 5.5</code> &gt;100K nhân giá <strong>5×</strong> ($0.50/$2.50) → gọi 1 lượt 135K tốn <strong>$0.0796</strong>, đắt gấp <strong>2.7×</strong> so với chia đoạn Extract-S ($0.0296)! OpenAI &gt;272K nhân 2×/1.5×; Gemini 3.1 Pro &gt;200K nhân 2×.</li>
+                <li><strong>2. Giờ cao điểm DeepSeek trùng giờ hành chính VN:</strong> Giá <strong>2×</strong> vào 01:00–04:00 &amp; 06:00–10:00 UTC T2–T6 — tức đúng <strong>08:00–11:00 &amp; 13:00–17:00 giờ VN</strong> (V4.1-Flash từ $0.0232 → $0.0464).</li>
+                <li><strong>3. Lịch tăng giá &amp; khai tử model cũ:</strong> Google tăng giá 2× từ <strong>01/12/2026</strong> (<code>Gemini 4 Argon</code> lên $4/$20) &amp; <strong>01/01/2027</strong> (<code>Gemini 3.8 Flash</code> lên $1.50/$7.50); khai tử GPT-5/4.1/Gemini 2.5/Sonnet 4.5.</li>
+                <li><strong>4. Bẫy Prompt Caching &amp; Thinking Tokens:</strong> Phí ghi cache 1.25×–2.5× có thể làm tăng hóa đơn +22% nếu lưu lượng thưa; token suy nghĩ đều bị tính theo giá Output đắt gấp 4×–5×.</li>
+              </ul>
+            </div>
+
+            <div class="card green">
+              <div class="card-title">Quy luật Chọn Hạ tầng GPU Tự Host (Self-Hosted Economics)</div>
+              <ul class="compact">
+                <li><strong>Đơn giá/giờ thấp ≠ Chi phí/sách rẻ:</strong> Trên AWS, <code>A10G 24GB</code> ($1.006/h) đắt gần gấp đôi <code>T4</code> ($0.526/h) nhưng chạy nhanh hơn ~3× → hạ chi phí suy luận xuống <strong>$0.0489/sách</strong> (rẻ hơn $0.0721–$0.0760 của T4).</li>
+                <li><strong>Điểm ngọt RunPod 24GB Elastic:</strong> <code>RTX 4090</code> ($0.89/h, 1.82 phút/sách) chỉ tốn <strong>$0.0421/sách E2E</strong> (Tiếng Việt 1.26×: ~$0.053, ~2.2 phút); <code>RTX A5000</code> ($0.27/h) đạt <strong>$0.0314/sách E2E</strong>.</li>
+                <li><strong>On-Prem Owned RTX 4090:</strong> Khấu hao 3 năm + điện (~$100.8/tháng) → <strong>$0.0067/sách E2E</strong>, hòa vốn sau <strong>317–423 sách/tháng</strong> so với Sonnet 5.5 / Gemini 3.8 Flash, rẻ hơn mọi API trên thị trường.</li>
+                <li><strong>Dự phòng chi phí ẩn Cloud:</strong> Cộng thêm <strong>20%–40%</strong> cho phí truyền dữ liệu ra (egress $0.09–$0.12/GB), lưu trữ checkpoint và làm tròn khối giờ.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 24 • Mục 5.3B: API Pricing Traps &amp; GPU Selection</span>
+          <span>Lựa chọn Batch API (-50%) hoặc Elastic Queue / On-Prem tùy ràng buộc bảo mật &amp; sản lượng</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 25: SECTION 6.1 & 6.3 - H0 VERIFICATION & EVIDENCE TIERS -->
+      <section class="slide" data-title="6.1 &amp; 6.3 Kiểm chứng H0 &amp; Phân tầng Nguồn" data-section="Kiểm chứng H0">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 6.1 &amp; 6.3 • Thẩm định Khách quan Giả thuyết &amp; Kỷ luật Bằng chứng</div>
+            <h2 class="slide-title">Kiểm chứng 3 Nhánh Giả thuyết H0 &amp; Phân tầng Độ tin cậy 4 Cấp độ</h2>
+            <p class="slide-takeaway">H0 được xác nhận mạnh khi đấu với SLM đơn lượt và Fine-tune thuần; khi đấu với Frontier API, H0 thắng trong vùng điều kiện biên chặt chẽ về kiến trúc &amp; kinh tế.</p>
+          </div>
+          <span class="header-badge">Hypothesis Audit</span>
+        </div>
+        <div class="slide-body">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:17%;">Nhánh Đối chứng</th>
+                  <th style="width:33%;">Bằng chứng ỦNG HỘ H0</th>
+                  <th style="width:33%;">Bằng chứng PHẢN BIỆN &amp; Rủi ro</th>
+                  <th style="width:17%;">Kết luận GĐ 2–3</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>H0 vs. (a)<br>Single-Pass SLM</strong></td>
+                  <td>SLM 8B–14B OOM trên T4 ở 135K tok; sụp xuống 0.9%–14.2% NoLiMa 32K; 30.4%–35.6% LongBench v2; rơi 0.83→0.48 theo dõi trạng thái. Extract-S giải tỏa toàn bộ nút thắt.</td>
+                  <td>Ngoại lệ duy nhất: văn bản ngắn (&lt;8K tok) hoặc truy xuất từ khóa thuần (RULER), xử lý 1 lượt tránh được TAF 1.5×–2.2×.</td>
+                  <td><span class="tag green">XÁC NHẬN MẠNH</span><br>Cho mọi sách 60K–100K từ</td>
+                </tr>
+                <tr>
+                  <td><strong>H0 vs. (b)<br>Pure Fine-tuned SLM</strong></td>
+                  <td>LongAlign/ProLong tốn 8×80GB GPU ($2K–$5K+) vẫn chạm trần T4 &amp; sập ngoại suy (Qwen2.5-1M sập @896K); SFT thuần gây <em>Context-Parametric Inversion</em> &amp; mất theo độ dài.</td>
+                  <td>Fine-tune hẹp có giá trị lớn khi đặt trong framework (LongCite +6.4 F1, CLIPPER gấp đôi NoCha, SCRPO 0 độ trễ).</td>
+                  <td><span class="tag green">XÁC NHẬN MẠNH</span><br>Framework là xương sống bắt buộc</td>
+                </tr>
+                <tr class="highlight">
+                  <td><strong>H0 vs. (c)<br>Frontier LLM API</strong></td>
+                  <td>(1) Vượt trích dẫn (LongCite &gt; GPT-4o), kiểm chứng (MiniCheck 77.4% &gt; 75.9%), chặn Recency bias; (2) Elastic/On-Prem rẻ hơn <strong>4×–60×</strong>; (3) Bảo mật tuyệt đối; (4) Đọc PDF scan/Toán &gt;100 trang.</td>
+                  <td>(1) Suy luận toàn cục mơ hồ Frontier vẫn dẫn 15–35 điểm %; (2) GPU 24/7 tải thấp (&lt;294–2,275 sách/th) đắt hơn API; (3) Budget API ($0.007–$0.023) rất rẻ nếu không cần bảo mật; (4) MAS phình tải (+515% tok) sẽ vỡ trận.</td>
+                  <td><span class="tag blue">CÓ ĐIỀU KIỆN BIÊN</span><br>Thắng khi TAF ≤2.2× + Elastic/On-Prem/Bảo mật</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card white fill-row">
+            <div class="card-title">Phân tầng Độ tin cậy Nguồn trích dẫn (Evidence Hygiene cho Giai đoạn 4–5)</div>
+            <div class="grid-4" style="margin-top:6px;">
+              <div class="card green">
+                <div class="tier-title green">Tầng 1 • Chuẩn vàng</div>
+                <p class="tier-desc">Hội nghị phản biện (ICLR, ACL, EMNLP, NeurIPS, ICML, CVPR, COLM, INLG, AAAI) &amp; Bảng giá chính thức OpenAI, Anthropic, Google, DeepSeek, RunPod.</p>
+              </div>
+              <div class="card accent">
+                <div class="tier-title blue">Tầng 2 • Sơ cấp 2025–26</div>
+                <p class="tier-desc">Tiền ấn arXiv, Model Card, GitHub chính thức (OmniDocBench, olmOCR, vLLM, RULER, Chroma, PageIndex). <em>Tách riêng số tác giả tự báo cáo.</em></p>
+              </div>
+              <div class="card amber">
+                <div class="tier-title amber">Tầng 3 • Đo kiểm Độc lập</div>
+                <p class="tier-desc">Benchmark thực địa (Winder.AI, Spheron, Particula license audit, AIDev OCR VN 12 mẫu, Viblo, nom-vn, Kim et al. v3). <em>Cần tự đo lại trên mẫu sách thật.</em></p>
+              </div>
+              <div class="card purple">
+                <div class="tier-title purple">Tầng 4 • Tham khảo Bối cảnh</div>
+                <p class="tier-desc">Tổng hợp giá/hạn mức sản phẩm thương mại (Blinkist, Shortform, NotebookLM, Humata), r/LocalLLaMA. <em>Không dùng làm căn cứ thuật toán đơn lẻ.</em></p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 25 • Mục 6.1 &amp; 6.3: H0 Verification &amp; Evidence Tiers</span>
+          <span>Đảm bảo tính minh bạch học thuật &amp; kỹ thuật khi trình Hội đồng Tập đoàn</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 26: SECTION 6.2 - 9 RESEARCH QUESTIONS INTERACTIVE -->
+      <section class="slide" data-title="6.2 Giải đáp Trọn vẹn 9 Câu hỏi Nghiên cứu (RQ1–RQ9)" data-section="Tổng kết RQ1–RQ9">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Mục 6.2 • Tổng hợp Kết luận Theo 9 Câu hỏi Nghiên cứu Đích</div>
+            <h2 class="slide-title">Giải đáp Trọn vẹn RQ1–RQ9 (Bấm vào từng thẻ để xem chi tiết định lượng)</h2>
+            <p class="slide-takeaway">Toàn bộ 9 câu hỏi đặt ra từ Survey Charter v1.0 đã có lời giải định lượng rõ ràng, tạo nền tảng cho quyết định Giai đoạn 4.</p>
+          </div>
+          <span class="header-badge">Interactive RQ Explorer</span>
+        </div>
+        <div class="slide-body">
+          <div class="rq-grid" id="rq-grid">
+            <div class="rq-card active" data-rq="0">
+              <div class="rq-id">RQ1 • SLM vs. Frontier trên 16–24GB</div>
+              <div class="rq-q">Giới hạn VRAM &amp; Ngữ cảnh hiệu dụng</div>
+              <div class="rq-short">T4 chỉ chứa 19K–61K; 24GB FP8 lên 230K; Extract-S &amp; MiniCheck vượt Frontier đơn lượt.</div>
+            </div>
+            <div class="rq-card" data-rq="1">
+              <div class="rq-id">RQ2 • Đầu vào, OCR Toán &amp; TOC</div>
+              <div class="rq-q">VLM 0.9B–1.2B &amp; "2% Tofu Gate"</div>
+              <div class="rq-short">PaddleOCR-VL (96.34%) vượt Gemini 3 Pro; hybrid 2.86p/sách (~$0.025); bắt buộc lọc back-matter.</div>
+            </div>
+            <div class="rq-card" data-rq="2">
+              <div class="rq-id">RQ3 • Trường phái Vượt ngữ cảnh</div>
+              <div class="rq-q">So sánh 9 hướng xử lý 100K từ</div>
+              <div class="rq-short">Extract-S (TAF 1.54×) &amp; CentMAS+Verify (2.16×) tối ưu; CoA/MemAgent chậm 35 bước; GraphRAG đắt 6.7×.</div>
+            </div>
+            <div class="rq-card" data-rq="3">
+              <div class="rq-id">RQ4 • Tối ưu Độ trễ &amp; KV An toàn</div>
+              <div class="rq-q">SpecDec, KV-Cache &amp; Engine</div>
+              <div class="rq-short">SpecDec không mất mát giữ chi phí GPU thấp; tránh eviction cục bộ; dùng DuoAttention/Quest/FP8 &amp; SGLang/vLLM.</div>
+            </div>
+            <div class="rq-card" data-rq="4">
+              <div class="rq-id">RQ5 • Tối ưu Test-Time Compute</div>
+              <div class="rq-q">Thinking, CoD, BoN &amp; Verifier</div>
+              <div class="rq-short">Tắt thinking ở Map (tránh 7:1 token); CoD Bước 3 Mode 1; MiniCheck + CoVe thay LLM-as-a-Judge.</div>
+            </div>
+            <div class="rq-card" data-rq="5">
+              <div class="rq-id">RQ6 • Vai trò &amp; Rủi ro Post-Training</div>
+              <div class="rq-q">QLoRA + GRPO/DAPO vs. DPO</div>
+              <div class="rq-short">$150–$500/3K mẫu; GRPO &gt; DPO (+0.14..0.31); tránh ≤3B (parseable 34–37%) &amp; Context-Parametric Inversion.</div>
+            </div>
+            <div class="rq-card" data-rq="6">
+              <div class="rq-id">RQ7 • Kiểm soát 3 Chế độ &amp; 3 Thể loại</div>
+              <div class="rq-q">LIFEBENCH, Hallucinate-at-Last</div>
+              <div class="rq-short">Plan-and-Write + sinh từng chương + XGrammar-2; Chính trị (Event Graph), Truyện (Ledger), Toán (LaTeX check).</div>
+            </div>
+            <div class="rq-card" data-rq="7">
+              <div class="rq-id">RQ8 • Điểm Hòa vốn &amp; Thị trường</div>
+              <div class="rq-q">Kinh tế 2 lớp &amp; Product Gaps</div>
+              <div class="rq-short">Elastic/On-Prem $0.007–$0.097 (rẻ hơn 4–60×); 24/7 hòa vốn 294–2,275 sách/tháng; thị trường bỏ ngỏ self-host LaTeX.</div>
+            </div>
+            <div class="rq-card" data-rq="8">
+              <div class="rq-id">RQ9 • Lộ trình Mở rộng Tiếng Việt</div>
+              <div class="rq-q">Tokenization, OCR &amp; 2 Khoảng trống</div>
+              <div class="rq-short">Qwen3 (1.26×) + NFC + DeepSeek-OCR (1.68% CER); phải tự xây benchmark sách dài &amp; NLI verifier tiếng Việt.</div>
+            </div>
+          </div>
+
+          <div class="callout info fill-row" id="rq-detail-box" style="display:flex; flex-direction:column; justify-content:center;">
+            <strong id="rq-detail-title" class="rq-detail-title">RQ1 — Giới hạn thực tế của SLM 2B–20B trên 16GB–24GB VRAM so với Frontier LLM:</strong>
+            <span id="rq-detail-body" class="rq-detail-body">Trên T4 16GB (SM75 thiếu FA2 và mất FP8 KV-cache từ vLLM v0.24.0+), mọi SLM 8B–14B chú ý toàn cục chỉ chứa an toàn 19K–61K token (OOM ở sách 135K); nâng lên 24GB hỗ trợ FP8 KV (L4/4090) mở rộng lên 108K–230K, còn SWA 5:1 (Gemma-3) giảm 70%–85% KV. Về năng lực, SLM đơn lượt sập trên suy luận phi từ vựng (NoLiMa &lt;15% ở 32K) và suy luận dài (LongBench v2 30%–36%), nhưng vượt hoặc tiệm cận Frontier đơn lượt trên nhiều chỉ số trung thực và trích dẫn khi kết hợp Extract-S, MiniCheck và LongCite.</span>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 26 • Mục 6.2: RQ1–RQ9 Summary</span>
+          <span>Bấm vào bất kỳ thẻ RQ1–RQ9 nào phía trên để xem giải đáp định lượng chi tiết</span>
+        </div>
+      </section>
+
+      <!-- SLIDE 27: TRANSITION TO STAGE 4-5 -->
+      <section class="slide" data-title="Chuyển tiếp Giai đoạn 4–5: Lộ trình Thực nghiệm Đối chứng" data-section="Khuyến nghị">
+        <div class="slide-header">
+          <div>
+            <div class="eyebrow">Định hướng Chuyển tiếp Giai đoạn 4–5 • Khuyến nghị Hành động cho Tập đoàn</div>
+            <h2 class="slide-title">Thử nghiệm Đối chứng 3 Ứng viên &amp; 4 Bước Triển khai Tiếp theo</h2>
+            <p class="slide-takeaway">Giữ kỷ luật trung lập: chưa chốt cứng 1 kiến trúc duy nhất trên giấy — đặt 3 ứng viên lên cùng Bộ chuẩn vàng 15–30 sách (3 thể loại × 3 chế độ × song ngữ EN–VN).</p>
+          </div>
+          <span class="header-badge">Stage 4–5 Roadmap</span>
+        </div>
+        <div class="slide-body">
+          <div class="grid-3">
+            <div class="card green">
+              <div class="card-title">Ứng viên 1: 100% SLM Tự host Elastic <span class="tag green">Zero Egress</span></div>
+              <ul class="compact">
+                <li><strong>Kiến trúc:</strong> Hybrid OCR (<em>2% Tofu Gate</em>) → Phân rã giữ nguồn <code>Extract-S</code> / <code>CentMAS</code> (<strong>TAF 1.5×–2.2×</strong>) → SpecDec giữ nguyên chất lượng → NLI <code>MiniCheck</code> + sửa cục bộ 20–30%.</li>
+                <li><strong>Chi phí E2E:</strong> <strong>$0.024–$0.097/sách</strong> (Elastic) hoặc <strong>$0.0067</strong> (On-Prem 4090).</li>
+                <li><strong>Phù hợp:</strong> Bảo mật/nội bộ, sách bản quyền, tải ≥500 sách/tháng, kiểm soát chặt Mode 1–3.</li>
+              </ul>
+            </div>
+            <div class="card accent">
+              <div class="card-title">Ứng viên 2: Hybrid Cascade 90/10 <span class="tag blue">Chất lượng/Giá tối ưu</span></div>
+              <ul class="compact">
+                <li><strong>Kiến trúc:</strong> 100% bóc tách VLM &amp; ~90% token tóm tắt chương/NLI chạy cục bộ bằng SLM 4B–8B; chỉ gửi ~10% token đã nén (~15K in / 4.7K out) lên Frontier API (<code>Sonnet 5.5</code>) tổng hợp L3.</li>
+                <li><strong>Chi phí E2E:</strong> <strong>~$0.115/sách</strong> (tiết kiệm 64% vs Sonnet 1-Pass, 82% vs Opus).</li>
+                <li><strong>Phù hợp:</strong> Khi được phép gọi API ở tầng cuối để tối đa hóa suy luận toàn cục xuyên chương.</li>
+              </ul>
+            </div>
+            <div class="card amber">
+              <div class="card-title">Ứng viên 3: Frontier API Đơn lượt / Chunked <span class="tag amber">Baseline Đối chứng</span></div>
+              <ul class="compact">
+                <li><strong>Kiến trúc:</strong> <code>Claude Sonnet 5.5</code> / <code>Opus 5.5</code> / <code>Gemini 3.8 Flash</code> / <code>GPT-6.2 Sol</code> (hoặc kết hợp tầng Ingestion VLM cục bộ giữ Toán/scan &gt;100 trang).</li>
+                <li><strong>Chi phí E2E:</strong> <strong>$0.24–$1.27/sách</strong> (giảm 50% với Batch 24h).</li>
+                <li><strong>Phù hợp:</strong> Tải thấp (&lt;300 sách/tháng), cần ra mắt nhanh, không ràng buộc dữ liệu đóng.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="card white fill-row">
+            <div class="card-title">4 Bước Hành động Ngay tại Giai đoạn 4–5 (Kiểm soát Ngân sách &amp; Rủi ro)</div>
+            <div class="grid-2" style="margin-top:6px;">
+              <ul class="compact">
+                <li><strong>Bước 1 — Dựng Bộ Chuẩn vàng Nội bộ (15–30 sách):</strong> Phủ 3 thể loại × 3 chế độ × song ngữ EN–VN (tận dụng khung <code>CLIPPER</code> ~$0.05/mệnh đề + lấy mẫu chuyên gia thay vì $5,200 thuần thủ công).</li>
+                <li><strong>Bước 2 — Đóng gói Ingestion Chuẩn giấy phép:</strong> Tách pha OCR→SLM; ưu tiên <code>Docling</code> (MIT) / <code>PaddleOCR-VL-1.6</code> (Apache-2.0) / <code>DeepSeek-OCR</code> (MIT/Apache-2.0), rà soát kỹ ngưỡng AGPL/OpenRAIL-M.</li>
+              </ul>
+              <ul class="compact">
+                <li><strong>Bước 3 — Kiểm định Định lượng 3 Ứng viên &amp; NLI Tiếng Việt:</strong> Đo 4 trục (Trung thực – Chọn lọc/Cân bằng – Mạch lạc – Tuân thủ độ dài) trên <code>SGLang</code>/<code>vLLM</code> thực tế (L4/4090 vs T4).</li>
+                <li><strong>Bước 4 — Điều kiện Kích hoạt Lớp 1 (Fine-Tuning):</strong> Chỉ đầu tư QLoRA + <code>GRPO/DAPO</code> ($150–$500, nền 7B–14B) <em>sau khi</em> xác định rõ nút thắt độ dài/LaTeX/trích dẫn không giải quyết hết bằng prompt &amp; XGrammar; <strong>không chi tiền cho Long-Context SFT 64K</strong>.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+        <div class="slide-footer">
+          <span>Slide 27 • Transition to Stage 4–5: Experimental Validation</span>
+          <span>Cảm ơn Ban Lãnh đạo &amp; Hội đồng Kỹ thuật • Sẵn sàng cho phiên Hỏi &amp; Đáp</span>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- Overview Modal -->
+  <div class="overlay-backdrop" id="overview-modal">
+    <div class="overview-modal">
+      <div class="overview-head">
+        <div>Mục lục Trình bày (27 Slides) — Bấm để chuyển nhanh</div>
+        <button class="tb-btn" id="btn-close-ov">✕ Đóng (Esc)</button>
+      </div>
+      <div class="overview-grid" id="overview-grid"></div>
+    </div>
+  </div>
+
+  <div class="progress-track"><div class="progress-fill" id="progress-fill" style="width: 3.7%;"></div></div>
+
+  <script>
+    (function () {
+      const slides = Array.from(document.querySelectorAll('.slide'));
+      const total = slides.length;
+      let current = 0;
+
+      const counterEl = document.getElementById('slide-counter');
+      const progressEl = document.getElementById('progress-fill');
+      const ovModal = document.getElementById('overview-modal');
+      const ovGrid = document.getElementById('overview-grid');
+
+      function showSlide(idx) {
+        if (idx < 0) idx = 0;
+        if (idx >= total) idx = total - 1;
+        slides.forEach((s, i) => s.classList.toggle('active', i === idx));
+        current = idx;
+        counterEl.textContent = `${current + 1} / ${total}`;
+        progressEl.style.width = `${((current + 1) / total) * 100}%`;
+        try { history.replaceState(null, '', `#slide-${current + 1}`); } catch (e) {}
+        updateOverviewActive();
+      }
+
+      slides.forEach((s, i) => {
+        const card = document.createElement('div');
+        card.className = 'ov-card';
+        card.innerHTML = `<div class="ov-num">SLIDE ${String(i + 1).padStart(2, '0')}</div>
+          <div class="ov-title">${s.dataset.title || 'Slide ' + (i + 1)}</div>
+          <div class="ov-sec">${s.dataset.section || ''}</div>`;
+        card.addEventListener('click', () => {
+          showSlide(i);
+          ovModal.classList.remove('open');
+        });
+        ovGrid.appendChild(card);
+      });
+
+      function updateOverviewActive() {
+        Array.from(ovGrid.children).forEach((c, i) => c.classList.toggle('current', i === current));
+      }
+
+      document.getElementById('btn-prev').addEventListener('click', () => showSlide(current - 1));
+      document.getElementById('btn-next').addEventListener('click', () => showSlide(current + 1));
+      document.getElementById('btn-overview').addEventListener('click', () => ovModal.classList.toggle('open'));
+      document.getElementById('btn-close-ov').addEventListener('click', () => ovModal.classList.remove('open'));
+      ovModal.addEventListener('click', (e) => { if (e.target === ovModal) ovModal.classList.remove('open'); });
+
+      document.getElementById('btn-theme').addEventListener('click', () => {
+        const html = document.documentElement;
+        html.setAttribute('data-theme', html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+        renderAllCharts();
+      });
+
+      document.getElementById('btn-print').addEventListener('click', () => window.print());
+      document.getElementById('btn-fs').addEventListener('click', () => {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+        else document.exitFullscreen().catch(() => {});
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (ovModal.classList.contains('open')) {
+          if (e.key === 'Escape') ovModal.classList.remove('open');
+          return;
+        }
+        if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.target.closest('button'))) {
+          e.preventDefault(); showSlide(current + 1);
+        } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          e.preventDefault(); showSlide(current - 1);
+        } else if (e.key === 'Home') { showSlide(0); }
+        else if (e.key === 'End') { showSlide(total - 1); }
+        else if (e.key.toLowerCase() === 'o') { ovModal.classList.add('open'); }
+        else if (e.key.toLowerCase() === 't') { document.getElementById('btn-theme').click(); }
+        else if (e.key.toLowerCase() === 'f') { document.getElementById('btn-fs').click(); }
+      });
+
+      const hashMatch = location.hash.match(/^#slide-(\d+)$/);
+      if (hashMatch) showSlide(parseInt(hashMatch[1], 10) - 1);
+      else showSlide(0);
+
+      // Interactive table filter on Slide 6
+      document.querySelectorAll('#h2h-filter .tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#h2h-filter .tab-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          const grp = btn.dataset.group;
+          document.querySelectorAll('#tbl-h2h tbody tr').forEach(tr => {
+            tr.style.display = (grp === 'all' || tr.dataset.group === grp) ? '' : 'none';
+          });
+        });
+      });
+
+      // Interactive RQ Explorer on Slide 26
+      const RQ_DATA = [
+        {
+          title: 'RQ1 — Giới hạn thực tế của SLM 2B–20B trên 16GB–24GB VRAM so với Frontier LLM:',
+          body: 'Trên T4 16GB (SM75 thiếu FA2 và mất FP8 KV-cache từ vLLM v0.24.0+), mọi SLM 8B–14B chú ý toàn cục chỉ chứa an toàn 19K–61K token (OOM ở sách 135K); nâng lên 24GB hỗ trợ FP8 KV (L4/4090) mở rộng lên 108K–230K, còn SWA 5:1 (Gemma-3) giảm 70%–85% KV. Về năng lực, SLM đơn lượt sập trên suy luận phi từ vựng (NoLiMa <15% ở 32K) và suy luận dài (LongBench v2 30%–36%), nhưng vượt hoặc tiệm cận Frontier đơn lượt trên nhiều chỉ số trung thực và trích dẫn khi kết hợp Extract-S, MiniCheck và LongCite.'
+        },
+        {
+          title: 'RQ2 — Tác động của cấu trúc hóa đầu vào sách (PDF/OCR, Toán, TOC, lọc nhiễu):',
+          body: 'Tầng nạp dữ liệu quyết định trần trung thực và độ trễ. Các VLM OCR 0.8B–1.3B (PaddleOCR-VL-1.6 96.34%, MinerU2.5-Pro 95.75%) đã vượt Frontier VLM (Gemini 3 Pro 92.91%, GPT-5.2 86.59%) với chỉ 2–8 GB VRAM. Định tuyến lai theo ngưỡng 2% ký tự lỗi ("2% Tofu Gate": 80% native + 20% VLM OCR) rút ước tính 300 trang trên T4 từ ~12.5 phút xuống ~2.86 phút (~$0.025/sách). Bắt buộc hòa giải TOC/phân ranh giới chương và lọc header/footer + back matter để chặn ảo giác lẫn nhân vật và timeout thực thể.'
+        },
+        {
+          title: 'RQ3 — So sánh trường phái xử lý vượt ngữ cảnh (mạch lạc, trung thực, độ trễ):',
+          body: 'Không trường phái đơn lẻ nào toàn năng: Single-Pass thất bại trên SLM; Incremental/CoA/MemAgent bị khóa bởi độ sâu tuần tự 35 bước (15–33 phút/sách); GraphRAG quá đắt trên 1 sách đơn lẻ (TAF 6.71×); Peer-Debate MAS đốt 5.5× token và khuếch đại lỗi. Hai nhóm tiềm năng nhất cho Giai đoạn 4–5 là Context-Aware Hierarchical Merging (Extract-S) (TAF 1.54×, song song 3 tầng, 3.9–6.5 phút) và Centralized MAS + Targeted Verification (TAF 2.16×, DAG 6 tầng, 1.8–8.2 phút với SpecDec), bổ sung Tree Index (PageIndex) cho truy vấn Chế độ 3.'
+        },
+        {
+          title: 'RQ4 — Tối ưu độ trễ & bộ nhớ an toàn cho độ trung thực:',
+          body: 'Speculative Decoding không mất mát giúp giảm chi phí GPU và độ trễ mà giữ nguyên 100% đầu ra: bắt đầu từ Prompt-Lookup/N-gram (0 GB VRAM, +2×–4× trên văn bản lặp nguồn), nâng cấp lên EAGLE-3/P-EAGLE hoặc HVD và MagicDec cho lô lớn. Với KV-cache, tránh eviction cục bộ (SnapKV/PyramidKV/AdaKV mất 6.6–10.0 điểm GovReport), ưu tiên FP8/INT8 hoặc K8V4, DuoAttention, Quest (7.03× attn, 2.23× decode) và MInference 1.0. Chọn SGLang khi trùng tiền tố >60% và vLLM cho SpecDec tiên tiến.'
+        },
+        {
+          title: 'RQ5 — Hiệu quả của kỹ thuật tối ưu chất lượng Test-Time so với chi phí token:',
+          body: 'Tắt enable_thinking ở pha Map/biên tập tránh lãng phí 7:1 token suy nghĩ (nhanh hơn 9.2× theo đo kiểm Qwen3.8), chỉ bật có trần ngân sách cho lập dàn ý, Toán học và hòa giải mâu thuẫn. Chain-of-Density dừng ở Bước 3 tối ưu cho Chế độ 1 (mật độ ~0.15). Best-of-N/ConSUM chỉ áp dụng tại tầng tổng hợp cuối L3. Kiểm chứng phải đặt NLI chuyên biệt (MiniCheck-FT5 0.77B / Bespoke-7B) làm bộ lọc chính và gọi CoVe chọn lọc cho mệnh đề xuyên chương thay vì tin cậy LLM-as-a-Judge chịu 12 thiên lệch.'
+        },
+        {
+          title: 'RQ6 — Vai trò và rủi ro của hậu huấn luyện nhẹ có trọng điểm:',
+          body: 'QLoRA (all-linear, Unsloth) trên 1 GPU 16GB–24GB tốn ngân sách thực tế $150–$500 cho 3K mẫu mục tiêu. GRPO/DAPO vượt trội DPO về độ gắn kết lập luận–kết luận (+0.14 đến +0.31) và chặn thưởng độ dài ảo, hiệu quả từ mốc ≥7B (tránh cỡ ≤3B vì tỷ lệ parseable sụp về 34%–37%). Cần phòng ngừa Context-Parametric Inversion và suy thoái chỉ dẫn bằng cách trộn dữ liệu tổng quát, sinh dữ liệu nén kiểu CLIPPER (lỗi 16.7% vs 73.1% ngây thơ) và giới hạn fine-tuning vào kỹ năng hẹp.'
+        },
+        {
+          title: 'RQ7 — Kiểm soát 3 chế độ, ngân sách độ dài, user_prompt và 3 thể loại:',
+          body: 'Tóm tắt chịu mức rơi Điểm Độ dài lớn nhất (-18.8 trên LIFEBENCH, Llama-3.1-8B lệch 70%), đồng thời đầu ra dài chịu Hallucinate-at-the-Last. Cách kiểm soát hiệu quả là phân bổ ngân sách từ theo từng mục con (Plan-and-Write) + sinh từng chương độc lập + hiệu chỉnh lặp + ràng buộc ngữ pháp XGrammar-2. Theo thể loại: Chính trị áp dụng đối trọng lập trường/đồ thị sự kiện giảm framing bias; Truyện theo dõi trạng thái nhân vật & cắt back matter; Toán/Kỹ thuật dùng parser CDM >95% + kiểm tra cú pháp LaTeX tự động.'
+        },
+        {
+          title: 'RQ8 — Điểm hòa vốn kinh tế 2 lớp và bức tranh sản phẩm:',
+          body: 'Ở chế độ Elastic GPU (scale-to-zero) hoặc On-Prem, SLM tự host + CentMAS + SpecDec + Hybrid OCR đạt $0.007–$0.097/sách, rẻ hơn Frontier API đơn lượt ($0.24–$1.27) từ 4×–60×. Ở chế độ thuê GPU cố định 24/7, điểm hòa vốn nằm ở 294–2,275 sách/tháng so với Claude Sonnet 5.5 (và >4,000 sách/tháng so với Budget API), nên không tối ưu ở tải nhỏ thiếu ràng buộc bảo mật. Thị trường thương mại hiện bỏ ngỏ giao điểm giữa tự vận hành bảo mật, đọc sách scan/Toán 300 trang và tóm tắt đa chế độ có kiểm chứng.'
+        },
+        {
+          title: 'RQ9 — Tính khả thi thực tế của lộ trình mở rộng sang tiếng Việt:',
+          body: 'Khả thi ở tầng hạ tầng và tiền xử lý: ưu tiên Qwen3-8B/14B (thuế token 1.26×) hoặc Sailor2-8B/20B (102B token tiếng Việt, Apache-2.0) kết hợp chuẩn hóa Unicode NFC bắt buộc, system prompt tiếng Anh, và DeepSeek-OCR v1 / SenOCR-Vi + vn-diacritic-vit5-base cho trang scan. Hai khoảng trống trọng yếu phải giải quyết ở Giai đoạn 4–5 là tự xây tập chuẩn sách dài tiếng Việt (do mọi dataset mở tiếng Việt hiện chỉ là tin ngắn) và thử nghiệm/tinh chỉnh bộ kiểm chứng NLI tiếng Việt (vì HHEM-2.1-Open chỉ hỗ trợ tiếng Anh và MiniCheck chủ yếu train trên tiếng Anh).'
+        }
+      ];
+
+      document.querySelectorAll('#rq-grid .rq-card').forEach(card => {
+        card.addEventListener('click', () => {
+          document.querySelectorAll('#rq-grid .rq-card').forEach(c => c.classList.remove('active'));
+          card.classList.add('active');
+          const d = RQ_DATA[parseInt(card.dataset.rq, 10)];
+          document.getElementById('rq-detail-title').textContent = d.title;
+          document.getElementById('rq-detail-body').textContent = d.body;
+        });
+      });
+
+      const NS = 'http://www.w3.org/2000/svg';
+      const SVG_FS = { axis: 12, label: 13, val: 12.5, legend: 12.5 };
+
+      function el(tag, attrs = {}, text = null) {
+        const node = document.createElementNS(NS, tag);
+        for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+        if (text !== null) node.textContent = text;
+        return node;
+      }
+      function cssColor(name) {
+        return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      }
+
+      // CHART 1: RULER vs NoLiMa (viewBox 680x360)
+      let ctxChartMode = 'ruler';
+      document.querySelectorAll('#ctx-chart-tabs .tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('#ctx-chart-tabs .tab-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          ctxChartMode = btn.dataset.chart;
+          renderCtxChart();
+        });
+      });
+
+      function renderCtxChart() {
+        const svg = document.getElementById('svg-ctx-cliff');
+        svg.innerHTML = '';
+        const textC = cssColor('--text-secondary');
+        const mutedC = cssColor('--text-muted');
+        const borderC = cssColor('--border-light');
+
+        const isRuler = ctxChartMode === 'ruler';
+        const labels = isRuler ? ['4K', '8K', '16K', '32K', '64K', '128K'] : ['1K', '2K', '4K', '8K', '16K', '32K'];
+        const series = isRuler ? [
+          { name: 'Gemini-1.5-Pro', color: '#64748b', dash: '5,4', data: [96.7, 95.8, 96.0, 95.9, 95.9, 94.4] },
+          { name: 'Qwen2.5-14B-1M', color: '#0284c7', dash: '', data: [97.5, 97.1, 94.6, 94.9, 94.9, 92.2] },
+          { name: 'Qwen3-14B', color: '#059669', dash: '', data: [98.0, 97.8, 96.4, 96.1, 94.0, 85.1] },
+          { name: 'Qwen3-8B', color: '#7c3aed', dash: '', data: [96.3, 96.0, 91.8, 91.2, 82.1, 77.4] },
+          { name: 'Llama-3.1-8B', color: '#d97706', dash: '', data: [95.5, 93.8, 91.6, 87.4, 84.7, 77.0] },
+          { name: 'Qwen3-4B', color: '#dc2626', dash: '', data: [95.1, 93.6, 91.0, 87.8, 77.8, 66.0] }
+        ] : [
+          { name: 'GPT-4.1 (1M)', color: '#64748b', dash: '5,4', data: [95.6, 95.2, 91.7, 87.5, 84.9, 79.8] },
+          { name: 'GPT-4o', color: '#475569', dash: '3,3', data: [98.1, 98.0, 95.7, 89.2, 81.6, 69.7] },
+          { name: 'Claude 3.5 Sonnet', color: '#7c3aed', dash: '5,4', data: [85.4, 84.0, 77.6, 61.7, 45.7, 29.8] },
+          { name: 'Llama-3.1-8B (SLM)', color: '#d97706', dash: '', data: [65.7, 54.4, 44.1, 31.9, 22.6, 14.2] },
+          { name: 'Gemma-3-12B (SLM)', color: '#0284c7', dash: '', data: [74.7, 61.8, 39.9, 27.4, 16.8, 7.3] },
+          { name: 'Gemma-3-4B (SLM)', color: '#dc2626', dash: '', data: [50.3, 35.3, 16.4, 7.5, 2.3, 0.9] }
+        ];
+
+        const ml = 52, mr = 195, mt = 24, mb = 36;
+        const w = 680 - ml - mr, h = 360 - mt - mb;
+
+        for (let v = 0; v <= 100; v += 20) {
+          const y = mt + h - (v / 100) * h;
+          svg.appendChild(el('line', { x1: ml, y1: y, x2: ml + w, y2: y, stroke: borderC, 'stroke-width': 1 }));
+          svg.appendChild(el('text', { x: ml - 8, y: y + 4, 'text-anchor': 'end', fill: mutedC, 'font-size': SVG_FS.axis }, v + '%'));
+        }
+
+        if (isRuler) {
+          const y85 = mt + h - (85.6 / 100) * h;
+          svg.appendChild(el('line', { x1: ml, y1: y85, x2: ml + w, y2: y85, stroke: '#dc2626', 'stroke-width': 1.5, 'stroke-dasharray': '5,4' }));
+          svg.appendChild(el('text', { x: ml + 6, y: y85 - 7, fill: '#dc2626', 'font-size': SVG_FS.axis, 'font-weight': '700' }, 'Ngưỡng hiệu dụng 85.6%'));
+        }
+
+        labels.forEach((lb, i) => {
+          const x = ml + (i / (labels.length - 1)) * w;
+          svg.appendChild(el('text', { x, y: mt + h + 24, 'text-anchor': 'middle', fill: textC, 'font-size': SVG_FS.label, 'font-weight': '700' }, lb));
+        });
+
+        const endItems = [];
+        series.forEach(s => {
+          const pts = s.data.map((val, i) => [ml + (i / (labels.length - 1)) * w, mt + h - (val / 100) * h]);
+          const d = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+          svg.appendChild(el('path', { d, fill: 'none', stroke: s.color, 'stroke-width': s.dash ? 2.2 : 3, 'stroke-dasharray': s.dash }));
+          pts.forEach(p => svg.appendChild(el('circle', { cx: p[0], cy: p[1], r: 4, fill: s.color })));
+          endItems.push({ rawY: pts[pts.length - 1][1], name: s.name, val: s.data[s.data.length - 1], color: s.color });
+        });
+
+        endItems.sort((a, b) => a.rawY - b.rawY);
+        for (let i = 1; i < endItems.length; i++) {
+          if (endItems[i].rawY - endItems[i - 1].rawY < 20) endItems[i].rawY = endItems[i - 1].rawY + 20;
+        }
+        endItems.forEach(it => {
+          svg.appendChild(el('text', { x: ml + w + 10, y: it.rawY + 4, fill: it.color, 'font-size': SVG_FS.val, 'font-weight': '700' }, `${it.name}: ${it.val}%`));
+        });
+      }
+
+      // CHART 2: VRAM & Max Context (viewBox 680x360)
+      function renderVramChart() {
+        const svg = document.getElementById('svg-vram-ctx');
+        svg.innerHTML = '';
+        const textC = cssColor('--text-secondary');
+        const mutedC = cssColor('--text-muted');
+        const borderC = cssColor('--border-light');
+
+        const data = [
+          { m: 'Phi-4-14B', t4: 19, l4: 108 },
+          { m: 'Qwen3-14B', t4: 24, l4: 134 },
+          { m: 'Qwen3-8B', t4: 53, l4: 202 },
+          { m: 'Ministral-8B', t4: 54, l4: 204 },
+          { m: 'Llama-3.1-8B', t4: 61, l4: 230 },
+          { m: 'Qwen3-4B', t4: 70, l4: 237 },
+          { m: 'Gemma-3-12B*', t4: 78, l4: 256 },
+          { m: 'Gemma-3-4B*', t4: 256, l4: 256 }
+        ];
+        const ml = 115, mr = 55, mt = 30, mb = 34;
+        const w = 680 - ml - mr, h = 360 - mt - mb;
+        const maxK = 272;
+
+        [0, 64, 135, 200, 256].forEach(k => {
+          const x = ml + (k / maxK) * w;
+          svg.appendChild(el('line', { x1: x, y1: mt, x2: x, y2: mt + h, stroke: k === 135 ? '#dc2626' : borderC, 'stroke-width': k === 135 ? 2 : 1, 'stroke-dasharray': k === 135 ? '6,4' : '' }));
+          svg.appendChild(el('text', { x, y: mt + h + 20, 'text-anchor': 'middle', fill: k === 135 ? '#dc2626' : mutedC, 'font-size': SVG_FS.axis, 'font-weight': k === 135 ? '800' : '600' }, k + 'K'));
+        });
+        svg.appendChild(el('text', { x: ml + (135 / maxK) * w + 6, y: mt + 13, fill: '#dc2626', 'font-size': SVG_FS.axis, 'font-weight': '800' }, '1 sách (135K tok)'));
+
+        const rowH = h / data.length;
+        data.forEach((d, i) => {
+          const y0 = mt + i * rowH + 5;
+          const bh = (rowH - 12) / 2;
+          svg.appendChild(el('text', { x: ml - 10, y: y0 + bh + 3, 'text-anchor': 'end', fill: textC, 'font-size': SVG_FS.label, 'font-weight': '700' }, d.m));
+
+          const wT4 = (d.t4 / maxK) * w;
+          svg.appendChild(el('rect', { x: ml, y: y0, width: wT4, height: bh, rx: 3, fill: '#f59e0b' }));
+          svg.appendChild(el('text', { x: ml + wT4 + 6, y: y0 + bh - 1, fill: '#b45309', 'font-size': SVG_FS.val, 'font-weight': '800' }, d.t4 + 'K'));
+
+          const wL4 = (d.l4 / maxK) * w;
+          svg.appendChild(el('rect', { x: ml, y: y0 + bh + 2, width: wL4, height: bh, rx: 3, fill: '#0284c7' }));
+          svg.appendChild(el('text', { x: ml + wL4 + 6, y: y0 + bh * 2 + 1, fill: '#0284c7', 'font-size': SVG_FS.val, 'font-weight': '800' }, d.l4 + 'K'));
+        });
+
+        svg.appendChild(el('rect', { x: ml, y: 5, width: 12, height: 12, rx: 2, fill: '#f59e0b' }));
+        svg.appendChild(el('text', { x: ml + 18, y: 15, fill: textC, 'font-size': SVG_FS.legend, 'font-weight': '700' }, 'T4 16GB (INT4W + FP16 KV)'));
+        svg.appendChild(el('rect', { x: ml + 230, y: 5, width: 12, height: 12, rx: 2, fill: '#0284c7' }));
+        svg.appendChild(el('text', { x: ml + 248, y: 15, fill: textC, 'font-size': SVG_FS.legend, 'font-weight': '700' }, 'L4 24GB (INT4W + FP8 KV)'));
+      }
+
+      // CHART 3: OmniDocBench v1.6 (viewBox 680x360)
+      function renderOcrBenchChart() {
+        const svg = document.getElementById('svg-ocr-bench');
+        svg.innerHTML = '';
+        const textC = cssColor('--text-secondary');
+        const mutedC = cssColor('--text-muted');
+        const borderC = cssColor('--border-light');
+
+        const items = [
+          { n: 'OXR-1.0 (1.3B)', v: 97.03, t: 'slm' },
+          { n: 'TeleOCR (1.2B)', v: 96.91, t: 'slm' },
+          { n: 'OvisOCR2 (0.8B)', v: 96.47, t: 'slm' },
+          { n: 'MiniCPM-OCR 1.0 (1.3B)', v: 96.44, t: 'slm' },
+          { n: 'PaddleOCR-VL-1.6 (0.9B)', v: 96.34, t: 'pick' },
+          { n: 'MinerU2.5-Pro (1.2B)', v: 95.75, t: 'pick' },
+          { n: 'GLM-OCR (0.9B)', v: 95.22, t: 'slm' },
+          { n: 'Gemini 3 Pro (Frontier)', v: 92.91, t: 'front' },
+          { n: 'Qwen3-VL-235B (VLM lớn)', v: 89.78, t: 'front' },
+          { n: 'GPT-5.2 (Frontier)', v: 86.59, t: 'front' }
+        ];
+        const ml = 205, mr = 60, mt = 16, mb = 34;
+        const w = 680 - ml - mr, h = 360 - mt - mb;
+        const minV = 80, maxV = 100;
+
+        [80, 85, 90, 95, 100].forEach(v => {
+          const x = ml + ((v - minV) / (maxV - minV)) * w;
+          svg.appendChild(el('line', { x1: x, y1: mt, x2: x, y2: mt + h, stroke: borderC, 'stroke-width': 1 }));
+          svg.appendChild(el('text', { x, y: mt + h + 20, 'text-anchor': 'middle', fill: mutedC, 'font-size': SVG_FS.axis }, v));
+        });
+
+        const rh = h / items.length;
+        items.forEach((it, i) => {
+          const y = mt + i * rh + 4;
+          const bh = rh - 8;
+          const bw = ((it.v - minV) / (maxV - minV)) * w;
+          const fill = it.t === 'pick' ? '#059669' : (it.t === 'slm' ? '#0284c7' : '#94a3b8');
+          svg.appendChild(el('text', { x: ml - 10, y: y + bh - 5, 'text-anchor': 'end', fill: textC, 'font-size': SVG_FS.label, 'font-weight': it.t === 'pick' ? '800' : '600' }, it.n));
+          svg.appendChild(el('rect', { x: ml, y, width: bw, height: bh, rx: 3, fill }));
+          svg.appendChild(el('text', { x: ml + bw + 7, y: y + bh - 5, fill, 'font-size': SVG_FS.val, 'font-weight': '800' }, it.v.toFixed(2)));
+        });
+      }
+
+      // CHART 4: KV-Cache Trap (viewBox 680x330)
+      function renderKvTrapChart() {
+        const svg = document.getElementById('svg-kv-trap');
+        svg.innerHTML = '';
+        const textC = cssColor('--text-secondary');
+        const mutedC = cssColor('--text-muted');
+        const borderC = cssColor('--border-light');
+
+        const data = [
+          { m: 'Full Attn (100%)', gov: 34.23, qm: 24.52 },
+          { m: 'DuoAttention (50%)', gov: 32.72, qm: 24.20 },
+          { m: 'H2O (50%)', gov: 29.44, qm: 22.87 },
+          { m: 'PyramidKV (50%)', gov: 27.59, qm: 24.45 },
+          { m: 'SnapKV (50%)', gov: 26.84, qm: 24.90 },
+          { m: 'AdaKV (50%)', gov: 24.22, qm: 24.65 }
+        ];
+
+        const ml = 155, mr = 55, mt = 30, mb = 32;
+        const w = 680 - ml - mr, h = 330 - mt - mb;
+        const maxV = 38;
+
+        [0, 10, 20, 30].forEach(v => {
+          const x = ml + (v / maxV) * w;
+          svg.appendChild(el('line', { x1: x, y1: mt, x2: x, y2: mt + h, stroke: borderC, 'stroke-width': 1 }));
+          svg.appendChild(el('text', { x, y: mt + h + 20, 'text-anchor': 'middle', fill: mutedC, 'font-size': SVG_FS.axis }, v));
+        });
+
+        const rh = h / data.length;
+        data.forEach((d, i) => {
+          const y0 = mt + i * rh + 5;
+          const bh = (rh - 12) / 2;
+          svg.appendChild(el('text', { x: ml - 10, y: y0 + bh + 4, 'text-anchor': 'end', fill: textC, 'font-size': SVG_FS.label, 'font-weight': i <= 1 ? '800' : '600' }, d.m));
+
+          const w1 = (d.gov / maxV) * w;
+          const c1 = i <= 1 ? '#0284c7' : '#dc2626';
+          svg.appendChild(el('rect', { x: ml, y: y0, width: w1, height: bh, rx: 2, fill: c1 }));
+          svg.appendChild(el('text', { x: ml + w1 + 6, y: y0 + bh - 2, fill: c1, 'font-size': SVG_FS.val, 'font-weight': '800' }, d.gov.toFixed(2)));
+
+          const w2 = (d.qm / maxV) * w;
+          svg.appendChild(el('rect', { x: ml, y: y0 + bh + 2, width: w2, height: bh, rx: 2, fill: '#94a3b8' }));
+          svg.appendChild(el('text', { x: ml + w2 + 6, y: y0 + bh * 2 + 1, fill: mutedC, 'font-size': SVG_FS.val, 'font-weight': '600' }, d.qm.toFixed(2)));
+        });
+
+        svg.appendChild(el('rect', { x: ml, y: 5, width: 12, height: 12, rx: 2, fill: '#0284c7' }));
+        svg.appendChild(el('text', { x: ml + 18, y: 15, fill: textC, 'font-size': SVG_FS.legend, 'font-weight': '700' }, 'GovReport (Đỏ = suy giảm mạnh)'));
+        svg.appendChild(el('rect', { x: ml + 255, y: 5, width: 12, height: 12, rx: 2, fill: '#94a3b8' }));
+        svg.appendChild(el('text', { x: ml + 273, y: 15, fill: textC, 'font-size': SVG_FS.legend, 'font-weight': '700' }, 'QMSum (QA cuối)'));
+      }
+
+      // CHART 5 & 6: Vietnamese Token Tax & OCR CER (both viewBox 680x300)
+      function renderVnCharts() {
+        const textC = cssColor('--text-secondary');
+        const mutedC = cssColor('--text-muted');
+        const borderC = cssColor('--border-light');
+
+        const svgT = document.getElementById('svg-vn-token');
+        svgT.innerHTML = '';
+        const tData = [
+          { n: 'PhoBERT (Encoder)', r: 0.87, c: '#64748b', lbl: '0.87× (chỉ encoder)' },
+          { n: 'Qwen2.5 / Qwen3', r: 1.26, c: '#059669', lbl: '1.26× (~170K tok, 43 đoạn)' },
+          { n: 'Llama-3.1 / SEA-LION v3', r: 1.36, c: '#0284c7', lbl: '1.36× (~184K tok, 46 đoạn)' },
+          { n: 'OpenAI o200k_base', r: 1.38, c: '#0284c7', lbl: '1.38× (~186K tok, 47 đoạn)' },
+          { n: 'DeepSeek-V3.2', r: 1.88, c: '#d97706', lbl: '1.88× (~254K tok, 64 đoạn)' },
+          { n: 'OpenAI cl100k_base', r: 2.20, c: '#dc2626', lbl: '2.20× (~297K tok, 75 đoạn)' }
+        ];
+        const ml = 180, mr = 200, mt = 16, mb = 30, w = 680 - ml - mr, h = 300 - mt - mb;
+        [0, 0.5, 1.0, 1.5, 2.0, 2.5].forEach(v => {
+          const x = ml + (v / 2.5) * w;
+          svgT.appendChild(el('line', { x1: x, y1: mt, x2: x, y2: mt + h, stroke: borderC, 'stroke-width': 1 }));
+          svgT.appendChild(el('text', { x, y: mt + h + 20, 'text-anchor': 'middle', fill: mutedC, 'font-size': SVG_FS.axis }, v.toFixed(1) + '×'));
+        });
+        const rh = h / tData.length;
+        tData.forEach((d, i) => {
+          const y = mt + i * rh + 5, bh = rh - 10, bw = (d.r / 2.5) * w;
+          svgT.appendChild(el('text', { x: ml - 10, y: y + bh - 6, 'text-anchor': 'end', fill: textC, 'font-size': SVG_FS.label, 'font-weight': '700' }, d.n));
+          svgT.appendChild(el('rect', { x: ml, y, width: bw, height: bh, rx: 3, fill: d.c }));
+          svgT.appendChild(el('text', { x: ml + bw + 8, y: y + bh - 6, fill: d.c, 'font-size': SVG_FS.val, 'font-weight': '800' }, d.lbl));
+        });
+
+        const svgO = document.getElementById('svg-vn-ocr');
+        svgO.innerHTML = '';
+        const oData = [
+          { n: 'DeepSeek-OCR v1 (~8.5G)', scan: 1.68, photo: 3.12, c: '#059669' },
+          { n: 'DeepSeek-OCR-2 (~8.5G)', scan: 2.51, photo: 4.91, c: '#0284c7' },
+          { n: 'Vintern-1B-v3_5 (<8G)', scan: 3.21, photo: 19.07, c: '#0284c7' },
+          { n: 'PaddleOCR-VL-1.5 (<8G)', scan: 6.24, photo: 9.80, c: '#d97706' },
+          { n: 'Tesseract (Baseline)', scan: 11.04, photo: 30.95, c: '#dc2626' },
+          { n: 'GLM-OCR (0.9B)', scan: 11.92, photo: null, c: '#dc2626' }
+        ];
+        const ml2 = 180, mr2 = 175, mt2 = 26, mb2 = 28, w2 = 680 - ml2 - mr2, h2 = 300 - mt2 - mb2;
+        const maxC = 14;
+        [0, 3, 6, 9, 12].forEach(v => {
+          const x = ml2 + (v / maxC) * w2;
+          svgO.appendChild(el('line', { x1: x, y1: mt2, x2: x, y2: mt2 + h2, stroke: borderC, 'stroke-width': 1 }));
+          svgO.appendChild(el('text', { x, y: mt2 + h2 + 19, 'text-anchor': 'middle', fill: mutedC, 'font-size': SVG_FS.axis }, v + '%'));
+        });
+        const rh2 = h2 / oData.length;
+        oData.forEach((d, i) => {
+          const y = mt2 + i * rh2 + 5, bh = rh2 - 10, bw = (Math.min(d.scan, maxC) / maxC) * w2;
+          svgO.appendChild(el('text', { x: ml2 - 10, y: y + bh - 6, 'text-anchor': 'end', fill: textC, 'font-size': SVG_FS.label, 'font-weight': '700' }, d.n));
+          svgO.appendChild(el('rect', { x: ml2, y, width: bw, height: bh, rx: 3, fill: d.c }));
+          const ph = d.photo !== null ? ` | Chụp: ${d.photo}%` : ' | Hỏng dấu';
+          svgO.appendChild(el('text', { x: ml2 + bw + 8, y: y + bh - 6, fill: d.c, 'font-size': SVG_FS.val, 'font-weight': '800' }, `Scan ${d.scan}%${ph}`));
+        });
+        svgO.appendChild(el('text', { x: ml2, y: 15, fill: mutedC, 'font-size': SVG_FS.legend, 'font-weight': '700' }, 'CER (Character Error Rate — càng thấp càng tốt)'));
+      }
+
+      // CHART 7: Kim et al. MAS Error Amplification (viewBox 1320x245 — 1:1 CSS scale)
+      function renderMasChart() {
+        const svg = document.getElementById('svg-mas-laws');
+        svg.innerHTML = '';
+        const textC = cssColor('--text-secondary');
+        const mutedC = cssColor('--text-muted');
+        const borderC = cssColor('--border-light');
+
+        const data = [
+          { n: 'Centralized MAS (Có nút kiểm chứng)', err: 4.4, tok: 'Kiểm soát tốt nhất (+80.8% Finance-Agent)', c: '#059669' },
+          { n: 'Hybrid MAS', err: 5.1, tok: 'Đốt +515% token (6.2×)', c: '#d97706' },
+          { n: 'Decentralized Peer-Debate', err: 7.8, tok: 'Đốt +263% token (trùng lặp cosine 0.50)', c: '#d97706' },
+          { n: 'Independent MAS (Không kiểm chứng)', err: 17.2, tok: 'Đốt +58% token — Khuếch đại lỗi cực đoan', c: '#dc2626' }
+        ];
+        const ml = 300, mr = 370, mt = 18, mb = 32, w = 1320 - ml - mr, h = 245 - mt - mb;
+        [0, 5, 10, 15, 18].forEach(v => {
+          const x = ml + (v / 18) * w;
+          svg.appendChild(el('line', { x1: x, y1: mt, x2: x, y2: mt + h, stroke: borderC, 'stroke-width': 1 }));
+          svg.appendChild(el('text', { x, y: mt + h + 22, 'text-anchor': 'middle', fill: mutedC, 'font-size': SVG_FS.axis }, v + '×'));
+        });
+        const rh = h / data.length;
+        data.forEach((d, i) => {
+          const y = mt + i * rh + 6, bh = rh - 14, bw = (d.err / 18) * w;
+          svg.appendChild(el('text', { x: ml - 12, y: y + bh - 8, 'text-anchor': 'end', fill: textC, 'font-size': SVG_FS.label, 'font-weight': '700' }, d.n));
+          svg.appendChild(el('rect', { x: ml, y, width: bw, height: bh, rx: 4, fill: d.c }));
+          svg.appendChild(el('text', { x: ml + bw + 10, y: y + bh - 8, fill: d.c, 'font-size': SVG_FS.val, 'font-weight': '800' }, `${d.err}× (${d.tok})`));
+        });
+      }
+
+      // CHART 8 & 9: Per-Book Cost (680x345) & Breakeven (680x270)
+      function renderCostCharts() {
+        const textC = cssColor('--text-secondary');
+        const mutedC = cssColor('--text-muted');
+        const borderC = cssColor('--border-light');
+
+        const svgA = document.getElementById('svg-cost-per-book');
+        svgA.innerHTML = '';
+        const costs = [
+          { l: 'Claude Fable 5.2 (1P API)', v: 1.2738, c: '#64748b' },
+          { l: 'Claude Opus 5.5 / Argon Dec26', v: 0.6369, c: '#64748b' },
+          { l: 'Claude Sonnet 5.5 / GPT-6.2 Sol', v: 0.3185, c: '#475569' },
+          { l: 'Gemini 3.8 Flash (từ 01/2027)', v: 0.2388, c: '#475569' },
+          { l: 'Cascade 90/10 (4090 + Sonnet 5.5)', v: 0.1153, c: '#7c3aed' },
+          { l: 'DeepSeek V4-Pro Off-Peak (1P)', v: 0.0989, c: '#d97706' },
+          { l: 'AWS T4 Elastic (E2E)', v: 0.0972, c: '#0284c7' },
+          { l: 'RunPod L4 Elastic (E2E)', v: 0.0806, c: '#0284c7' },
+          { l: 'RunPod RTX 4090 Elastic (E2E)', v: 0.0421, c: '#0284c7' },
+          { l: 'RunPod RTX A5000 Elastic (E2E)', v: 0.0314, c: '#0284c7' },
+          { l: 'DeepSeek V4.1-Flash Off-Peak', v: 0.0232, c: '#d97706' },
+          { l: 'GPT-6 Luna (1P)', v: 0.0159, c: '#d97706' },
+          { l: 'Groq Llama-3.1-8B (1P)', v: 0.0072, c: '#d97706' },
+          { l: 'On-Prem RTX 4090 Owned (E2E)', v: 0.0067, c: '#059669' }
+        ];
+        const ml = 235, mr = 80, mt = 12, mb = 30, w = 680 - ml - mr, h = 345 - mt - mb;
+        const maxC = 1.35;
+        [0, 0.25, 0.5, 0.75, 1.0, 1.25].forEach(v => {
+          const x = ml + (v / maxC) * w;
+          svgA.appendChild(el('line', { x1: x, y1: mt, x2: x, y2: mt + h, stroke: borderC, 'stroke-width': 1 }));
+          svgA.appendChild(el('text', { x, y: mt + h + 20, 'text-anchor': 'middle', fill: mutedC, 'font-size': SVG_FS.axis }, '$' + v.toFixed(2)));
+        });
+        const rh = h / costs.length;
+        costs.forEach((d, i) => {
+          const y = mt + i * rh + 2, bh = rh - 4, bw = Math.max(3, (d.v / maxC) * w);
+          svgA.appendChild(el('text', { x: ml - 10, y: y + bh - 3, 'text-anchor': 'end', fill: textC, 'font-size': SVG_FS.axis, 'font-weight': d.c !== '#64748b' && d.c !== '#475569' ? '700' : '500' }, d.l));
+          svgA.appendChild(el('rect', { x: ml, y, width: bw, height: bh, rx: 2, fill: d.c }));
+          svgA.appendChild(el('text', { x: ml + bw + 7, y: y + bh - 3, fill: d.c, 'font-size': SVG_FS.axis, 'font-weight': '800' }, '$' + d.v.toFixed(4)));
+        });
+
+        const svgB = document.getElementById('svg-breakeven');
+        svgB.innerHTML = '';
+        const be = [
+          { l: 'Vast.ai T4 ($94/th)', s: 294, g: 392 },
+          { l: 'On-Prem 4090 ($101/th)', s: 317, g: 423 },
+          { l: 'RunPod A5000 ($194/th)', s: 611, g: 815 },
+          { l: 'AWS T4 g4dn ($379/th)', s: 1190, g: 1586 },
+          { l: 'RunPod L4 ($497/th)', s: 1560, g: 2081 },
+          { l: 'RunPod 4090 ($641/th)', s: 2012, g: 2684 }
+        ];
+        const mlB = 180, mrB = 65, mtB = 28, mbB = 30, wB = 680 - mlB - mrB, hB = 270 - mtB - mbB;
+        const maxB = 2850;
+        [0, 500, 1000, 1500, 2000, 2500].forEach(v => {
+          const x = mlB + (v / maxB) * wB;
+          svgB.appendChild(el('line', { x1: x, y1: mtB, x2: x, y2: mtB + hB, stroke: borderC, 'stroke-width': 1 }));
+          svgB.appendChild(el('text', { x, y: mtB + hB + 20, 'text-anchor': 'middle', fill: mutedC, 'font-size': SVG_FS.axis }, v));
+        });
+        const rhB = hB / be.length;
+        be.forEach((d, i) => {
+          const y0 = mtB + i * rhB + 3, bh = (rhB - 9) / 2;
+          svgB.appendChild(el('text', { x: mlB - 10, y: y0 + bh + 3, 'text-anchor': 'end', fill: textC, 'font-size': SVG_FS.label, 'font-weight': '700' }, d.l));
+          const wS = (d.s / maxB) * wB, wG = (d.g / maxB) * wB;
+          svgB.appendChild(el('rect', { x: mlB, y: y0, width: wS, height: bh, rx: 2, fill: '#0284c7' }));
+          svgB.appendChild(el('text', { x: mlB + wS + 7, y: y0 + bh - 1, fill: '#0284c7', 'font-size': SVG_FS.val, 'font-weight': '800' }, d.s));
+          svgB.appendChild(el('rect', { x: mlB, y: y0 + bh + 2, width: wG, height: bh, rx: 2, fill: '#059669' }));
+          svgB.appendChild(el('text', { x: mlB + wG + 7, y: y0 + bh * 2 + 1, fill: '#059669', 'font-size': SVG_FS.val, 'font-weight': '800' }, d.g));
+        });
+        svgB.appendChild(el('rect', { x: 145, y: 4, width: 12, height: 12, rx: 2, fill: '#0284c7' }));
+        svgB.appendChild(el('text', { x: 162, y: 14, fill: textC, 'font-size': SVG_FS.legend, 'font-weight': '700' }, 'vs. Claude Sonnet 5.5 ($0.3185)'));
+        svgB.appendChild(el('rect', { x: 398, y: 4, width: 12, height: 12, rx: 2, fill: '#059669' }));
+        svgB.appendChild(el('text', { x: 415, y: 14, fill: textC, 'font-size': SVG_FS.legend, 'font-weight': '700' }, 'vs. Gemini 3.8 Flash Jan27 ($0.2388)'));
+      }
+
+      function renderAllCharts() {
+        renderCtxChart();
+        renderVramChart();
+        renderOcrBenchChart();
+        renderKvTrapChart();
+        renderVnCharts();
+        renderMasChart();
+        renderCostCharts();
+      }
+      renderAllCharts();
+    })();
+  </script>
+</body>
+</html>

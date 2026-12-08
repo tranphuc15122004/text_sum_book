@@ -3,6 +3,8 @@
 - **Ngày tạo:** 20/11/2026
 - **Mục tiêu:** Tổng hợp các repo mã nguồn mở tiêu biểu trong lĩnh vực xử lý PDF phức tạp, tách cấu trúc sách, chunking bảo toàn công thức/bảng và tóm tắt sách dài bằng Multi-Agent/Map-Reduce; từ đó rút ra các cải tiến kỹ thuật cụ thể cho Phase 1, Phase 2 và Phase 3 của dự án.
 
+[Khảo sát bổ sung riêng cho Phase 2 ngày 25/11/2026](./phase2_summary_survey.md) đối chiếu các hệ thống gộp, sản phẩm trích dẫn và nghiên cứu đánh giá mới hơn với thuật toán v2.
+
 ---
 
 ## 1. Bảng Tổng hợp Các Repo Đã Khảo sát
@@ -12,7 +14,7 @@
 | **Tách Cấu trúc Sách & Indexing Không Vector** | **`VectifyAI/PageIndex`**<br>*(Vectorless Hierarchical Tree Index)* | - Không cắt mù PDF thành chunk phẳng.<br>- Quét **20 trang đầu tiên tìm Mục lục in (Printed TOC)** + đọc **PDF Outline (`get_toc`)**, sau đó dùng LLM/heuristic ánh xạ TOC thành cây chương/mục theo dải trang trước khi chia nhỏ.<br>- Khi không có TOC, dùng layout-to-outline heuristic để dựng pseudo-TOC tree. |
 | **PDF Parsing, Header/Footer & Toán/Bảng** | **`pymupdf4llm`**, **`DS4SD/docling`**, **`VikParuchuri/marker`** | - **`pymupdf4llm`:** Dùng **Font-Size Histogram (`IdentifyHeaders`)** trên toàn PDF (cỡ chữ phổ biến nhất = body text; cỡ lớn hơn/in đậm = Heading H1/H2/H3) — chạy CPU 0 VRAM cực nhanh.<br>- **`docling` / `marker`:** Lọc header/footer bằng **vùng tọa độ lề trang (`bounding-box margins` top/bottom ~7%)** thay vì chỉ so sánh chuỗi thuần túy; `marker` chuyên xử lý công thức LaTeX cho PDF khoa học. |
 | **Chunking Bảo toàn Bảng, Công thức & Ngữ cảnh** | **`Unstructured-IO/unstructured`**, **`verloop/md2chunks`**, **`datapizza-labs/contextual-retrieval-experiments`** | - **`unstructured`:** Coi Bảng (`Table`) và Công thức là phần tử nguyên tử; có cơ chế **`repeat_table_headers=True`** (tự động lặp lại dòng tiêu đề bảng nếu một bảng quá lớn buộc phải tách qua 2 chunk).<br>- **`md2chunks` / Contextual Retrieval:** Dùng **Markdown AST** (như `markdown-it-py`) để parse khối chuẩn xác và chèn **Header Inheritance + Situational Preface** vào đầu mỗi chunk. |
-| **Map-Reduce & Độ Mạch lạc Tóm tắt Sách Dài** | **`Godskid89/LLM_MapReduce`**, **`lilakk/BooookScore`**, **`richawo/chain-of-density`** | - **`LLM_MapReduce`:** Tầng **`Collapse` linh hoạt** theo ngưỡng token thực tế + giao thức thông tin có cấu trúc giữa các tầng.<br>- **`BooookScore`:** Định nghĩa 3 lỗi đứt mạch kinh điển của tóm tắt sách dài (*Entity/Coreference Drift*, *Abrupt Transitions*, *Unresolved Plot Threads*) và kiểm tra mạch lạc ở cấp câu/ranh giới chuyển mục.<br>- **`Chain-of-Density (CoD)`:** Nén câu chữ thừa để tăng mật độ thực thể/luận điểm mà **không làm phình tổng độ dài**. |
+| **Map-Reduce & Độ Mạch lạc Tóm tắt Sách Dài** | **`Godskid89/LLM_MapReduce`**, **`lilakk/BooookScore`**, **`richawo/chain-of-density`** | - **`LLM_MapReduce`:** Tầng **`Collapse` linh hoạt** theo ngưỡng token thực tế + giao thức thông tin có cấu trúc giữa các tầng.<br>- **`BooookScore`** mô tả tám nhóm lỗi mạch lạc. Dự án tham khảo để kiểm tra tính nhất quán, đoạn chuyển và các tình tiết bị bỏ sót. [Bài báo BooookScore](https://arxiv.org/abs/2310.00785)<br>- **`Chain-of-Density (CoD)`:** Nén câu chữ thừa để tăng mật độ thực thể/luận điểm mà **không làm phình tổng độ dài**. |
 
 ---
 

@@ -23,9 +23,9 @@ Qua phân tích các public agent skills phổ biến về quản lý bộ nhớ
 
 ## 2. Kiến trúc Tổ chức Bộ nhớ Tĩnh (`jobs/{job_id}/`)
 
-Process ghi nguồn chương sạch vào `pyramid/L2_chapters/` ở cả v1 và v2. Handoff v2 bổ sung manifest và kế hoạch Process. Summary ghi kế hoạch thực thi khi tạo bản nháp. Sơ đồ dưới đây mô tả bố cục dự kiến cho cả ba phase, gồm cả các artifact của Checker và Finish. [Hợp đồng handoff v2](./adaptive_pyramid_design.md#4-hợp-đồng-bàn-giao)
+Process ghi nguồn chương sạch vào `pyramid/L2_chapters/` ở cả v1 và v2. Handoff v2 bổ sung manifest và kế hoạch Process. Summary v2 ghi L1, các lượt gộp, execution plan, draft và report Checker. Finish là phase sau và chưa thuộc phần triển khai hiện tại. Các ví dụ đường dẫn L2/L3 bên dưới minh họa thiết kế ban đầu; v2 truy vết theo `child_ids` của node thực tế. [Hợp đồng handoff v2](./adaptive_pyramid_design.md#4-hợp-đồng-bàn-giao) · [Đầu ra Phase 2](./phase2_summary_algorithm.md#5-đầu-ra-và-trạng-thái-bàn-giao)
 
-Kết hợp 3 mô hình trên, mỗi tiến trình tóm tắt (`job_id`) được quản lý bởi một không gian bộ nhớ tĩnh gồm **4 File Điều phối Gốc (Memory Bank Core)** và **Kho Kim tự tháp 5 Tầng (`pyramid/L0..L4`)**:
+Mỗi job có bốn file điều phối và một thư mục `pyramid/` lưu nguồn, kết quả gộp và bản nháp.
 
 ```text
 jobs/{job_id}/
@@ -43,20 +43,13 @@ jobs/{job_id}/
     ├── pyramid_plan.json          # Process v2
     ├── execution_plan.json        # Summary v2
     ├── reductions/                # Summary v2: các lượt gộp trung gian
-    ├── L1_chunk_summaries/        # Tầng 1: Tóm tắt cấp chunk (~200-250 từ) + Preserved Vault (Công thức/Bảng/Trích dẫn)
-    │   ├── L1_chunk_001.md
-    │   └── ...
-    ├── L2_chapter_summaries/      # Tầng 2: Tóm tắt cấp Chương (~250-400 từ) + Preserved Vault cấp chương
-    │   ├── L2_chap_01.md
-    │   └── ...
-    ├── L3_cluster_summaries/      # Tầng 3: Tóm tắt Cụm chương (~400-600 từ, nối mạch 4-6 chương liên tiếp)
-    │   ├── L3_cluster_01.md
-    │   └── ...
-    ├── L4_drafts/                 # Tầng 4: Các phiên bản nháp tổng hợp theo Mode 1/2/3 qua từng vòng Checker
+    ├── L1_chunk_summaries/        # Summary v2: bản tóm tắt theo chunk
+    ├── L4_drafts/                 # Summary v2: bản nháp theo mode
     │   ├── L4_draft_v1.md
-    │   ├── L4_draft_v2.md
-    │   └── ...
-    └── FINAL_SUMMARY.md           # Bản xuất xưởng cuối cùng sau khi qua bước `ship` Register Audit ở Phase Finish
+    │   └── L4_draft_v2.md         # Thiết kế: bản sửa từ Checker và Refiner
+    ├── summary_check.json         # Summary v2: báo cáo kiểm tra bản nháp
+    ├── finish_check.json          # Thiết kế: báo cáo kiểm tra bản cuối và hash
+    └── FINAL_SUMMARY.md           # Thiết kế: bản cuối của Finish
 ```
 
 ---
@@ -206,8 +199,9 @@ flowchart TD
    - Khi sửa một lỗi `?NN` trên bản nháp `L4`:
      - **Strike 1:** Truy xuất `L2_chap_xx.md` (`Condensed Summary` + `Preserved Vault`, ~350 từ).
      - **Strike 2 (Nếu Strike 1 vẫn thiếu chi tiết):** Leo xuống 1 tầng theo `child_ids`, đọc `L1_chunk_yyy.md` (`Preserved Vault`, ~250 từ) và đổi chiến lược prompt.
-     - **Strike 3 (Nếu Strike 2 vẫn lỗi):** Đọc đoạn văn gốc trong `L0_chunk_yyy.md` hoặc kích hoạt bộ ngắt **Stall Detector (`STALL_RUN = 3` từ `jspace.py`)**: giữ phiên bản có điểm cao nhất (`best_draft_so_far`), ghi nhận cảnh báo và chuyển sang Phase `Finish` với mã trạng thái **`3` (Thành công kèm cảnh báo)** thay vì treo vòng lặp vô hạn.
+     - **Strike 3 (Nếu Strike 2 vẫn lỗi):** Đối chiếu nguồn L0 hoặc dừng ở bản tốt nhất. Job còn lỗi bắt buộc giữ ở `SUMMARY_REVIEW`. Nếu chỉ còn cảnh báo, Summary có thể bàn giao qua `SUMMARY_TO_FINISH`. [Trạng thái bàn giao](./phase2_summary_algorithm.md)
 5. **Protocol 5 — `ship` Register Audit (Kiểm tra rò rỉ trước khi bàn giao ở Phase `Finish`):**
    - Học trực tiếp từ lệnh `jspace.py ship FILE`: Trước khi đóng gói `FINAL_SUMMARY.md` trả về API, một hàm kiểm tra định sẵn (Deterministic Gatekeeper) quét toàn văn bản:
-     - Đảm bảo **0% ký hiệu nội bộ** của Ledger/Pyramid (`✓01`, `?02`, `<!-- source: L2_... -->`, `[FORMULA_02_A]`, ký hiệu tốc ký `⇒`, `∴`) còn sót lại trong văn bản người dùng đọc (`Outer Register`).
+     - Kiểm tra mã nội bộ của Ledger/Pyramid như `✓01`, `?02`, `<!-- source: L2_... -->` và `[FORMULA_02_A]`. Giữ nguyên payload của các khối bảng, công thức được bảo vệ và ký hiệu toán có nghĩa.
      - Kiểm tra mật độ `*in nghiêng*` / `**in đậm**`, sự cân bằng cặp dấu `$` / `$$` và ngưỡng độ dài cuối cùng.
+   - Ledger công bố kết quả qua `FINISH_COMPLETE` và `finish_status_code` sau khi ghi bản cuối và report. [Kế hoạch Finish](../Implementation/phase3_finish_plan.md)

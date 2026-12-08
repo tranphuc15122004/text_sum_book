@@ -2,14 +2,17 @@
 
 [Đặc tả Process–Summary](../System_desigh/adaptive_pyramid_design.md) · [Quy trình đánh giá Qwen3-4B](./adaptive_pyramid_evaluation.md)
 
+[Kế hoạch và trạng thái nghiệm thu riêng cho Phase 2](./phase2_summary_plan.md) ghi các phần đã triển khai, kết quả offline và cổng hiệu chuẩn còn lại.
+
 Mục tiêu là bàn giao kế hoạch có ngân sách từng node từ Process, thực thi được trong Summary và so sánh chất lượng với hai baseline hiện có. Giai đoạn đầu dùng Python, Pydantic, tokenizer Qwen, vLLM và các fixture trong repo.
 
 ## Tình trạng hiện tại
 
 - Process v2, handoff có manifest/plan, lập tuyến theo token và Summary v2 đã triển khai. Độ sâu gộp thích nghi theo prompt đích và phải giảm số node sau mỗi lượt. Chọn bằng `Settings(pyramid_plan_version=2, pyramid_context_profile_path=...)`; mặc định vẫn là v1.
+- Phase 2 Summary hiện có retention-aware merge, giữ bảng/công thức nguyên văn, Checker/Refiner, report có fingerprint và phục hồi handoff. Checker tách các mệnh đề có dấu hiệu chứa nhiều sự kiện, rút gọn nguồn dài về đoạn liên quan, tính ngân sách cho cả JSON đầu ra và chia nhỏ để thử lại khi API cắt phản hồi. Runtime clamp làm đổi cấu hình đã hiệu chuẩn sẽ hạ profile về `provisional`. Mốc 1–4 trong [kế hoạch Phase 2](./phase2_summary_plan.md) đã qua kiểm thử offline.
 - Runner Needle-in-a-Haystack, fixture xác định, báo cáo theo nhóm và xuất hồ sơ provisional đã triển khai. Chưa chạy đo trên endpoint Qwen3-4B thật, chưa khóa checklist sách và chưa chạy tập giữ lại.
 - Vì vậy chưa có ngưỡng nào được nghiệm thu là `calibrated`, chưa đổi mặc định, và chưa kết luận adaptive pyramid đạt chất lượng hơn baseline.
-- Xác minh offline sau khi đồng nhất bộ đọc L0. Bộ test đạt **112 passed, 2 skipped** và `compileall` thành công. Hai bài tích hợp cần Marker thật và endpoint Qwen3-4B/vLLM.
+- Xác minh repository ngày 26/11/2026: **159 passed, 2 skipped**. Một bài tích hợp cần Marker; bài còn lại cần endpoint Qwen3-4B/vLLM. Endpoint chưa chạy và CUDA không khả dụng trong môi trường này, nên hai tích hợp đó chưa được xác minh.
 
 ## 1. Chốt ràng buộc độ dài và schema
 
@@ -66,7 +69,7 @@ Mục tiêu là bàn giao kế hoạch có ngân sách từng node từ Process,
 - [x] Chặn context window, output budget và input budget theo `Settings` runtime trước khi lập kế hoạch Process.
 - [x] Cho planner và Summary tăng số lượt gộp theo kích thước prompt thực tế, dừng nếu một lượt không làm giảm số node; ghi đúng độ sâu đã lập kế hoạch/thực thi.
 - [x] Sửa nhận diện mục lục in có số trang La Mã và header `CONTENTS` lặp lại; fixture Financial Derivatives kiểm tra entry ở nhiều trang TOC.
-- [x] Chạy `python -m pytest -q -rs` sau khi đồng nhất bộ đọc L0, đạt 112 passed, 2 skipped. `python -m compileall -q src test scripts` thành công.
+- [x] Chạy toàn bộ suite sau khi đồng nhất Process và Summary, đạt 159 passed, 2 skipped. Hai ca tích hợp OCR/model cần dịch vụ ngoài chưa chạy.
 - [x] Chạy lại ma trận Process v2 offline với tokenizer Qwen cục bộ và cận đầu vào 2.048 token của profile provisional. **54/54 ca** tạo job, chạy lại và nạp L0 từ Summary thành công trên sáu sách × ba mode × TXT/Markdown/PDF. Độ sâu gộp lớn nhất là bốn lượt.
 - [x] Chạy Needle-in-a-Haystack dry-run gồm 120 prompt, với bốn mức input và hai mức output; tokenizer đếm được prompt nhưng có 0 ca gọi model/được chấm, nên không có accuracy hay ngưỡng calibrated.
 - [ ] Chạy Summary với Qwen3-4B/vLLM thật, nghiệm thu Marker thật và so sánh ba tuyến trên tập giữ lại. Cổng này là điều kiện chuyển profile sang calibrated và cân nhắc đổi mặc định.

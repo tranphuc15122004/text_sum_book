@@ -1,14 +1,15 @@
 # Thiết kế pyramid thích nghi theo ngân sách context
 
-**Trạng thái triển khai.** Ma trận offline của Process v2 đạt 54/54 ca bàn giao trên sáu sách, ba mode và ba định dạng. Kế hoạch sâu nhất có bốn lượt gộp. Summary v2 có kiểm thử thực thi riêng bằng client giả lập. OCR với Marker, hiệu chuẩn với Qwen3-4B và so sánh trên tập giữ lại vẫn chờ nghiệm thu. [Kế hoạch và kết quả kiểm thử](../Implementation/adaptive_pyramid_plan.md)
+**Trạng thái triển khai.** Ma trận offline của Process v2 đạt 54/54 ca bàn giao trên sáu sách, ba mode và ba định dạng. Summary v2 đã có executor thích nghi, Checker/Refiner, report và phục hồi handoff; mốc 1–4 được kiểm thử offline. OCR với Marker, hiệu chuẩn Qwen3-4B và so sánh trên tập giữ lại vẫn chờ nghiệm thu. [Kế hoạch và kết quả kiểm thử](../Implementation/adaptive_pyramid_plan.md) · [Trạng thái Phase 2](../Implementation/phase2_summary_plan.md)
 
-[Kế hoạch triển khai](../Implementation/adaptive_pyramid_plan.md) · [Quy trình đánh giá model](../Implementation/adaptive_pyramid_evaluation.md)
+[Ví dụ từng bước từ sáu node con đến bản nháp L4](./adaptive_pyramid_walkthrough.md) · [Thuật toán Phase 2](./phase2_summary_algorithm.md) · [Kế hoạch triển khai pyramid](../Implementation/adaptive_pyramid_plan.md) · [Quy trình đánh giá model](../Implementation/adaptive_pyramid_evaluation.md)
 
 Các thành phần đã có trong `src/phase1_process/pyramid_planner.py`, `src/phase2_summary/` và `src/evaluation/pyramid_context.py`. Hồ sơ do runner tạo luôn mang trạng thái `provisional`; chỉ được chuyển sang `calibrated` sau khi qua cổng dữ liệu và đánh giá tại tài liệu quy trình.
 
 ## 1. Quyết định kiến trúc
 
-Process lập kế hoạch từ tài liệu sạch, yêu cầu người dùng và hồ sơ context của model. Summary thực thi kế hoạch, kiểm tra lại ngân sách với đầu ra thực tế của các node con và điều chỉnh nhánh cần thiết. Độ sâu có thể khác nhau giữa các nhánh. Một cuốn sách ít chương nhưng có chương dài vẫn có thể cần nhiều bước gộp hơn cuốn sách có nhiều chương ngắn.
+- **Process** chia tài liệu sạch thành L0 và lập kế hoạch ban đầu dựa trên yêu cầu người dùng và hồ sơ context của model.
+- **Summary** tạo các bản tóm tắt L1, kiểm tra lại ngân sách với đầu ra thực tế và thêm lượt gộp cho từng nhánh khi cần. Một chương dài có thể cần nhiều lượt hơn một chương ngắn.
 
 ```mermaid
 flowchart LR
@@ -27,7 +28,7 @@ Planner tiếp tục gộp theo ngân sách trên từng nhánh cho đến khi p
 | Lập kế hoạch bằng token và ngưỡng chất lượng đo được | Chọn cho bản thích nghi. Cho phép kiểm tra trước, tái lập và giải thích vì sao mỗi nhánh cần thêm tầng. |
 | Để model tự quyết định cấu trúc thực thi | Mode 3 có thể dùng model để đề xuất chủ đề. Python kiểm soát nhóm nguồn, ngân sách và số lượt gộp. |
 
-`L0` là nguồn. `L1` tóm tắt trực tiếp từ L0. Các lượt merge được thêm theo nhu cầu của từng nhánh. Một node merge có thể nhận đầu ra đã gộp cùng các node con được chuyển tiếp. Số lượt được ghi trong plan và phải tăng theo từng lượt. `L4` là bản nháp đã lắp ghép, có thể gồm nhiều request theo mục. Mỗi tầng trung gian cần thu gọn lượng đầu vào của công việc phía trên hoặc tạo một bản tóm tắt chương cần dùng cho mode 2.
+`L4` là tên của bản nháp toàn sách đã lắp ghép. Số lượt gộp được ghi riêng trong kế hoạch. Một node ở lượt sau có thể nhận cả bản đã gộp và node lẻ được chuyển tiếp từ lượt trước.
 
 ## 2. Ngân sách từng node
 
@@ -44,9 +45,11 @@ reserved_output_tokens <= profile.max_new_tokens
 
 Đếm cả chỉ dẫn, yêu cầu người dùng, metadata, nguồn được tải và phần ngữ cảnh nối. Các phép cộng token của từng thành phần chỉ dùng để ước lượng. Ngân sách đầu ra phải chứa cả cấu trúc phản hồi và danh sách tham chiếu. Giữ riêng ngân sách từ của bản cuối do constitution quy định.
 
-**L0 và L1.** Thử ghép block theo thứ tự trong một chương đến khi prompt đầy đủ chạm giới hạn. Ưu tiên ranh giới tiểu mục hoặc đoạn. Khi có nhiều bảng, công thức hoặc dữ kiện phải giữ, phần ngữ cảnh còn lại cho văn xuôi sẽ giảm. Bảng lớn chia theo hàng và lặp tiêu đề. Công thức hoặc hàng bảng vượt trần được lưu nguyên văn và đánh dấu cần xác minh nếu liên quan đến yêu cầu. Node L1 có thể nhận một hoặc nhiều L0 liền kề trong cùng chương khi prompt đã render vừa ngân sách.
+**L0 và L1.** Process ghép các khối nguồn theo thứ tự trong một chương đến khi prompt đầy đủ chạm giới hạn. Nó ưu tiên ranh giới tiểu mục hoặc đoạn. V2 hiện tạo một node L1 cho mỗi chunk L0.
 
-**L2 và L3.** Với cùng kiểu tác vụ, phân bổ đầu ra dựa trên số ý riêng biệt cần giữ và số mục/chương được đại diện. Ban đầu dùng ước lượng từ số tiểu mục, token nguồn, yêu cầu đã gắn nguồn và số bằng chứng được bảo vệ. Summary cập nhật ước lượng từ kết quả con thực tế. Đánh dấu yêu cầu chưa được định vị để Checker truy xuất bổ sung.
+Khi có nhiều bảng, công thức hoặc dữ kiện phải giữ, phần ngữ cảnh còn lại cho văn xuôi giảm. Process chia bảng lớn theo hàng và lặp tiêu đề. Với công thức hoặc hàng bảng vượt trần, Process lưu nguồn nguyên văn riêng và giữ tham chiếu để xác minh.
+
+**Các lượt gộp.** Runtime đếm prompt đã render và tải vận hành của nhóm: số node con trực tiếp, số nguồn bảo vệ duy nhất và số yêu cầu duy nhất. Nếu profile có retention cell đã đo bao phủ input và tải đó, runtime chọn mức output nhỏ nhất còn vừa endpoint; nếu chưa có cell, profile `provisional` dùng fallback theo token kèm cảnh báo. Đây là proxy có thể kiểm toán, không phải số đo đầy đủ về mọi mệnh đề ngữ nghĩa. Việc hiệu chuẩn model thật và xác nhận held-out vẫn là cổng mở. [Quy trình hiệu chuẩn](../Implementation/adaptive_pyramid_evaluation.md#2-đo-ngưỡng-theo-tác-vụ)
 
 Các ID nguồn đầy đủ luôn được giữ trong metadata của node. Prompt `extract` nhận chính xác danh sách ref của chunk. Prompt `merge`/`compose` chỉ đưa trực tiếp tối đa 8 ID mỗi nhóm ref; nếu nhiều hơn, prompt nhận số lượng và chỉ dẫn rằng danh sách đầy đủ nằm trong metadata, đồng thời chỉ sao chép ID xuất hiện nguyên văn trong summary con. Ref deferred vẫn không được xem là đã xác minh. Giới hạn này ngăn danh sách ref lớn lấn ngân sách bằng chứng; phiên bản prompt được tăng để profile cũ không được dùng nhầm.
 
@@ -60,12 +63,23 @@ Nếu cận dưới toàn bài thấp hơn tổng mức tối thiểu cần cho 
 
 ## 3. Thuật toán lập tuyến
 
-1. Process đo token và lập danh mục L0 theo thứ tự, ID chương, tiểu mục, đặc điểm bảng/công thức và nguồn nguyên văn. Tạo node L1 và ước lượng đầu ra từ budget đã chọn. Ghi cả trường hợp cần kiểm chứng nguồn.
-2. Với từng tác vụ đích, thử dùng trực tiếp đầu ra đã có. Đối với mode 2, mỗi chương phải có đúng một mục đầu ra, nhưng chương có ít nguồn có thể đi từ L1 thẳng tới mục tương ứng. Mode 3 có thể dùng bằng chứng từ các chương khác nhau cho cùng một đề mục.
-3. Khi một bước hợp nhất vượt ngân sách, gom các node con liên tiếp sao cho mỗi nhóm vừa giới hạn và có ít nhất hai node. Chuyển tiếp node còn lẻ. Ưu tiên nhóm trong cùng chương trước khi gộp liên chương. Tiếp tục tạo lượt gộp cho đến khi prompt đích vừa giới hạn. Các trường hợp nhiều cách gom ưu tiên ít lượt gọi, sau đó ít token, cuối cùng theo thứ tự nguồn.
-4. Summary đếm lại prompt bằng văn bản thật trước khi gọi model. Nếu prompt vượt ngân sách, Summary gộp lại các nhóm bị ảnh hưởng, ghi lý do vào kế hoạch thực thi và dùng lại kết quả con có cùng fingerprint. Một mục đầu ra dài có thể được soạn qua nhiều request. Nếu việc gộp không thể giảm số node con, Summary báo lỗi thực thi. Đầu ra có số token đo được vượt mức đã dự trù tạo cảnh báo. Nhận diện đầu ra bị cắt theo `finish_reason` và thử lại với cặp ngân sách khác là phần thiết kế còn mở.
+### Chọn bước đích
 
-Ví dụ kiểm thử cấu trúc gồm 24 chương ngắn có thể bỏ lượt gộp trong chương, ba chương trong đó một chương dài cần gộp riêng, và một chương có nhiều bảng khiến kích thước L0 thay đổi khi tính bằng chứng. Phép kiểm tra phải dựa trên token đã render của fixture để tuyến mong đợi có thể tái lập.
+Bước đích là công việc tiếp theo cần đủ bằng chứng, chẳng hạn soạn một mục hoặc lập dàn ý. V2 thử dùng trực tiếp các node đã có. Với Mode 2, bước đích là soạn mục của từng chương. Với Mode 3, một đề mục có thể lấy nguồn từ nhiều chương.
+
+### Tạo một lượt gộp
+
+1. **Duyệt node con theo thứ tự nguồn.** Mở nhóm với node đầu tiên. Với mỗi node tiếp theo, dựng thử prompt gộp của nhóm hiện tại cộng node mới.
+2. **Chốt nhóm khi vượt cận.** Nếu thêm node mới làm prompt quá dài, dùng nhóm đang vừa để tạo node cha. Mở nhóm tiếp theo bằng node chưa được thêm. Ví dụ, `m1` nhận `[n1, n2, n3]` và `m2` nhận `[n4, n5, n6]`. Một nhóm chỉ có một node được chuyển tiếp.
+3. **Thay danh sách node đang chờ.** Mỗi nhóm từ hai node trở lên được thay bằng một bản tóm tắt cha. Node cha giữ `child_ids` và các ID nguồn. Lượt kế tiếp thử dùng các node cha cùng những node lẻ được chuyển tiếp. [Ví dụ có sơ đồ và phép tính](./adaptive_pyramid_walkthrough.md)
+
+### Lặp hoặc soạn mục
+
+- **Khi lập kế hoạch**, Process dùng đầu ra ước lượng của các node con để chọn nhóm và dự trù ngân sách.
+- **Khi thực thi**, Summary dựng prompt từ đầu ra thực tế. Nếu vừa cận, nó thực hiện bước đích. Nếu vượt cận, nó tính tiếp lượt gộp cho nhánh đó, ghi lý do và dùng lại kết quả có cùng fingerprint. Nếu một lượt không thể giảm số node mà vẫn giữ đủ nguồn, Summary báo lỗi thực thi.
+- **Khi đầu ra dài hoặc bị cắt**, Summary có thể soạn một mục qua nhiều request. Client giữ `finish_reason`; phản hồi `length` được thử lại một lần ở mức output tối đa cho phép. Merge bị cắt tiếp thì được chia nhóm lại; operation khác hoặc nhánh không còn cách chia hợp lệ sẽ báo lỗi thay vì chuyển nội dung bị cắt xuống tầng sau.
+
+Các ca kiểm thử gồm sách có 24 chương ngắn, sách có một chương dài hơn hẳn các chương còn lại và chương nhiều bảng làm thay đổi kích thước L0. Mỗi ca đếm token của prompt hoàn chỉnh để kiểm tra tuyến dự kiến.
 
 ## 4. Hợp đồng bàn giao
 
@@ -78,9 +92,9 @@ Ví dụ kiểm thử cấu trúc gồm 24 chương ngắn có thể bỏ lượ
 | `pyramid/chapter_manifest.json` | Process. ID, nhãn và thứ tự chương, cờ suy ra, danh sách L0 và tham chiếu nguồn. Có thể truy xuất văn bản chương qua L0 và các tệp nguồn liên quan. |
 | `pyramid/pyramid_plan.json` | Process. Kế hoạch bất biến `schema_version: 2`, đính kèm hồ sơ model, node, cạnh và reason của quyết định tuyến. |
 | `pyramid/execution_plan.json` | Summary. Kế hoạch đang áp dụng, revision tăng dần, fingerprint kế hoạch Process, lý do điều chỉnh và liên kết đến kết quả đã có. |
-| `pyramid/L1_chunk_summaries/`, `L2_chapter_summaries/`, `L3_cluster_summaries/`, `L4_drafts/` | Summary. L2 cấp chương dùng `L2_chap_*`. Nhóm dùng để gộp trung gian ở mọi lượt được lưu tại `pyramid/reductions/` cùng metadata về lượt gộp. L4 có thể lắp từ nhiều kết quả theo mục. |
+| `pyramid/L1_chunk_summaries/`, `pyramid/reductions/`, `pyramid/L4_drafts/` | Summary. Lưu đầu ra L1, kết quả mọi lượt gộp và bản nháp L4. L4 có thể lắp từ nhiều kết quả theo mục. |
 
-Mỗi node khai báo `node_id`, `operation` (`extract`, `merge`, `compose`, `assemble`), `child_ids`, `source_chunk_ids` và `chapter_ids` theo thứ tự, `protected_source_refs`, `deferred_source_refs` và `requirement_ids`. Node gọi model có thêm `prompt_version`, `input_cap`, `estimated_input_tokens` và `reserved_output_tokens`. Kết quả ghi `actual_input_tokens`, `actual_output_tokens` và các nguồn đã xác minh. Node `assemble` chạy bằng Python và có nguồn từ các mục thành phần.
+Mỗi node khai báo `node_id`, `operation` (`extract`, `merge`, `compose`, `assemble`), `child_ids`, `source_chunk_ids` và `chapter_ids` theo thứ tự, `protected_source_refs`, `deferred_source_refs` và `requirement_ids`. Node gọi model có thêm `prompt_version`, `input_cap`, `estimated_input_tokens` và `reserved_output_tokens`. Kết quả ghi `actual_input_tokens`, `actual_output_tokens` và tham chiếu nguồn. Việc điền danh sách nguồn đã đối chiếu thuộc kế hoạch Checker. Bước lắp bản nháp dùng Python để ghép các mục thành phần.
 
 ID node ổn định trong cùng một kế hoạch. Cache/resume đối chiếu fingerprint của nội dung cục bộ, đầu ra con, hồ sơ model, prompt và budget. Validate trước publish và khi đọc lại: đồ thị không chu trình, tham chiếu tồn tại, đủ L0 trong phạm vi bàn giao, đủ mục theo mode, nguồn hoãn thuộc tập nguồn bảo vệ và không thể được coi là đã xác minh chỉ vì đã chuyển tiếp ID. Một nguồn có thể được dùng lại làm bằng chứng ở nhiều mục. Việc dùng lại bằng chứng không thay đổi phạm vi nguồn của mục hay thứ tự của mode 2.
 
