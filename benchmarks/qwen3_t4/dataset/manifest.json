@@ -1,0 +1,795 @@
+{
+  "version": 2,
+  "cases": [
+    {
+      "id": "fiction-door",
+      "genre": "general_fiction",
+      "mode": "BOOK_STRUCTURE",
+      "input": "source/fiction-door.md",
+      "source_text": "source/fiction-door.md",
+      "origin": "Robert Louis Stevenson, public-domain chapter 1 excerpt, Project Gutenberg #43",
+      "tags": [
+        "real excerpt",
+        "amount and qualification"
+      ],
+      "min_words": 1,
+      "max_words": 160,
+      "prompt": "up to 160 words",
+      "min_sections": 1,
+      "headings": [
+        "Chapter 1: Story Of The Door"
+      ],
+      "required_last_heading": null,
+      "protected_blocks": [],
+      "reference": "During a London walk, Enfield points out a neglected doorway to Utterson and tells him what occurred there. A man trampled a young girl after colliding with her. A group pressed him to pay the family one hundred pounds. He entered through the door with a key and returned with ten pounds in gold and a cheque for the balance. The signature looked suspicious to Enfield, but the bank accepted the cheque as genuine.",
+      "facts": [
+        {
+          "question": "What started the story?",
+          "answer": "Enfield showed Utterson a door during a walk.",
+          "patterns": [
+            "enfield",
+            "utterson",
+            "door"
+          ],
+          "evidence": "Mr. Enfield and the lawyer were on the other side of the by-street",
+          "critical": false,
+          "contradictions": []
+        },
+        {
+          "question": "What happened to the girl?",
+          "answer": "The man trampled her.",
+          "patterns": [
+            "trampl\\w*|stepp\\w*|walk\\w* over",
+            "girl|child"
+          ],
+          "evidence": "the man trampled calmly over the child’s body",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What was the total compensation?",
+          "answer": "One hundred pounds.",
+          "patterns": [
+            "(?:one |a )?hundred pounds|100 pounds|£\\s*100",
+            "pay|famili?y|compensat|settlement"
+          ],
+          "evidence": "to a hundred pounds for the child’s family",
+          "critical": true,
+          "contradictions": [
+            "(?:cheque|check) (?:for|of|worth) (?:a |one )?hundred pounds"
+          ]
+        },
+        {
+          "question": "How was it paid?",
+          "answer": "Ten pounds in gold and the remainder by cheque.",
+          "patterns": [
+            "ten pounds|10 pounds|£\\s*10",
+            "gold",
+            "cheque|check"
+          ],
+          "evidence": "ten pounds in gold and a cheque for the balance",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "Was the cheque genuine?",
+          "answer": "Yes.",
+          "patterns": [
+            "cheque|check",
+            "genuine|not (a )?forg\\w*|was valid|bank confirmed"
+          ],
+          "evidence": "The cheque was genuine",
+          "critical": true,
+          "contradictions": [
+            "(?:cheque|check) (?:was|proved) forged"
+          ]
+        }
+      ],
+      "input_sha256": "f8d512f08e1a981bf7e7c52241ea623bd645805921ab0cde0f063902e899f3a5",
+      "source_text_sha256": "f8d512f08e1a981bf7e7c52241ea623bd645805921ab0cde0f063902e899f3a5"
+    },
+    {
+      "id": "fiction-beacon",
+      "genre": "general_fiction",
+      "mode": "QUICK_OVERVIEW",
+      "input": "source/fiction-beacon.md",
+      "source_text": "source/fiction-beacon.md",
+      "origin": "Authored for this benchmark",
+      "tags": [
+        "many short chapters",
+        "same entity across chapters"
+      ],
+      "min_words": 200,
+      "max_words": 320,
+      "prompt": null,
+      "min_sections": 4,
+      "headings": [
+        "Tổng quan và mục đích",
+        "Đối tượng độc giả",
+        "Luận điểm và giá trị cốt lõi",
+        "Kết luận"
+      ],
+      "required_last_heading": null,
+      "protected_blocks": [],
+      "reference": "Lina takes a glass map from Orr, discovers why the west pier is closed and uses Dock Nine instead. At the lighthouse she meets Nera and learns that a storm put the missing bell on a ledge below the lighthouse. The crew retrieves it while the port continues to use Dock Nine. Lina and Nera wait for an engineering inspection of the west pier. Lina returns Orr’s map rather than selling it, and Orr makes paper copies. The story follows Lina’s choices and how careful cooperation restores the harbor.",
+      "facts": [
+        {
+          "question": "Who gave Lina the glass map?",
+          "answer": "Orr.",
+          "patterns": [
+            "lina",
+            "orr",
+            "glass map"
+          ],
+          "evidence": "Orr handed her a glass map",
+          "critical": false,
+          "contradictions": []
+        },
+        {
+          "question": "What did the blue flag mean?",
+          "answer": "The west pier was closed for repairs.",
+          "patterns": [
+            "blue flag|blue warning",
+            "west pier",
+            "clos|repair"
+          ],
+          "evidence": "A blue flag meant the pier was closed for repairs",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "Where did Lina take the ferry?",
+          "answer": "Dock Nine.",
+          "patterns": [
+            "dock (?:nine|9)"
+          ],
+          "evidence": "waited for the ferry at Dock Nine",
+          "critical": false,
+          "contradictions": []
+        },
+        {
+          "question": "How did the fog bell disappear?",
+          "answer": "A storm knocked it onto a ledge.",
+          "patterns": [
+            "bell",
+            "storm",
+            "ledge|below|beneath"
+          ],
+          "evidence": "A storm had knocked it onto a ledge beneath the lighthouse",
+          "critical": true,
+          "contradictions": [
+            "bell (?:was|had been) stolen"
+          ]
+        },
+        {
+          "question": "What did Lina do with the glass map?",
+          "answer": "She returned it to Orr.",
+          "patterns": [
+            "map",
+            "return|gave.*back",
+            "orr"
+          ],
+          "evidence": "Lina returned the glass map to Orr",
+          "critical": false,
+          "contradictions": []
+        }
+      ],
+      "input_sha256": "d8d912a614b5c1b3b25e02642c479250e9eccd5d8c42bbe8c1038b8eab325033",
+      "source_text_sha256": "d8d912a614b5c1b3b25e02642c479250e9eccd5d8c42bbe8c1038b8eab325033"
+    },
+    {
+      "id": "fiction-cedar",
+      "genre": "general_fiction",
+      "mode": "SYNTHESIZED_STRUCTURE",
+      "input": "source/fiction-cedar.md",
+      "source_text": "source/fiction-cedar.md",
+      "origin": "Authored for this benchmark",
+      "tags": [
+        "chronology",
+        "negative qualification",
+        "inferred synthesis"
+      ],
+      "min_words": 1,
+      "max_words": 300,
+      "prompt": "up to 300 words",
+      "min_sections": 4,
+      "headings": null,
+      "required_last_heading": "Đại ý / Thông điệp & Bài học Cốt lõi",
+      "protected_blocks": [],
+      "reference": "Mara saves a marked case that contains recordings of market stallholders from before the flood. The voices identify the square, but the recording cannot date the start of the flood. She works with Jo and obtains relatives’ consent before the museum opens a listening room. The room opens in September after an August inspection and offers free transcripts. The story links responsible preservation with public access.",
+      "facts": [
+        {
+          "question": "What was in the case?",
+          "answer": "A recording of market stallholders before the flood.",
+          "patterns": [
+            "recording",
+            "market|stallhold",
+            "flood"
+          ],
+          "evidence": "a single recording from the market before the flood",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What could it not establish?",
+          "answer": "Exactly when the flood began.",
+          "patterns": [
+            "not|couldn.t|uncertain",
+            "when|time|start|dat\\w*",
+            "flood"
+          ],
+          "evidence": "it could not establish exactly when the flood began",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "Whose consent was obtained?",
+          "answer": "The relatives agreed.",
+          "patterns": [
+            "relative|famil",
+            "agreed|consent|permission"
+          ],
+          "evidence": "After the relatives agreed",
+          "critical": false,
+          "contradictions": []
+        },
+        {
+          "question": "When did the room open?",
+          "answer": "September, after the August inspection.",
+          "patterns": [
+            "september",
+            "open"
+          ],
+          "evidence": "The public opening happened in September",
+          "critical": true,
+          "contradictions": [
+            "open\\w* (?:in|during) august"
+          ]
+        },
+        {
+          "question": "What could visitors get free?",
+          "answer": "A transcript.",
+          "patterns": [
+            "transcript",
+            "free|without paying|no charge"
+          ],
+          "evidence": "Visitors could borrow a transcript without paying",
+          "critical": false,
+          "contradictions": []
+        }
+      ],
+      "input_sha256": "f14bc01c3dbc2967467cbd0975498aba81ff002b2c52aa62953edf27c13e2df2",
+      "source_text_sha256": "f14bc01c3dbc2967467cbd0975498aba81ff002b2c52aa62953edf27c13e2df2"
+    },
+    {
+      "id": "politics-mill",
+      "genre": "political",
+      "mode": "SYNTHESIZED_STRUCTURE",
+      "input": "source/politics-mill.md",
+      "source_text": "source/politics-mill.md",
+      "origin": "John Stuart Mill, public-domain chapter I excerpt, Project Gutenberg #5669",
+      "tags": [
+        "real excerpt",
+        "contrasting viewpoints"
+      ],
+      "min_words": 1,
+      "max_words": 320,
+      "prompt": "up to 320 words",
+      "min_sections": 4,
+      "headings": null,
+      "required_last_heading": "Đại ý / Thông điệp & Bài học Cốt lõi",
+      "protected_blocks": [],
+      "reference": "Mill presents two views of government. One treats a constitution as an instrument devised for practical ends, while the other treats forms of government as historical growths. Institutions are made by people, and their operation still depends on the people who have to work them. A people must accept the form, be willing and able to preserve it, and be willing and able to carry out its duties. Institutional choice must take these conditions into account.",
+      "facts": [
+        {
+          "question": "What does the practical-art theory emphasize?",
+          "answer": "Institutions can be designed as means to human ends.",
+          "patterns": [
+            "practical|design|invent|contriv|instrument",
+            "means|ends|purpose|object"
+          ],
+          "evidence": "government is conceived as strictly a practical art",
+          "critical": false,
+          "contradictions": []
+        },
+        {
+          "question": "What does the other theory emphasize?",
+          "answer": "Institutions grow spontaneously out of social history.",
+          "patterns": [
+            "spontaneous|natural|organic|growth|evolv",
+            "histor|social|institution|govern"
+          ],
+          "evidence": "a sort of spontaneous product",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "Who makes institutions?",
+          "answer": "Human beings make and operate institutions.",
+          "patterns": [
+            "human|people|men",
+            "make|made|creat|work|operate"
+          ],
+          "evidence": "political institutions (however the proposition may be at times ignored) are the work of men",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What is needed beyond acquiescence?",
+          "answer": "Active participation.",
+          "patterns": [
+            "active participation|actively participat|active involvement"
+          ],
+          "evidence": "their active participation",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What limits the available institutional choice?",
+          "answer": "What people are willing and able to accept, preserve and do.",
+          "patterns": [
+            "willing|willingness|accept",
+            "able|capab|capacity",
+            "maintain|preserv|dut|function"
+          ],
+          "evidence": "must be adjusted to the capacities",
+          "critical": true,
+          "contradictions": []
+        }
+      ],
+      "input_sha256": "838031fce584e73185d614567ed61cdf2536838d57124c981930d70843d18ea7",
+      "source_text_sha256": "838031fce584e73185d614567ed61cdf2536838d57124c981930d70843d18ea7"
+    },
+    {
+      "id": "politics-council",
+      "genre": "political",
+      "mode": "BOOK_STRUCTURE",
+      "input": "source/politics-council.pdf",
+      "source_text": "source/politics-council.md",
+      "origin": "Authored for this benchmark",
+      "tags": [
+        "text-layer PDF",
+        "attribution and vote"
+      ],
+      "min_words": 1,
+      "max_words": 260,
+      "prompt": "up to 260 words",
+      "min_sections": 3,
+      "headings": [
+        "Chapter 1: The Pilot",
+        "Chapter 2: Attendance",
+        "Chapter 3: The Recorded Decision"
+      ],
+      "required_last_heading": null,
+      "protected_blocks": [],
+      "reference": "Willow Council moved hearings from Tuesday afternoon to Thursday evening in a six-month trial. Monthly attendance rose from 40 to 64. Phone access and a new bus route make it impossible to attribute the entire increase to meeting time. The council voted seven to two for a one-year extension, with a report after six months. Staffing costs motivated dissent and the meeting rules remain unamended.",
+      "facts": [
+        {
+          "question": "What schedule changed?",
+          "answer": "Tuesday afternoons to Thursday evenings.",
+          "patterns": [
+            "tuesday",
+            "thursday",
+            "evening"
+          ],
+          "evidence": "from Tuesday afternoon to Thursday evening",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What happened to attendance?",
+          "answer": "It rose from 40 to 64 monthly.",
+          "patterns": [
+            "40",
+            "64",
+            "attend"
+          ],
+          "evidence": "attendance rose from 40 to 64",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "Why is the causal attribution uncertain?",
+          "answer": "A new bus route also began.",
+          "patterns": [
+            "bus",
+            "caus|attrib|contribut|uncertain|confound"
+          ],
+          "evidence": "A bus route also began serving the council building",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What was the vote?",
+          "answer": "Seven of nine for a one-year extension.",
+          "patterns": [
+            "seven|7",
+            "nine|9|to (?:two|2)|2 dissent|2 against",
+            "year"
+          ],
+          "evidence": "Seven of nine councillors voted to keep Thursday hearings for one more year",
+          "critical": false,
+          "contradictions": []
+        },
+        {
+          "question": "When is a report due?",
+          "answer": "After six months.",
+          "patterns": [
+            "six months|6 months",
+            "report|review|evaluat"
+          ],
+          "evidence": "report attendance and costs after six months",
+          "critical": true,
+          "contradictions": []
+        }
+      ],
+      "input_sha256": "b56a349eebe77dbf3db14ec109f346a1c6b4c4546e3d82aeb9dacf4562ef91c0",
+      "source_text_sha256": "ac3952652cf46636b7d8a95a80605634ae278458f33f8e69d17bddc7b2e91323"
+    },
+    {
+      "id": "politics-brook",
+      "genre": "political",
+      "mode": "QUICK_OVERVIEW",
+      "input": "source/politics-brook.txt",
+      "source_text": "source/politics-brook.txt",
+      "origin": "Authored for this benchmark",
+      "tags": [
+        "plain text",
+        "percentage and observational limit"
+      ],
+      "min_words": 200,
+      "max_words": 300,
+      "prompt": null,
+      "min_sections": 4,
+      "headings": [
+        "Tổng quan và mục đích",
+        "Đối tượng độc giả",
+        "Luận điểm và giá trị cốt lõi",
+        "Kết luận"
+      ],
+      "required_last_heading": null,
+      "protected_blocks": [],
+      "reference": "The Brook Water Board compared meter feedback alone with feedback plus a garden schedule. Reported reductions were 8 and 12 percent, respectively. Neighborhoods volunteered and rainfall differed, so the comparison was observational. The board recommended a randomized trial before causal claims. It approved universal feedback and an optional summer test, deferred the mandatory schedule and kept phone access. It did not approve fines.",
+      "facts": [
+        {
+          "question": "What was compared?",
+          "answer": "Meter feedback versus feedback plus a garden schedule.",
+          "patterns": [
+            "feedback",
+            "garden|watering",
+            "schedule"
+          ],
+          "evidence": "The second added a weekly garden schedule",
+          "critical": false,
+          "contradictions": []
+        },
+        {
+          "question": "What reductions were reported?",
+          "answer": "8 and 12 percent.",
+          "patterns": [
+            "\\b8\\s*(?:%|percent)",
+            "\\b12\\s*(?:%|percent)"
+          ],
+          "evidence": "cut it by 12 percent",
+          "critical": true,
+          "contradictions": [
+            "feedback.only[^.]{0,55}12\\s*(?:%|percent)"
+          ]
+        },
+        {
+          "question": "What was the study design?",
+          "answer": "Observational, with volunteers and rainfall differences.",
+          "patterns": [
+            "volunt|observational",
+            "rain|caus|random"
+          ],
+          "evidence": "the board called the comparison observational",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What became mandatory?",
+          "answer": "No garden schedule was made mandatory.",
+          "patterns": [
+            "optional|voluntar|mandator\\w*[^.]{0,40}defer|defer[^.]{0,40}mandator"
+          ],
+          "evidence": "A separate vote to make the schedule mandatory was deferred",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What access option was kept?",
+          "answer": "Phone access.",
+          "patterns": [
+            "phone|telephone"
+          ],
+          "evidence": "It kept a phone option",
+          "critical": false,
+          "contradictions": []
+        }
+      ],
+      "input_sha256": "575421414f7f77213da3d88212451032582531f524a1b31edaca8d5a35aec044",
+      "source_text_sha256": "575421414f7f77213da3d88212451032582531f524a1b31edaca8d5a35aec044"
+    },
+    {
+      "id": "technical-cost",
+      "genre": "math_technical",
+      "mode": "BOOK_STRUCTURE",
+      "input": "source/technical-cost.md",
+      "source_text": "source/technical-cost.md",
+      "origin": "Authored for this benchmark",
+      "tags": [
+        "verbatim formula",
+        "verbatim table"
+      ],
+      "min_words": 1,
+      "max_words": 240,
+      "prompt": "up to 240 words",
+      "min_sections": 2,
+      "headings": [
+        "Chapter 1: Cost Model",
+        "Chapter 2: Scope"
+      ],
+      "required_last_heading": null,
+      "protected_blocks": [
+        "$$\nC(x) = 12 + 3x\n$$",
+        "| Quantity | Cost |\n| --- | --- |\n| 2 | 18 |\n| 5 | 27 |"
+      ],
+      "reference": "Bench-run cost equals 12 credits plus 3 per sample, C(x) = 12 + 3x. Two and five samples cost 18 and 27 credits, respectively. The model applies to zero through ten samples in the example laboratory. Larger batches were unmeasured and the estimate excludes labor.",
+      "facts": [
+        {
+          "question": "What is the cost model?",
+          "answer": "Fixed 12 plus 3 per sample.",
+          "patterns": [
+            "12",
+            "3",
+            "fixed|12\\s*\\+\\s*3"
+          ],
+          "evidence": "The fixed fee is 12 credits and the marginal charge is 3 credits per sample",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What does a two-sample run cost?",
+          "answer": "18 credits.",
+          "patterns": [
+            "(?:2|two)[^\\n.]{0,45}18|18[^\\n.]{0,35}(?:2|two)"
+          ],
+          "evidence": "| 2 | 18 |",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What does a five-sample run cost?",
+          "answer": "27 credits.",
+          "patterns": [
+            "(?:5|five)[^\\n.]{0,45}27|27[^\\n.]{0,35}(?:5|five)"
+          ],
+          "evidence": "| 5 | 27 |",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "How far is the rule validated?",
+          "answer": "Zero through ten samples.",
+          "patterns": [
+            "zero|\\b0\\b",
+            "\\bten\\b|\\b10\\b",
+            "batch|sample"
+          ],
+          "evidence": "zero through ten samples",
+          "critical": false,
+          "contradictions": []
+        },
+        {
+          "question": "Is labor included?",
+          "answer": "No.",
+          "patterns": [
+            "exclud|not cover|not includ|separat",
+            "labor|labour|staff time"
+          ],
+          "evidence": "the estimates do not cover labor",
+          "critical": true,
+          "contradictions": []
+        }
+      ],
+      "input_sha256": "f69a79eb8f3c3d14df0c159434eb9321df820ec90c2b4e2f2fc68aeb08e7e6fc",
+      "source_text_sha256": "f69a79eb8f3c3d14df0c159434eb9321df820ec90c2b4e2f2fc68aeb08e7e6fc"
+    },
+    {
+      "id": "technical-counter",
+      "genre": "math_technical",
+      "mode": "QUICK_OVERVIEW",
+      "input": "source/technical-counter.md",
+      "source_text": "source/technical-counter.md",
+      "origin": "Authored for this benchmark",
+      "tags": [
+        "lab numbers",
+        "negation",
+        "audience"
+      ],
+      "min_words": 200,
+      "max_words": 300,
+      "prompt": null,
+      "min_sections": 4,
+      "headings": [
+        "Tổng quan và mục đích",
+        "Đối tượng độc giả",
+        "Luận điểm và giá trị cốt lõi",
+        "Kết luận"
+      ],
+      "required_last_heading": null,
+      "protected_blocks": [],
+      "reference": "A test guide for lab assistants uses 200 pulses per run and resets both counters before each trial. The counter misses none at 20 pulses per second and ten at 50, reporting 190 at the higher rate. The reference counter shows 200 in both runs. The guide recommends at most 20 pulses per second. Intermediate rates were not tested.",
+      "facts": [
+        {
+          "question": "How many pulses per run?",
+          "answer": "200.",
+          "patterns": [
+            "\\b200\\b",
+            "pulse"
+          ],
+          "evidence": "200 pulses in each run",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What happened at 20 pulses per second?",
+          "answer": "Zero were lost.",
+          "patterns": [
+            "\\b20\\b",
+            "zero lost|no (?:pulse|loss)|none|200"
+          ],
+          "evidence": "with zero lost",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What happened at 50 pulses per second?",
+          "answer": "Ten were lost and 190 reported.",
+          "patterns": [
+            "\\b50\\b",
+            "\\b190\\b|ten lost|10 lost|lost (?:ten|10)"
+          ],
+          "evidence": "reported 190 pulses, with ten lost",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What did the reference report?",
+          "answer": "200 in both runs.",
+          "patterns": [
+            "reference",
+            "200",
+            "both|each|two"
+          ],
+          "evidence": "The reference counter reported 200 in both runs",
+          "critical": false,
+          "contradictions": []
+        },
+        {
+          "question": "Which rates were not tested?",
+          "answer": "Intermediate rates.",
+          "patterns": [
+            "intermediate|between",
+            "not|unmeasur|untest"
+          ],
+          "evidence": "no intermediate rates were tested",
+          "critical": true,
+          "contradictions": []
+        }
+      ],
+      "input_sha256": "725c65dee4806067c219ea18898b9860eae6fbdaf5ab4cdf3bdc83347083533f",
+      "source_text_sha256": "725c65dee4806067c219ea18898b9860eae6fbdaf5ab4cdf3bdc83347083533f"
+    },
+    {
+      "id": "technical-falcon",
+      "genre": "math_technical",
+      "mode": "SYNTHESIZED_STRUCTURE",
+      "input": "source/technical-falcon.md",
+      "source_text": "source/technical-falcon.md",
+      "origin": "Authored for this benchmark",
+      "tags": [
+        "over-context",
+        "long chapter + short chapter",
+        "needle at beginning/middle/end"
+      ],
+      "min_words": 1,
+      "max_words": 310,
+      "prompt": "up to 310 words",
+      "min_sections": 4,
+      "headings": null,
+      "required_last_heading": "Đại ý / Thông điệp & Bài học Cốt lõi",
+      "protected_blocks": [],
+      "reference": "Falcon was calibrated against 32 reference samples. Deployment was checked separately on 17 field samples. Median absolute error was 1.4 degrees Celsius after exclusion of a frozen signal, superseding 1.9. Falcon was approved for indoor use only, pending an outdoor wind trial, and requires recalibration every 45 days.",
+      "facts": [
+        {
+          "question": "How many calibration samples?",
+          "answer": "32.",
+          "patterns": [
+            "32",
+            "calibrat|reference"
+          ],
+          "evidence": "32 reference samples",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "How many field samples?",
+          "answer": "17.",
+          "patterns": [
+            "17",
+            "field|deploy"
+          ],
+          "evidence": "17 independent field samples",
+          "critical": true,
+          "contradictions": []
+        },
+        {
+          "question": "What was the corrected median error?",
+          "answer": "1.4 degrees Celsius.",
+          "patterns": [
+            "1\\.4",
+            "median|error",
+            "celsius|°\\s*c|degree"
+          ],
+          "evidence": "median absolute error was 1.4 degrees Celsius",
+          "critical": true,
+          "contradictions": [
+            "(?:median|error) (?:was|of|is) 1\\.9"
+          ]
+        },
+        {
+          "question": "What use was approved?",
+          "answer": "Indoors only.",
+          "patterns": [
+            "indoor",
+            "only|restrict|outside|outdoor"
+          ],
+          "evidence": "approved only for indoor use",
+          "critical": true,
+          "contradictions": [
+            "approved (?:for )?(?:both |all )?outdoor"
+          ]
+        },
+        {
+          "question": "What recalibration interval?",
+          "answer": "45 days.",
+          "patterns": [
+            "45\\s*days?",
+            "calibrat"
+          ],
+          "evidence": "recalibration every 45 days",
+          "critical": true,
+          "contradictions": []
+        }
+      ],
+      "input_sha256": "8491e79db187b72cb4291a3dc1ea0a2d5e6324c217992061ef28de8ce0765f3d",
+      "source_text_sha256": "8491e79db187b72cb4291a3dc1ea0a2d5e6324c217992061ef28de8ce0765f3d"
+    }
+  ],
+  "negative_cases": [
+    {
+      "id": "reject-short",
+      "input": "source/reject-short.txt",
+      "expected": 0
+    },
+    {
+      "id": "reject-missing",
+      "input": "source/not-present.txt",
+      "expected": 4
+    },
+    {
+      "id": "reject-scan",
+      "input": "source/reject-scan.pdf",
+      "expected": 4
+    },
+    {
+      "id": "bare-length",
+      "input": "source/fiction-door.md",
+      "prompt": "250 words",
+      "expected": null,
+      "expected_process": "accept_length_without_qualifier"
+    }
+  ]
+}

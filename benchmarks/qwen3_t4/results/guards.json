@@ -1,0 +1,26 @@
+[
+  {
+    "case_id": "bare-length",
+    "status_code": 5,
+    "state": "process_failed",
+    "error": "AttributeError: 'NoneType' object has no attribute 'casefold'"
+  },
+  {
+    "case_id": "reject-missing",
+    "status_code": 4,
+    "state": "process_failed",
+    "error": "Input file does not exist: /home/tuantb/textsum_book/benchmarks/qwen3_t4/dataset/source/not-present.txt"
+  },
+  {
+    "case_id": "reject-scan",
+    "status_code": 4,
+    "state": "process_failed",
+    "error": "PDF pages 1 require an OCR backend."
+  },
+  {
+    "case_id": "reject-short",
+    "status_code": 0,
+    "state": "process_failed",
+    "error": "The cleaned document is not summarizable (8 words, 100.0% alphabetic words)."
+  }
+]

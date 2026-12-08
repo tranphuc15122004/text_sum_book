@@ -1,0 +1,48 @@
+{
+  "chapters": [
+    [
+      1,
+      "Chapter 1: Transfer Design",
+      120
+    ],
+    [
+      2,
+      "Chapter 2: Release Decision",
+      1
+    ]
+  ],
+  "node_operations": {
+    "extract": 121,
+    "merge": 2,
+    "compose": 1
+  },
+  "max_intermediate_levels": 1,
+  "planned_merge_fan_in": [
+    10,
+    111
+  ],
+  "target_chunk_tokens": 104,
+  "endpoint_context_tokens": 8192,
+  "nodes_over_endpoint": 0,
+  "nodes_over_task_input_cap": 0,
+  "seam": "PROCESS_TO_SUMMARY",
+  "model_inference_calls": 0,
+  "merge_nodes": [
+    {
+      "id": "L1_merge_00122",
+      "fan_in": 111,
+      "estimated_prompt_tokens": 5196,
+      "reserved_output_tokens": 640,
+      "input_cap": 5200,
+      "retention_decision": ""
+    },
+    {
+      "id": "L1_merge_00123",
+      "fan_in": 10,
+      "estimated_prompt_tokens": 550,
+      "reserved_output_tokens": 176,
+      "input_cap": 5200,
+      "retention_decision": ""
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+The Brook Water Board Brief
+
+Chapter 1: The Options
+The fictional Brook Water Board evaluated two ways to reduce seasonal household demand. The first plan gave residents detailed meter feedback. The second added a weekly garden schedule. Neither plan charged a penalty. The board asked the public to consider how each plan would affect tenants and owners.
+
+Chapter 2: The Measurement
+The feedback-only neighborhoods cut mean use by 8 percent. Neighborhoods with feedback and a garden schedule cut it by 12 percent. Those neighborhoods volunteered for the program, so the board called the comparison observational. Rainfall also differed among the neighborhoods. The report advised a randomized trial before making a causal claim.
+
+Chapter 3: The Vote
+The board voted to offer feedback to all households and to test the optional garden schedule for one summer. It kept a phone option for households without internet service. The board did not approve a penalty. A separate vote to make the schedule mandatory was deferred.
