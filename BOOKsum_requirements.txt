@@ -1,0 +1,81 @@
+Triển khai công nghệ cho sản phẩm Trợ lý ảo: ứng dụng Tổng hợp, tóm tắt sách
+Sprint:NLP Sprint Tháng 11 năm 2026, NLP Sprint Tháng 12 năm 2026
+Description
+Thực hiện các nghiệp vụ tóm tắt sách khác nhau:
+
+Đầu vào:
+
+Loại: Sách, bộ sách.
+
+Định dạng: File plain text, file PDF (có thể có thêm các dạng file khác)
+
+Đầu ra: bản tóm tắt theo các chế độ sau
+
+Tóm tắt giới thiệu sách để người dùng biết để lựa chọn
+Tóm tắt nội dung sách theo trình tự để người dùng đọc tiết kiệm thời gian
+Tóm tắt nội dung sách theo các nhóm khía cạnh nội dung để người dùng đọc tiết kiệm thời gian
+Tóm tắt nội dung sách theo yêu cầu truy vấn: dựa vào truy vấn để xác định trọng tâm.
+Dữ liệu nghiên cứu, thử nghiệm:
+storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/
+
+(Hãy thử nghiệm với SAFE và CONSTROVERSIAL) (đây là 2 folder dữ liệu trong BOOKS)
+
+SAFE: dễ
+CONSTROVERSIAL: khó hơn
+UNSAFE: khó nhưng mà không kỳ vọng (nâng cao)
+
+
+Sản phẩm: API (tự thiết kế và triển khai)
+
+
+Sub Task:
+
+1. Tóm tắt giới thiệu sách để người dùng lựa chọn
+
+Tên tính năng: Tóm tắt giới thiệu sách
+Mục tiêu:
+
+Giúp người đọc quyết định xem một cuốn sách có thực sự phù hợp với nhu cầu, sở thích hoặc vấn đề của mình hay không chỉ trong 30 giây, thay vì phải đọc lướt hàng chục trang hay xem các bài review lan man.
+Giá trị cốt lõi mang lại cho người dùng: * Chắt lọc đúng "điểm chạm": Tự động nhận diện thể loại sách (Sách kinh doanh/kỹ năng hay Tiểu thuyết/Văn học) để tóm lược đúng điều người đọc cần biết:
+
+Với sách kỹ năng/kiến thức: Nêu bật vấn đề sách giải quyết, luận điểm độc đáo của tác giả và giá trị thực tiễn người đọc nhận được.
+Với tiểu thuyết/truyện: Giới thiệu nhân vật chính, bối cảnh, biến cố mở đầu và đẩy kịch tính lên cao trào để khơi gợi sự tò mò.
+Không tiết lộ kết cục: Với truyện, tiểu thuyết, bảo toàn trọn vẹn trải nghiệm đọc bằng cách tuyệt đối không làm lộ các cú ngoặt hay cái kết cục của tác phẩm.
+Định vị độc giả mục tiêu (Yêu cầu nâng cao): Gợi ý rõ ràng cuốn sách này dành cho ai (và không dành cho ai) để người dùng tránh lãng phí thời gian chọn nhầm sách.
+
+2. Tóm tắt nội dung sách theo trình tự để người dùng đọc tiết kiệm thời gian
+
+Mục tiêu:
+Giúp người đọc nắm trọn vẹn 90% tinh hoa, hệ thống lập luận và diễn biến cốt lõi của một cuốn sách dày 300–500 trang chỉ trong 10–15 phút đọc, mà vẫn giữ nguyên mạch dẫn dắt tự nhiên của tác giả từ chương đầu đến chương cuối.
+Giá trị cốt lõi mang lại cho người dùng: * Bảo toàn mạch tư duy gốc: Không làm xáo trộn ý đồ sắp xếp của tác giả; người đọc đi qua từng phần/chương theo đúng trình tự logic .
+
+Chắt lọc sắc bén, loại bỏ những phần không mang tính nội dung: Tự động gọt bỏ các đoạn dẫn dắt lan man, lời cảm ơn hoặc ví dụ lặp lại
+Trình bày khoa học, dễ đọc.
+Linh hoạt theo thể loại:
+Với sách kỹ năng/kinh doanh (Non-fiction): Tập trung vào tư duy, mô hình và các bước áp dụng thực tế của từng chương.
+Với tiểu thuyết/hồi ký (Fiction): Tóm lược mạch diễn biến sự kiện, sự phát triển tâm lý nhân vật và các bước ngoặt theo từng hồi/chương (có bao gồm cái kết để người đọc nắm trọn câu chuyện).
+
+
+3. Tóm tắt nội dung sách theo các nhóm khía cạnh nội dung để người dùng đọc tiết kiệm thời gian
+
+Mục tiêu:
+Giúp người đọc nghiên cứu sâu, tra cứu nhanh và ứng dụng ngay kiến thức từ một cuốn sách dày bằng cách tái cấu trúc toàn bộ nội dung thành các nhóm khía cạnh (chủ đề) trực quan, thay vì bắt người đọc phải tự đi nhặt nhạnh ý tưởng nằm rải rác ở nhiều chương khác nhau.
+Giá trị cốt lõi mang lại cho người dùng:
+Phá vỡ cấu trúc chương truyền thống để tối ưu việc học: Tác giả thường rải các ý cùng một chủ đề ở nhiều nơi (ví dụ: nói về "Quản lý tài chính cá nhân" ở Chương 1, quay lại ở Chương 5 và bổ sung ở Chương 9). Hệ thống tự động gom tất cả về chung một mục duy nhất để người đọc nắm trọn vấn đề chỉ trong một lần đọc.
+
+Cá nhân hóa lăng kính tiếp cận:
+
+Chế độ Tự động (Auto-Themes): AI tự phân tích toàn bộ cuốn sách và rút trích ra 4–6 trụ cột kiến thức lớn nhất.
+Chế độ Tùy chỉnh (Custom Aspects): Người dùng tự đặt ra các khía cạnh mình quan tâm (ví dụ: "Tư duy cốt lõi", "Quy trình thực hành", "Sai lầm cần tránh", "Case study thực tế") để hệ thống lọc và tổng hợp đúng phần đó.
+
+Đối chiếu và liên kết chéo: Chỉ rõ ý tưởng này được tác giả nhắc đến ở những chương nào (kèm trích dẫn nguồn), giúp người đọc dễ dàng mở lại sách gốc khi cần đào sâu.
+
+4. Tóm tắt nội dung sách theo yêu cầu truy vấn: dựa vào truy vấn để xác định trọng tâm.
+
+Mục tiêu:
+Giúp người đọc khai thác đúng phần kiến thức mình đang cần giải quyết ngay lập tức trong một cuốn sách dày 300–500 trang mà không phải mất hàng giờ đọc những chương nền tảng hoặc nội dung không liên quan.
+
+Giá trị cốt lõi mang lại cho người dùng: * Lọc nhiễu triệt để, đi thẳng vào trọng tâm: Người dùng chỉ cần đặt một câu hỏi hoặc nêu rõ mục tiêu (ví dụ: "Cuốn sách này nói gì về cách đàm phán tăng lương với sếp?" hoặc "Tổng hợp các sai lầm khiến startup thất bại được nhắc tới trong sách"). Hệ thống tự động loại bỏ 80–90% nội dung ngoài lề để tập trung hoàn toàn vào câu hỏi đó.
+
+Tổng hợp từ mọi ngóc ngách của cuốn sách: Khác với việc dùng Ctrl+F chỉ tìm thấy vài từ khóa rời rạc, hệ thống hiểu sâu ngữ nghĩa của truy vấn để gom tất cả các đoạn liên quan nằm rải rác từ chương đầu đến chương cuối và viết lại thành một câu trả lời mạch lạc, có cấu trúc.
+Trung thực tuyệt đối với sách gốc (Zero Hallucination): Mọi luận điểm trong bản tóm tắt đều bám sát quan điểm của tác giả kèm trích dẫn số chương/số trang cụ thể. Nếu cuốn sách không đề cập đến vấn đề người dùng hỏi, hệ thống sẽ thông báo rõ ràng thay vì tự suy diễn bên ngoài.
