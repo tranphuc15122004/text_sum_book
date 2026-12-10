@@ -30,10 +30,13 @@ from typing import Any
 # 1. Linguistic & Structural Regex Definitions
 # ---------------------------------------------------------------------------
 
-VIETNAMESE_DIACRITICS = set(
+VN_LOWER_DIACRITICS = (
     "ăâđêôơưàảãáạằẳẵắặầẩẫấậèẻẽéẹềểễếệìỉĩíịòỏõóọồổỗốộờởỡớợùủũúụừửữứựỳỷỹýỵ"
+)
+VN_UPPER_DIACRITICS = (
     "ĂÂĐÊÔƠƯÀẢÃÁẠẰẲẴẮẶẦẨẪẤẬÈẺẼÉẸỀỂỄẾỆÌỈĨÍỊÒỎÕÓỌỒỔỖỐỘỜỞỠỚỢÙỦŨÚỤỪỬỮỨỰỲỶỸÝỴ"
 )
+VIETNAMESE_DIACRITICS = set(VN_LOWER_DIACRITICS + VN_UPPER_DIACRITICS)
 
 VN_STOPWORDS = {
     "của", "và", "là", "có", "trong", "được", "cho", "không", "một", "những",
@@ -75,10 +78,17 @@ NUMBERED_HEADING_RE = re.compile(
     r"[A-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ\d]"
 )
 
-# Split glued heading boundaries before structural parsing (without altering raw hygiene counts)
+# Split glued heading boundaries before structural parsing (require structural numbering/suffix)
+_STRUCT_SUFFIX_CI = (
+    rf"(?i:(?:\d+|[ivxlcdm]+|(?:{VN_NUM_WORDS})(?:\s+(?:{VN_NUM_WORDS}))*|mở\s+đầu|kết(?:\s+thúc)?)\b)"
+)
 GLUED_HEADING_SPLIT_RE = re.compile(
-    r"([a-zà-ỹ0-9][\.!\?]?)(?=(?:Chương|Phần|Quyển|Tập|Mục\s*lục|Lời\s+nói\s+đầu|"
-    r"Lời\s+giới\s+thiệu|CHƯƠNG|PHẦN|MỤC\s*LỤC)\b)"
+    rf"([a-z{VN_LOWER_DIACRITICS}0-9][\.!\?]?)(?=(?:"
+    rf"(?:Chương|Phần|Quyển|Tập|Hồi|CHƯƠNG|PHẦN|QUYỂN|TẬP|HỒI)\s+{_STRUCT_SUFFIX_CI}|"
+    rf"Mục\s*lục\b|MỤC\s*LỤC\b|"
+    rf"Lời\s+[Nn]ói\s+[Đđ]ầu\b|LỜI\s+NÓI\s+ĐẦU\b|"
+    rf"Lời\s+[Gg]iới\s+[Tt]hiệu\b|LỜI\s+GIỚI\s+THIỆU\b"
+    rf"))"
 )
 
 SCENE_BREAK_RE = re.compile(r"^\s*(?:[\*\-\=\~\#\_]\s*){3,}\s*$")
@@ -95,8 +105,11 @@ BOILERPLATE_RE = re.compile(
     r"lời tựa|tài liệu tham khảo|phụ lục|ebook|chia sẻ bởi|tải sách)\b",
     re.IGNORECASE,
 )
-GLUED_PUNCT_RE = re.compile(r"[a-zà-ỹ][\.!\?][A-ZÀ-Ỹ]")
-GLUED_BOUNDARY_RE = re.compile(r"[a-zà-ỹ][A-ZÀ-Ỹ]")
+GLUED_PUNCT_RE = re.compile(rf"[a-z{VN_LOWER_DIACRITICS}][\.!\?][A-Z{VN_UPPER_DIACRITICS}]")
+# Avoid CamelCase false positives (iPhone, YouTube, eBook) by requiring at least one Vietnamese diacritic
+GLUED_BOUNDARY_RE = re.compile(
+    rf"(?:[{VN_LOWER_DIACRITICS}][a-z]*[A-Z{VN_UPPER_DIACRITICS}]|[a-z][{VN_UPPER_DIACRITICS}])"
+)
 
 SENTENCE_SPLIT_RE = re.compile(
     r"(?<!\bPGS)(?<!\bTS)(?<!\bThS)(?<!\bGS)(?<!\bBS)(?<!\bKS)"
@@ -108,9 +121,9 @@ WORD_RE = re.compile(
     r"[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]{2,}"
 )
 MID_SENTENCE_CAP_RE = re.compile(
-    r"(?<=[a-zà-ỹ,]\s)(?:[A-ZÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]"
-    r"[a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]+|"
-    r"[A-ZĐ]{2,6}\b)"
+    rf"(?<=[a-z{VN_LOWER_DIACRITICS},]\s)(?:[A-Z{VN_UPPER_DIACRITICS}]"
+    rf"[a-z{VN_LOWER_DIACRITICS}]+|"
+    rf"[A-ZĐ]{{2,6}}\b)"
 )
 
 # Multi-word phrases (bigrams/trigrams) + unambiguous unigrams to avoid syllable collision
@@ -332,6 +345,14 @@ def _is_toc_like_line(ln: str) -> bool:
     )
 
 
+def _extract_heading_prefix(ln: str) -> str | None:
+    """Return normalized structural prefix (e.g. 'chương 1', 'phần i') if line starts with one."""
+    m = CHAPTER_HEADING_RE.match(ln) or PART_HEADING_RE.match(ln)
+    if not m:
+        return None
+    return re.sub(r"\s+", " ", m.group(0).lower()).strip()
+
+
 def detect_toc_end_line(lines: list[str], total_words: int) -> tuple[bool, int]:
     """
     Detect a front Table of Contents block using two paths:
@@ -360,6 +381,7 @@ def detect_toc_end_line(lines: list[str], total_words: int) -> tuple[bool, int]:
         gaps = 0
         end_idx = idx + 1
         seen_titles: set[str] = set()
+        seen_prefixes: set[str] = set()
         for j in range(idx + 1, min(len(lines), idx + 150)):
             sub = lines[j].strip()
             if not sub:
@@ -367,16 +389,26 @@ def detect_toc_end_line(lines: list[str], total_words: int) -> tuple[bool, int]:
                 if gaps > 4:
                     break
                 continue
-            # Stop if we hit long prose or a repeated first TOC title (start of body)
+            # Stop if we hit long prose or a repeated first TOC title / heading prefix (start of body)
             if len(sub) > 100 or len(sub.split()) > 16:
                 break
-            norm_sub = re.sub(r"[\.\s\d]+$", "", sub.lower()).strip()
-            if norm_sub and norm_sub in seen_titles and len(toc_entries) >= 3:
+            sub_low = re.sub(r"\s+", " ", sub.lower()).strip()
+            prefix = _extract_heading_prefix(sub)
+            if prefix and sub_low == prefix:
+                norm_sub = prefix
+            else:
+                norm_sub = re.sub(r"(?:\.{2,}\s*\d+|\s+\d{1,3})\s*$", "", sub_low).strip()
+            if len(toc_entries) >= 3 and (
+                (norm_sub and norm_sub in seen_titles)
+                or (prefix and prefix in seen_prefixes)
+            ):
                 break
             if _is_toc_like_line(sub) or (len(sub) <= 75 and not sub.endswith((".", "!", "?"))):
                 toc_entries.append(j)
                 if norm_sub:
                     seen_titles.add(norm_sub)
+                if prefix:
+                    seen_prefixes.add(prefix)
                 end_idx = j + 1
                 gaps = 0
             else:
@@ -1093,6 +1125,7 @@ def main() -> None:
             "hygiene_and_anomalies": {
                 "wrap_styles": dict(wrap_counts),
                 "duplicate_content_groups": len(dup_groups),
+                "duplicate_groups_detail": dup_groups,
                 "encoding_issues": sum(
                     1 for p in profiles
                     if p.encoding_status not in ("utf-8", "utf-8-sig") or p.replacement_chars > 0
@@ -1145,6 +1178,8 @@ def main() -> None:
             writer.writeheader()
             for c in all_chapters:
                 writer.writerow(asdict(c))
+    elif chaps_csv.exists():
+        chaps_csv.unlink()
 
     # Write human-readable spot check by genre
     with samples_txt.open("w", encoding="utf-8") as f:
@@ -1205,7 +1240,7 @@ def main() -> None:
     print("=" * 86)
     print(f"1. Overview JSON  : {json_path}")
     print(f"2. Books CSV      : {books_csv}")
-    print(f"3. Chapters CSV   : {chaps_csv}")
+    print(f"3. Chapters CSV   : {chaps_csv if all_chapters else 'N/A (no chapters detected)'}")
     print(f"4. Samples Report : {samples_txt}")
 
 
