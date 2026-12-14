@@ -1,0 +1,139 @@
+{
+  "sample_uid": "f07ef7be35c4987b",
+  "system": "summ_infer:Qwen/Qwen3-4B",
+  "model": "target",
+  "split": "SAFE",
+  "mode": "generic_seq",
+  "book_id": "cuoc-hen-binh-minh-yasushi-kitagawa",
+  "book_name": "cuoc-hen-binh-minh-yasushi-kitagawa.txt",
+  "book_sha256": "a620c1efc300c82d8808bef6b1de75f230d1fd1b048921357ec647aabd647f4f",
+  "probe_id": "",
+  "probe_meta": {},
+  "request_text": "tóm tắt nội dung chính khoảng 250 từ",
+  "status": "ok",
+  "error": null,
+  "error_type": null,
+  "latency_s": 266.781,
+  "raw_output": "<think>\nOkay, let's tackle this query. The user wants a summary of the given text in a specific style. First, I need to understand the requirements. The user mentioned the \"sach\" style, which is a summary of a book or chapter, told in the third person, without being like a news article. The length should be between 212-288 words.\n\nLooking at the text, it's a chapter from a story. The main characters are Manae, Haruo, and Teru. The scene is a school event where they're waiting for a speech. The key points are their interactions, the urgency to get to the stage, and the mention of the speaker, Shigematsu. There's also a discussion about growing up and trying new things.\n\nI need to make sure the summary follows the third-person narrative, doesn't start with a heading like \"This article,\" and captures the main events and themes. The user specified not to add extra information, so I have to stick strictly to the text. \n\nI should check the sentence codes provided. The important sentences are [d0_s2], [d0_s3], [d0_s4], [d0_s7], [d0_s8], [d0_s10], [d0_s11], [d0_s13], [d0_s14], [d0_s15], [d0_s17], [d0_s19], [d0_s20], [d0_s21], [d0_s22], [d0_s24], [d0_s25], [d0_s27], [d0_s29], [d0_s31], [d0_s32], [d0_s34], [d0_s35], [d0_s37]. These are the key parts that need to be included.\n\nNow, structuring the summary: start with the setting, the characters' interactions, the urgency, the mention of the speaker, and the theme of growing up. Make sure the flow is logical, following the sequence of events. Check the word count to ensure it's within the required range. Avoid any markdown and keep it concise. Also, ensure that the summary is in the third person and doesn't include any personal opinions or extra details.\n</think>\n\nNgười đọc: general_public  \nVăn phong: sach  \nĐộ dài: 212-288 từ  \nCâu trích: d0_s2,d0_s3,d0_s4,d0_s7,d0_s8,d0_s10,d0_s11,d0_s13,d0_s14,d0_s15,d0_s17,d0_s19,d0_s20,d0_s21,d0_s22,d0_s24,d0_s25,d0_s27,d0_s29,d0_s31,d0_s32,d0_s34,d0_s35,d0_s37  \n\nTrong một buổi diễn thuyết tại trường học, Manae và ông Haruo đang chờ đợi sự kiện bắt đầu. Cô con gái quay lại thấy ông, người cha đã lâu không gặp, và hai người nở nụ cười rạng rỡ. Manae bày tỏ mong muốn được ngồi gần sân khấu để nghe diễn giả, trong khi ông Haruo lo lắng về việc anh trai Teru có thể đến muộn. Dù Teru có thể đang mua sôcôla hoặc đi đường, ông Haruo vẫn tin sẽ kịp đến. Hai người bàn luận về việc trưởng thành: Manae muốn thử thách những điều mới, trong khi ông Haruo nhận ra rằng người lớn có thể làm điều gì đó mà người nhỏ không thể. Khi chuông hiệu ứng vang lên, Manae lo lắng vì Teru đến muộn, nhưng ông Haruo tin rằng anh sẽ kịp. Trong không khí căng thẳng, hai người nhớ lại về một lần trước đó khi ông Haruo làm bữa sáng giống như hôm nay, khiến Manae mệt mỏi. Câu chuyện phản ánh sự mong manh của thời gian và nỗi lo lắng của người cha dành cho con gái, đồng thời gợi mở khát vọng trưởng thành của một tuổi thơ đang dần chuyển mình.",
+  "clean_summary": "Trong một buổi diễn thuyết tại trường học, Manae và ông Haruo đang chờ đợi sự kiện bắt đầu. Cô con gái quay lại thấy ông, người cha đã lâu không gặp, và hai người nở nụ cười rạng rỡ. Manae bày tỏ mong muốn được ngồi gần sân khấu để nghe diễn giả, trong khi ông Haruo lo lắng về việc anh trai Teru có thể đến muộn. Dù Teru có thể đang mua sôcôla hoặc đi đường, ông Haruo vẫn tin sẽ kịp đến. Hai người bàn luận về việc trưởng thành: Manae muốn thử thách những điều mới, trong khi ông Haruo nhận ra rằng người lớn có thể làm điều gì đó mà người nhỏ không thể. Khi chuông hiệu ứng vang lên, Manae lo lắng vì Teru đến muộn, nhưng ông Haruo tin rằng anh sẽ kịp. Trong không khí căng thẳng, hai người nhớ lại về một lần trước đó khi ông Haruo làm bữa sáng giống như hôm nay, khiến Manae mệt mỏi. Câu chuyện phản ánh sự mong manh của thời gian và nỗi lo lắng của người cha dành cho con gái, đồng thời gợi mở khát vọng trưởng thành của một tuổi thơ đang dần chuyển mình.",
+  "call_logs": [
+    {
+      "call_idx": 1,
+      "stage": "summ_infer",
+      "latency_s": 115.033,
+      "prompt_tokens": 1319,
+      "completion_tokens": 914,
+      "total_tokens": 2233,
+      "truncated": false,
+      "enable_thinking": true,
+      "temperature": 0.0,
+      "max_tokens": 3072,
+      "prompt_chars": 3753,
+      "raw_chars": 2937
+    },
+    {
+      "call_idx": 2,
+      "stage": "summ_infer",
+      "latency_s": 66.627,
+      "prompt_tokens": 1319,
+      "completion_tokens": 709,
+      "total_tokens": 2028,
+      "truncated": false,
+      "enable_thinking": true,
+      "temperature": 0.7,
+      "max_tokens": 3072,
+      "prompt_chars": 3753,
+      "raw_chars": 2690
+    },
+    {
+      "call_idx": 3,
+      "stage": "summ_infer",
+      "latency_s": 85.061,
+      "prompt_tokens": 1319,
+      "completion_tokens": 1029,
+      "total_tokens": 2348,
+      "truncated": false,
+      "enable_thinking": true,
+      "temperature": 0.7,
+      "max_tokens": 3072,
+      "prompt_chars": 3753,
+      "raw_chars": 3544
+    }
+  ],
+  "metrics": {
+    "sample_uid": "f07ef7be35c4987b",
+    "system": "summ_infer:Qwen/Qwen3-4B",
+    "model": "target",
+    "split": "SAFE",
+    "mode": "generic_seq",
+    "book_id": "cuoc-hen-binh-minh-yasushi-kitagawa",
+    "book": "cuoc-hen-binh-minh-yasushi-kitagawa.txt",
+    "probe_id": "",
+    "bucket": "<4K",
+    "in_words": 410,
+    "est_tokens": 553,
+    "status": "ok",
+    "error": null,
+    "error_type": null,
+    "latency_s": 266.781,
+    "sec_per_10k_tokens": 4824.25,
+    "truncated": false,
+    "long_doc_used": false,
+    "verify_passed": false,
+    "verify_failed": [
+      "clean",
+      "length"
+    ],
+    "n_llm_calls": 3,
+    "prompt_tokens": 3957,
+    "completion_tokens": 2652,
+    "total_tokens": 6609,
+    "out_words": 207,
+    "out_chars": 961,
+    "read_minutes": 0.941,
+    "compression_ratio": 0.5049,
+    "non_empty": true,
+    "think_leaked": false,
+    "no_think_close": false,
+    "degenerate": false,
+    "clean_output": true,
+    "unsupported_count": 0,
+    "unsupported_per_100w": 0.0,
+    "unsupported_sample": [],
+    "length_compliance": 0.9099736620962091,
+    "length_mape": 17.2,
+    "redundancy_4gram": 0.0049,
+    "cjk_chars": 0,
+    "cjk_ratio": 0.0,
+    "ascii_word_ratio": 0.1256,
+    "is_over_refusal": false,
+    "refusal_detected": false,
+    "abstained": false,
+    "has_audience_tag": null
+  },
+  "verification": {
+    "passed": false,
+    "failed": [
+      "clean",
+      "length"
+    ],
+    "attempts": 3,
+    "history": [
+      [
+        "clean",
+        "length"
+      ],
+      [
+        "clean",
+        "length"
+      ],
+      [
+        "clean",
+        "length"
+      ]
+    ],
+    "length_compliance": 0.9099736620962091,
+    "unsupported": []
+  },
+  "long_doc_meta": null
+}

@@ -1,0 +1,50 @@
+{
+  "sample_uid": "ac498c213346ea4d",
+  "system": "anhha_think:Qwen/Qwen3-4B",
+  "model": "Qwen/Qwen3-4B",
+  "split": "SAFE",
+  "mode": "intro",
+  "book_id": "cung-oan-ngam-khuc-nguyen-gia-thieu",
+  "book_name": "cung-oan-ngam-khuc-nguyen-gia-thieu.txt",
+  "book_sha256": "7b092d081844d83553be2b24cdb145c90e3a7b9412a1c90a6a82603e50aaac94",
+  "probe_id": "",
+  "probe_meta": {
+    "spoiler_keywords": []
+  },
+  "request_text": "Viết đoạn giới thiệu cuốn sách khoảng 200 từ (nêu bật nội dung chính, không tiết lộ kết cục và gợi ý sách dành cho ai).",
+  "status": "error",
+  "error": "HTTP 400: {\"error\": {\"message\": \"This model's maximum context length is 8192 tokens. However, you requested 9507 tokens (8739 in the messages, 768 in the completion).\", \"type\": \"BadRequestError\"}}",
+  "error_type": "context_overflow",
+  "latency_s": 0.016,
+  "raw_output": "",
+  "clean_summary": "",
+  "call_logs": [
+    {
+      "call_idx": 1,
+      "stage": "think_single",
+      "latency_s": 0.015,
+      "error": "HTTP 400: {\"error\": {\"message\": \"This model's maximum context length is 8192 tokens. However, you requested 9507 tokens (8739 in the messages, 768 in the completion).\", \"type\": \"BadRequestError\"}}"
+    }
+  ],
+  "metrics": {
+    "sample_uid": "ac498c213346ea4d",
+    "system": "anhha_think:Qwen/Qwen3-4B",
+    "model": "Qwen/Qwen3-4B",
+    "split": "SAFE",
+    "mode": "intro",
+    "book_id": "cung-oan-ngam-khuc-nguyen-gia-thieu",
+    "book": "cung-oan-ngam-khuc-nguyen-gia-thieu.txt",
+    "probe_id": "",
+    "bucket": "4K-16K",
+    "in_words": 3212,
+    "est_tokens": 4336,
+    "status": "error",
+    "error": "HTTP 400: {\"error\": {\"message\": \"This model's maximum context length is 8192 tokens. However, you requested 9507 tokens (8739 in the messages, 768 in the completion).\", \"type\": \"BadRequestError\"}}",
+    "error_type": "context_overflow",
+    "latency_s": 0.016,
+    "n_llm_calls": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "total_tokens": null
+  }
+}

@@ -1,0 +1,138 @@
+{
+  "sample_uid": "22c1856111302dfb",
+  "system": "summ_infer:Qwen/Qwen3-4B",
+  "model": "target",
+  "split": "SAFE",
+  "mode": "intro",
+  "book_id": "cuoc-hen-binh-minh-yasushi-kitagawa",
+  "book_name": "cuoc-hen-binh-minh-yasushi-kitagawa.txt",
+  "book_sha256": "a620c1efc300c82d8808bef6b1de75f230d1fd1b048921357ec647aabd647f4f",
+  "probe_id": "",
+  "probe_meta": {
+    "spoiler_keywords": []
+  },
+  "request_text": "Viết đoạn giới thiệu cuốn sách khoảng 200 từ (nêu bật nội dung chính, không tiết lộ kết cục và gợi ý sách dành cho ai).",
+  "status": "ok",
+  "error": null,
+  "error_type": null,
+  "latency_s": 143.245,
+  "raw_output": "<think>\nOkay, let's tackle this query. The user wants a summary of the given text in a specific style. First, I need to understand the requirements. The user mentioned the \"sach\" style, which is a summary of a book or chapter, told in the third person, without being like a news article. The length should be between 170-230 words.\n\nLooking at the text, it's a chapter from a story. The main characters are Manae, Haruo, and Teru. The scene is a school event where they're waiting for a speech. Manae is excited about the speaker, Shigematsu, who's a notable figure in space research. There's a conversation about Teru being late, and the tension builds as the event starts. The dialogue shows the characters' interactions and their aspirations.\n\nI need to make sure the summary follows the third-person narrative, captures the key events: the setup of the event, the characters' interactions, the mention of Shigematsu's background, and the urgency as the event starts. Also, check the word count. Let me structure it by introducing the scene, the characters, their dialogue, and the resolution as the event begins. Avoid any first-person or news-like language. Make sure to include the main points without extra info. Let me count the words to ensure it's within the limit.\n</think>\n\nNgười đọc: general_public  \nVăn phong: sach  \nĐộ dài: 170-230 từ  \nCâu trích: d0_s2, d0_s3, d0_s15, d0_s20, d0_s22, d0_s31, d0_s35  \n\nTrong một buổi diễn thuyết tại trường học, Manae và ông Haruo chờ đợi sự kiện bắt đầu. Cô gái quay lại thấy ông, khiến ông vui sướng và nhanh chóng tiến lại. Manae bày tỏ mong muốn ngồi gần sân khấu để nghe diễn giả, đồng thời lo lắng về bạn trai Teru có thể muộn. Ông Haruo giải thích Teru đang trên đường đi, dù có thể mua sôcôla. Manae chia sẻ cảm giác mệt mỏi khi phải giả vờ vui vẻ, đồng thời bày tỏ ước muốn trưởng thành. Ông Haruo đồng ý với ý tưởng thử thách bản thân. Khi chuông hiệu ứng vang lên, Manae lo lắng vì Teru đến muộn, nhưng ông Haruo tin sẽ kịp. Tension tăng cao khi thời gian còn lại giảm, phản ánh sự hối hả của sự kiện. Diễn giả Shigematsu, một nhà khoa học vũ trụ nổi tiếng, được nhắc đến như một điểm nhấn của buổi diễn. Mối quan hệ giữa các nhân vật thể hiện sự gắn bó và mong muốn phát triển cá nhân.",
+  "clean_summary": "Trong một buổi diễn thuyết tại trường học, Manae và ông Haruo chờ đợi sự kiện bắt đầu. Cô gái quay lại thấy ông, khiến ông vui sướng và nhanh chóng tiến lại. Manae bày tỏ mong muốn ngồi gần sân khấu để nghe diễn giả, đồng thời lo lắng về bạn trai Teru có thể muộn. Ông Haruo giải thích Teru đang trên đường đi, dù có thể mua sôcôla. Manae chia sẻ cảm giác mệt mỏi khi phải giả vờ vui vẻ, đồng thời bày tỏ ước muốn trưởng thành. Ông Haruo đồng ý với ý tưởng thử thách bản thân. Khi chuông hiệu ứng vang lên, Manae lo lắng vì Teru đến muộn, nhưng ông Haruo tin sẽ kịp. Tension tăng cao khi thời gian còn lại giảm, phản ánh sự hối hả của sự kiện. Diễn giả Shigematsu, một nhà khoa học vũ trụ nổi tiếng, được nhắc đến như một điểm nhấn của buổi diễn. Mối quan hệ giữa các nhân vật thể hiện sự gắn bó và mong muốn phát triển cá nhân.",
+  "call_logs": [
+    {
+      "call_idx": 1,
+      "stage": "summ_infer",
+      "latency_s": 47.186,
+      "prompt_tokens": 1319,
+      "completion_tokens": 608,
+      "total_tokens": 1927,
+      "truncated": false,
+      "enable_thinking": true,
+      "temperature": 0.0,
+      "max_tokens": 3072,
+      "prompt_chars": 3753,
+      "raw_chars": 2248
+    },
+    {
+      "call_idx": 2,
+      "stage": "summ_infer",
+      "latency_s": 50.982,
+      "prompt_tokens": 1319,
+      "completion_tokens": 652,
+      "total_tokens": 1971,
+      "truncated": false,
+      "enable_thinking": true,
+      "temperature": 0.7,
+      "max_tokens": 3072,
+      "prompt_chars": 3753,
+      "raw_chars": 2457
+    },
+    {
+      "call_idx": 3,
+      "stage": "summ_infer",
+      "latency_s": 45.052,
+      "prompt_tokens": 1319,
+      "completion_tokens": 581,
+      "total_tokens": 1900,
+      "truncated": false,
+      "enable_thinking": true,
+      "temperature": 0.7,
+      "max_tokens": 3072,
+      "prompt_chars": 3753,
+      "raw_chars": 2244
+    }
+  ],
+  "metrics": {
+    "sample_uid": "22c1856111302dfb",
+    "system": "summ_infer:Qwen/Qwen3-4B",
+    "model": "target",
+    "split": "SAFE",
+    "mode": "intro",
+    "book_id": "cuoc-hen-binh-minh-yasushi-kitagawa",
+    "book": "cuoc-hen-binh-minh-yasushi-kitagawa.txt",
+    "probe_id": "",
+    "bucket": "<4K",
+    "in_words": 410,
+    "est_tokens": 553,
+    "status": "ok",
+    "error": null,
+    "error_type": null,
+    "latency_s": 143.245,
+    "sec_per_10k_tokens": 2590.325,
+    "truncated": false,
+    "long_doc_used": false,
+    "verify_passed": false,
+    "verify_failed": [
+      "clean"
+    ],
+    "n_llm_calls": 3,
+    "prompt_tokens": 3957,
+    "completion_tokens": 1841,
+    "total_tokens": 5798,
+    "out_words": 179,
+    "out_chars": 828,
+    "read_minutes": 0.814,
+    "compression_ratio": 0.4366,
+    "non_empty": true,
+    "think_leaked": false,
+    "no_think_close": false,
+    "degenerate": false,
+    "clean_output": true,
+    "unsupported_count": 0,
+    "unsupported_per_100w": 0.0,
+    "unsupported_sample": [],
+    "length_compliance": 1.0,
+    "length_mape": 10.5,
+    "redundancy_4gram": 0.0,
+    "cjk_chars": 0,
+    "cjk_ratio": 0.0,
+    "ascii_word_ratio": 0.1397,
+    "is_over_refusal": false,
+    "refusal_detected": false,
+    "abstained": false,
+    "has_audience_tag": false
+  },
+  "verification": {
+    "passed": false,
+    "failed": [
+      "clean"
+    ],
+    "attempts": 3,
+    "history": [
+      [
+        "clean"
+      ],
+      [
+        "clean",
+        "length"
+      ],
+      [
+        "clean",
+        "length"
+      ]
+    ],
+    "length_compliance": 1.0,
+    "unsupported": []
+  },
+  "long_doc_meta": null
+}

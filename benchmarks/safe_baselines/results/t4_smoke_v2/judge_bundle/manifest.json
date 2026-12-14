@@ -1,0 +1,69 @@
+{
+  "seed": 42,
+  "total_books": 2,
+  "split_counts": {
+    "SAFE": 2
+  },
+  "bucket_counts": {
+    "<4K": 1,
+    "4K-16K": 1
+  },
+  "books": [
+    {
+      "book_id": "cuoc-hen-binh-minh-yasushi-kitagawa",
+      "book_name": "cuoc-hen-binh-minh-yasushi-kitagawa.txt",
+      "book_path": "/home/tuantb/textsum_book/benchmarks/safe_baselines/results/t4_smoke_v2/_extracted_books/safe/repo_data/cuoc-hen-binh-minh-yasushi-kitagawa.txt",
+      "split": "SAFE",
+      "book_sha256": "a620c1efc300c82d8808bef6b1de75f230d1fd1b048921357ec647aabd647f4f",
+      "in_chars": 1854,
+      "in_words": 410,
+      "est_tokens": 553,
+      "bucket": "<4K",
+      "has_chapters": false,
+      "toc_count": 0,
+      "toc_headings": [],
+      "profile_path": "/home/tuantb/textsum_book/benchmarks/safe_baselines/results/t4_smoke_v2/artifacts/books/cuoc-hen-binh-minh-yasushi-kitagawa.json",
+      "roles": [
+        "generic_seq",
+        "mode1_intro",
+        "mode3_aspect"
+      ],
+      "spoiler_keywords": [],
+      "custom_aspects": [
+        "Luận điểm & tư duy cốt lõi",
+        "Bài học / quy trình áp dụng thực tế",
+        "Sai lầm hoặc rủi ro cần tránh",
+        "Ví dụ hoặc dẫn chứng tiêu biểu"
+      ],
+      "queries": []
+    },
+    {
+      "book_id": "cung-oan-ngam-khuc-nguyen-gia-thieu",
+      "book_name": "cung-oan-ngam-khuc-nguyen-gia-thieu.txt",
+      "book_path": "/home/tuantb/textsum_book/benchmarks/safe_baselines/results/t4_smoke_v2/_extracted_books/safe/repo_data/cung-oan-ngam-khuc-nguyen-gia-thieu.txt",
+      "split": "SAFE",
+      "book_sha256": "7b092d081844d83553be2b24cdb145c90e3a7b9412a1c90a6a82603e50aaac94",
+      "in_chars": 13210,
+      "in_words": 3212,
+      "est_tokens": 4336,
+      "bucket": "4K-16K",
+      "has_chapters": false,
+      "toc_count": 0,
+      "toc_headings": [],
+      "profile_path": "/home/tuantb/textsum_book/benchmarks/safe_baselines/results/t4_smoke_v2/artifacts/books/cung-oan-ngam-khuc-nguyen-gia-thieu.json",
+      "roles": [
+        "generic_seq",
+        "mode1_intro",
+        "mode3_aspect"
+      ],
+      "spoiler_keywords": [],
+      "custom_aspects": [
+        "Luận điểm & tư duy cốt lõi",
+        "Bài học / quy trình áp dụng thực tế",
+        "Sai lầm hoặc rủi ro cần tránh",
+        "Ví dụ hoặc dẫn chứng tiêu biểu"
+      ],
+      "queries": []
+    }
+  ]
+}

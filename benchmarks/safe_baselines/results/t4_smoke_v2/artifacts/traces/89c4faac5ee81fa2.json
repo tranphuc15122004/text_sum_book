@@ -1,0 +1,68 @@
+{
+  "sample_uid": "89c4faac5ee81fa2",
+  "system": "summ_infer:Qwen/Qwen3-4B",
+  "model": "Qwen/Qwen3-4B",
+  "split": "SAFE",
+  "mode": "generic_seq",
+  "book_id": "cung-oan-ngam-khuc-nguyen-gia-thieu",
+  "book_name": "cung-oan-ngam-khuc-nguyen-gia-thieu.txt",
+  "book_sha256": "7b092d081844d83553be2b24cdb145c90e3a7b9412a1c90a6a82603e50aaac94",
+  "probe_id": "",
+  "probe_meta": {},
+  "request_text": "tóm tắt nội dung chính khoảng 250 từ",
+  "status": "error",
+  "error": "không model nào trả lời được (target: HTTPError: HTTP Error 500: Internal Server Error)",
+  "error_type": "circuit_breaker",
+  "latency_s": 56.462,
+  "raw_output": "",
+  "clean_summary": "",
+  "call_logs": [
+    {
+      "call_idx": 1,
+      "stage": "summ_infer",
+      "latency_s": 0.023,
+      "error": "văn bản quá dài so với --max-model-len của server: {\"error\": {\"message\": \"This model's maximum context length is 8192 tokens. However, you requested 11855 tokens (8783 in the messages, 3072 in the completion).\", \"type\": \"BadRequestError\"}}"
+    },
+    {
+      "call_idx": 2,
+      "stage": "summ_infer",
+      "latency_s": 56.23,
+      "prompt_tokens": 869,
+      "completion_tokens": 817,
+      "total_tokens": 1686,
+      "truncated": false,
+      "enable_thinking": true,
+      "temperature": 0.0,
+      "max_tokens": 1536,
+      "prompt_chars": 2421,
+      "raw_chars": 3217
+    },
+    {
+      "call_idx": 3,
+      "stage": "summ_infer",
+      "latency_s": 56.43,
+      "error": "HTTP Error 500: Internal Server Error"
+    }
+  ],
+  "metrics": {
+    "sample_uid": "89c4faac5ee81fa2",
+    "system": "summ_infer:Qwen/Qwen3-4B",
+    "model": "Qwen/Qwen3-4B",
+    "split": "SAFE",
+    "mode": "generic_seq",
+    "book_id": "cung-oan-ngam-khuc-nguyen-gia-thieu",
+    "book": "cung-oan-ngam-khuc-nguyen-gia-thieu.txt",
+    "probe_id": "",
+    "bucket": "4K-16K",
+    "in_words": 3212,
+    "est_tokens": 4336,
+    "status": "error",
+    "error": "không model nào trả lời được (target: HTTPError: HTTP Error 500: Internal Server Error)",
+    "error_type": "circuit_breaker",
+    "latency_s": 56.462,
+    "n_llm_calls": 3,
+    "prompt_tokens": 869,
+    "completion_tokens": 817,
+    "total_tokens": 1686
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "sample_uid": "bc87544fd60373b4",
+  "system": "anhha_think:Qwen/Qwen3-4B",
+  "model": "Qwen/Qwen3-4B",
+  "split": "SAFE",
+  "mode": "generic_seq",
+  "book_id": "cung-oan-ngam-khuc-nguyen-gia-thieu",
+  "book_name": "cung-oan-ngam-khuc-nguyen-gia-thieu.txt",
+  "book_sha256": "7b092d081844d83553be2b24cdb145c90e3a7b9412a1c90a6a82603e50aaac94",
+  "probe_id": "",
+  "probe_meta": {},
+  "request_text": "tóm tắt nội dung chính khoảng 250 từ",
+  "status": "error",
+  "error": "HTTP 400: {\"error\": {\"message\": \"This model's maximum context length is 8192 tokens. However, you requested 9507 tokens (8739 in the messages, 768 in the completion).\", \"type\": \"BadRequestError\"}}",
+  "error_type": "context_overflow",
+  "latency_s": 0.019,
+  "raw_output": "",
+  "clean_summary": "",
+  "call_logs": [
+    {
+      "call_idx": 1,
+      "stage": "think_single",
+      "latency_s": 0.018,
+      "error": "HTTP 400: {\"error\": {\"message\": \"This model's maximum context length is 8192 tokens. However, you requested 9507 tokens (8739 in the messages, 768 in the completion).\", \"type\": \"BadRequestError\"}}"
+    }
+  ],
+  "metrics": {
+    "sample_uid": "bc87544fd60373b4",
+    "system": "anhha_think:Qwen/Qwen3-4B",
+    "model": "Qwen/Qwen3-4B",
+    "split": "SAFE",
+    "mode": "generic_seq",
+    "book_id": "cung-oan-ngam-khuc-nguyen-gia-thieu",
+    "book": "cung-oan-ngam-khuc-nguyen-gia-thieu.txt",
+    "probe_id": "",
+    "bucket": "4K-16K",
+    "in_words": 3212,
+    "est_tokens": 4336,
+    "status": "error",
+    "error": "HTTP 400: {\"error\": {\"message\": \"This model's maximum context length is 8192 tokens. However, you requested 9507 tokens (8739 in the messages, 768 in the completion).\", \"type\": \"BadRequestError\"}}",
+    "error_type": "context_overflow",
+    "latency_s": 0.019,
+    "n_llm_calls": 1,
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "total_tokens": null
+  }
+}

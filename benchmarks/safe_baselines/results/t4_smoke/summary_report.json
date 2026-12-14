@@ -1,0 +1,61 @@
+{
+  "systems": [
+    {
+      "system": "summ_infer:Qwen/Qwen3-4B",
+      "total": 2,
+      "ok": 1,
+      "error": 1,
+      "skipped": 0,
+      "ok_rate": 0.5,
+      "avg_latency_s": 252.57,
+      "avg_out_words": 207.0,
+      "avg_unsupported": 0.0,
+      "truncated_count": 0,
+      "think_leaked_count": 0,
+      "degenerate_count": 0
+    },
+    {
+      "system": "anhha_think:Qwen/Qwen3-4B",
+      "total": 2,
+      "ok": 1,
+      "error": 1,
+      "skipped": 0,
+      "ok_rate": 0.5,
+      "avg_latency_s": 18.368,
+      "avg_out_words": 147.0,
+      "avg_unsupported": 5.0,
+      "truncated_count": 0,
+      "think_leaked_count": 0,
+      "degenerate_count": 0
+    },
+    {
+      "system": "anhha_acc:Qwen/Qwen3-4B",
+      "total": 2,
+      "ok": 2,
+      "error": 0,
+      "skipped": 0,
+      "ok_rate": 1.0,
+      "avg_latency_s": 45.095,
+      "avg_out_words": 164.0,
+      "avg_unsupported": 0.0,
+      "truncated_count": 0,
+      "think_leaked_count": 0,
+      "degenerate_count": 0
+    },
+    {
+      "system": "anhha_long_sum",
+      "total": 2,
+      "ok": 0,
+      "error": 0,
+      "skipped": 2,
+      "ok_rate": 0.0,
+      "avg_latency_s": null,
+      "avg_out_words": null,
+      "avg_unsupported": null,
+      "truncated_count": 0,
+      "think_leaked_count": 0,
+      "degenerate_count": 0
+    }
+  ],
+  "total_records": 8
+}

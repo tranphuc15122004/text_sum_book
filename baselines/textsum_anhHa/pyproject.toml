@@ -1,0 +1,37 @@
+[project]
+name = "textsum"
+version = "0.1.0"
+description = "Text Summarization"
+requires-python = ">=3.10"
+dependencies = [
+  "pydantic>=2.7",
+  "pyyaml>=6.0",
+  "numpy>=1.26",
+  "tqdm>=4.66",
+  "scikit-learn>=1.4",
+  "networkx>=3.2",
+  "faiss-cpu>=1.8.0",
+  "igraph>=0.11",
+  "leidenalg>=0.10",
+  "sentence-transformers>=3.0",
+  "python-docx>=1.1",
+  "langgraph>=0.2",
+  "langchain-core>=0.2",
+  "openai>=1.40",
+  "rdflib==7.6.0",
+  "elasticsearch==9.2.1",
+  "json_repair==0.54.1",
+  "fastapi==0.121.0",
+  "uvicorn[standard]==0.41.0",
+    "pymupdf"
+]
+
+[project.scripts]
+news-report = "textsum.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"

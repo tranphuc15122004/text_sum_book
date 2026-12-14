@@ -1,0 +1,89 @@
+{
+  "default": "8b",
+  "fallback": [
+    "8b",
+    "1.7b",
+    "0.6b"
+  ],
+  "models": {
+    "0.6b": {
+      "server": "http://localhost:8106",
+      "model": "summ-0.6b"
+    },
+    "1.7b": {
+      "server": "http://localhost:8117",
+      "model": "summ-1.7b"
+    },
+    "4b": {
+      "server": "http://localhost:8104",
+      "model": "summ-4b"
+    },
+    "8b": {
+      "server": "http://localhost:8180",
+      "model": "summ-8b",
+      "structured": true,
+      "legal": false
+    },
+    "14b": {
+      "server": "http://localhost:8114",
+      "model": "summ-14b",
+      "structured": true,
+      "legal": false
+    },
+    "20b": {
+      "server": "http://localhost:8120",
+      "model": "summ-20b",
+      "reasoning_effort": "low",
+      "structured": true,
+      "legal": false
+    },
+    "8b-agent": {
+      "server": "http://localhost:8181",
+      "model": "summ-8b-agent",
+      "agent": true
+    },
+    "general": {
+      "server": "http://localhost:8190",
+      "model": "summ-general",
+      "general": true,
+      "template": "prompts/nghi_truong.txt",
+      "enable_thinking": false,
+      "sampling": {
+        "repetition_penalty": 1.1
+      }
+    }
+  },
+  "verify": {
+    "enabled": true,
+    "max_attempts": 3,
+    "retry_temperature": 0.7,
+    "max_unsupported": 0,
+    "require": null,
+    "grow_max_tokens": 1.5
+  },
+  "long_doc": {
+    "enabled": true,
+    "max_syllables": 4000,
+    "chunk_syllables": 3000,
+    "parallel": 8,
+    "part_max_tokens": 1536,
+    "part_attempts": 1,
+    "max_depth": 3,
+    "part_sections": "2-4",
+    "part_mode": "think",
+    "part_length": "khoảng 150 từ"
+  },
+  "length_target": {
+    "enabled": false,
+    "tol_abs": 15,
+    "tol_rel": 0.03,
+    "max_rounds": 3,
+    "trim": false
+  },
+  "mbr": {
+    "enabled": false,
+    "n": 8,
+    "temperature": 0.7,
+    "parallel": 8
+  }
+}
