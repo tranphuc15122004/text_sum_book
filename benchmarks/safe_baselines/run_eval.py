@@ -559,8 +559,6 @@ def run_anhha_think(
             record_writer(rec)
         return records
     finally:
-        if orig_cd_txt is not None:
-            cd_file.write_text(orig_cd_txt, encoding="utf-8")
         if str(src_pkg) in sys.path:
             sys.path.remove(str(src_pkg))
 

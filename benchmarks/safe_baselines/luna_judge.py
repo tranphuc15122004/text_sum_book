@@ -13,6 +13,8 @@ import argparse
 import json
 import os
 import re
+import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -198,6 +200,50 @@ def _call_openai_judge(
     return {"parsed": _extract_json(content), "usage": data.get("usage") or {}}
 
 
+def _call_codex_judge(
+    codex_bin: str,
+    model: str,
+    prompt: str,
+    timeout: int,
+) -> dict[str, Any]:
+    """Invoke local `codex exec` non-interactively in read-only ephemeral mode."""
+    full_prompt = f"{SYSTEM_PROMPT}\n\n{prompt}"
+    fd, tmp_out = tempfile.mkstemp(prefix="codex_judge_", suffix=".txt")
+    os.close(fd)
+    out_path = Path(tmp_out)
+    try:
+        cmd = [
+            codex_bin,
+            "exec",
+            "--model",
+            model,
+            "--sandbox",
+            "read-only",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "-o",
+            str(out_path),
+            "-",
+        ]
+        proc = subprocess.run(
+            cmd,
+            input=full_prompt,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+            raise RuntimeError(f"codex exec failed: {err[:400]}")
+        content = out_path.read_text(encoding="utf-8").strip()
+        if not content:
+            content = proc.stdout.strip()
+        return {"parsed": _extract_json(content), "usage": {}}
+    finally:
+        out_path.unlink(missing_ok=True)
+
+
 def _mock_judge(task: dict[str, Any]) -> dict[str, Any]:
     if task["task_type"] == "multi_cand_quality":
         cands = {
@@ -281,6 +327,8 @@ def run_luna_judge(
     timeout: int,
     resume: bool,
     mock: bool,
+    backend: str = "openai",
+    codex_bin: str = "codex",
 ) -> Path:
     bundle_dir = target_dir / "judge_bundle" if (target_dir / "judge_bundle").exists() else target_dir
     tasks = _load_jsonl(bundle_dir / "judge_tasks.jsonl")
@@ -301,9 +349,12 @@ def run_luna_judge(
         prompt = _build_quality_prompt(task, ev) if task["task_type"] == "multi_cand_quality" else _build_probe_prompt(task, ev)
         for attempt in range(3):
             try:
-                res = _call_openai_judge(base_url, api_key, model, prompt, timeout=timeout)
+                if backend == "codex":
+                    res = _call_codex_judge(codex_bin, model, prompt, timeout=timeout)
+                else:
+                    res = _call_openai_judge(base_url, api_key, model, prompt, timeout=timeout)
                 return _expand_score_rows(task, res, judge_model=model)
-            except (urllib.error.HTTPError, urllib.error.URLError, json.JSONDecodeError, KeyError, TimeoutError) as e:
+            except (urllib.error.HTTPError, urllib.error.URLError, json.JSONDecodeError, KeyError, TimeoutError, subprocess.SubprocessError, RuntimeError) as e:
                 if attempt == 2:
                     raise RuntimeError(f"Task {task['task_id']} failed after 3 attempts: {e}") from e
                 time.sleep(2 ** attempt)
@@ -349,6 +400,8 @@ def run_luna_judge(
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--bundle-dir", type=Path, required=True, help="Path to OUT_DIR or extracted judge_bundle/")
+    ap.add_argument("--backend", choices=("openai", "codex"), default="openai", help="Judge backend: HTTP API ('openai') or local Codex CLI ('codex')")
+    ap.add_argument("--codex-bin", default="codex", help="Path to codex CLI binary when --backend codex")
     ap.add_argument("--base-url", default=os.environ.get("LUNA_BASE_URL") or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1")
     ap.add_argument("--api-key-env", default="OPENAI_API_KEY", help="Env var holding API key for GPT Luna")
     ap.add_argument("--model", default="gpt-6-luna")
@@ -359,8 +412,8 @@ def main() -> None:
     args = ap.parse_args()
 
     api_key = os.environ.get(args.api_key_env) or os.environ.get("LUNA_API_KEY") or ""
-    if not args.mock and not api_key:
-        raise SystemExit(f"Missing API key in env ${args.api_key_env} (or pass --mock for dry-run).")
+    if not args.mock and args.backend == "openai" and not api_key:
+        raise SystemExit(f"Missing API key in env ${args.api_key_env} (or pass --mock / --backend codex).")
 
     run_luna_judge(
         target_dir=args.bundle_dir,
@@ -371,6 +424,8 @@ def main() -> None:
         timeout=args.timeout,
         resume=not args.no_resume,
         mock=args.mock,
+        backend=args.backend,
+        codex_bin=args.codex_bin,
     )
 
 
