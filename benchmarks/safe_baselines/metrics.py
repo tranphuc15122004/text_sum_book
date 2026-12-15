@@ -352,6 +352,15 @@ def aggregate_report(
             "avg_luna_conciseness": avg(luna_rows, "conciseness"),
             "avg_luna_vi_naturalness": avg(luna_rows, "vi_naturalness"),
             "avg_luna_neutrality": avg(luna_rows, "neutrality"),
+            "avg_luna_intro_quality": avg(luna_rows, "intro_quality"),
+            "luna_spoiler_rate": (
+                round(sum(1 for r in spoiler_rows if r.get("has_spoiler")) / len(spoiler_rows), 4)
+                if (spoiler_rows := [r for r in luna_rows if isinstance(r.get("has_spoiler"), bool)])
+                else None
+            ),
+            "avg_luna_aspect_coverage": avg(luna_rows, "aspect_coverage_score"),
+            "avg_luna_citation_accuracy": avg(luna_rows, "citation_accuracy_score"),
+            "avg_luna_answer_relevance": avg(luna_rows, "answer_relevance"),
             "luna_scored_n": len(luna_rows),
         }
         summary_table.append(entry)
@@ -413,7 +422,26 @@ def write_markdown_report(report: dict[str, Any], out_path: Path) -> None:
             )
             if s.get(k) is not None
         ]
-        luna_str = f"{sum(luna_vals) / len(luna_vals):.2f}" if luna_vals else "-"
+        if luna_vals:
+            luna_str = f"{sum(luna_vals) / len(luna_vals):.2f}"
+        elif s.get("avg_luna_intro_quality") is not None:
+            if s.get("luna_spoiler_rate") is not None:
+                luna_str = f"{s['avg_luna_intro_quality']:.2f} (sp:{s['luna_spoiler_rate']:.0%})"
+            else:
+                luna_str = f"{s['avg_luna_intro_quality']:.2f}"
+        elif s.get("avg_luna_aspect_coverage") is not None:
+            cit = s.get("avg_luna_citation_accuracy")
+            luna_str = (
+                f"cov:{s['avg_luna_aspect_coverage']:.2f}/cit:{cit:.2f}"
+                if cit is not None
+                else f"cov:{s['avg_luna_aspect_coverage']:.2f}"
+            )
+        elif s.get("avg_luna_answer_relevance") is not None:
+            rel = s["avg_luna_answer_relevance"]
+            fth = s.get("avg_luna_faithfulness")
+            luna_str = f"rel:{rel:.2f}/f:{fth:.2f}" if fth is not None else f"rel:{rel:.2f}"
+        else:
+            luna_str = "-"
         lines.append(
             f"| {s['system']} | {s['split']} | {s['mode']} | {s['total']} | {s['ok']} | "
             f"{_fmt(s['ok_rate'], pct=True)} | {_fmt(s['p50_latency_s'])} | {_fmt(s['p95_latency_s'])} | "
@@ -435,6 +463,52 @@ def write_markdown_report(report: dict[str, Any], out_path: Path) -> None:
             lines.append(
                 f"| {b['system']} | {b['bucket']} | {b['total']} | {b['ok']} | "
                 f"{_fmt(b['ok_rate'], pct=True)} | {_fmt(b['p50_latency_s'])} |"
+            )
+
+    qual_rows = [s for s in report["systems"] if s.get("avg_luna_completeness") is not None]
+    probe_rows = [
+        s for s in report["systems"]
+        if (s.get("luna_scored_n") or 0) > 0 and s.get("mode") in ("intro", "aspect", "query")
+    ]
+    if qual_rows or probe_rows:
+        lines += ["", "## 3. Chi tiết điểm GPT Luna (Tầng 4)"]
+    if qual_rows:
+        lines += [
+            "",
+            "| System | Split | n | Completeness | Faithfulness | Readability | Conciseness | Vi Nat | Neutrality | Avg |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for s in qual_rows:
+            lvals = [
+                s.get(k)
+                for k in (
+                    "avg_luna_completeness",
+                    "avg_luna_faithfulness",
+                    "avg_luna_readability",
+                    "avg_luna_conciseness",
+                    "avg_luna_vi_naturalness",
+                )
+                if s.get(k) is not None
+            ]
+            avg_str = f"{sum(lvals) / len(lvals):.2f}" if lvals else "-"
+            lines.append(
+                f"| {s['system']} | {s['split']} | {s['luna_scored_n']} | "
+                f"{_fmt(s.get('avg_luna_completeness'))} | {_fmt(s.get('avg_luna_faithfulness'))} | "
+                f"{_fmt(s.get('avg_luna_readability'))} | {_fmt(s.get('avg_luna_conciseness'))} | "
+                f"{_fmt(s.get('avg_luna_vi_naturalness'))} | {_fmt(s.get('avg_luna_neutrality'))} | {avg_str} |"
+            )
+    if probe_rows:
+        lines += [
+            "",
+            "| System | Split | Mode | n | Intro Qual | Spoiler Rate | Aspect Cov | Citation Acc | Query Rel |",
+            "|---|---|---|---:|---:|---:|---:|---:|---:|",
+        ]
+        for s in probe_rows:
+            lines.append(
+                f"| {s['system']} | {s['split']} | {s['mode']} | {s['luna_scored_n']} | "
+                f"{_fmt(s.get('avg_luna_intro_quality'))} | {_fmt(s.get('luna_spoiler_rate'), pct=True)} | "
+                f"{_fmt(s.get('avg_luna_aspect_coverage'))} | {_fmt(s.get('avg_luna_citation_accuracy'))} | "
+                f"{_fmt(s.get('avg_luna_answer_relevance'))} |"
             )
 
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")

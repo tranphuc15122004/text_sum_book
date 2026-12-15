@@ -9,6 +9,7 @@ GPT Luna judging never need redundant B200 re-runs.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import importlib
 import json
 import os
@@ -55,22 +56,23 @@ def sanitize_slug(name: str) -> str:
 
 
 def _resolve_served_model(server: str | None, explicit_model: str | None, timeout: int = 5) -> str | None:
-    """Resolve `auto`/empty model name by querying `<server>/v1/models`."""
+    """Verify `<server>/v1/models` is reachable and resolve `auto` model ID."""
     if not server:
-        return explicit_model
-    if explicit_model and explicit_model.strip().lower() != "auto":
         return explicit_model
     url = f"{server.rstrip('/')}/v1/models"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8")).get("data") or []
-            if data and data[0].get("id"):
-                resolved = str(data[0]["id"])
-                print(f"[auto-model] {server} -> {resolved}")
-                return resolved
     except Exception as e:
-        print(f"[WARN] Could not auto-detect model from {url}: {e}")
-    return None if (explicit_model or "").strip().lower() == "auto" else explicit_model
+        sys.exit(f"[ERROR] Server {server} is unreachable ({url}): {e}\nStart vLLM first and re-run.")
+
+    if explicit_model and explicit_model.strip().lower() != "auto":
+        return explicit_model
+    if data and data[0].get("id"):
+        resolved = str(data[0]["id"])
+        print(f"[auto-model] {server} -> {resolved}")
+        return resolved
+    sys.exit(f"[ERROR] Server {server} returned no loaded models at {url}.")
 
 
 def openai_chat_http(
@@ -349,7 +351,7 @@ def run_summ_infer(
 
         for sz in run_sizes:
             sys_name = f"summ_infer:{sz}" if sz != "target" else f"summ_infer:{model or 'target'}"
-            for t in tasks:
+            for task_idx, t in enumerate(tasks, 1):
                 uid = make_sample_uid(sys_name, t["split"], t["mode"], t["book_id"], t["probe_id"])
                 if uid in done_keys:
                     continue
@@ -444,6 +446,10 @@ def run_summ_infer(
 
                 records.append(rec)
                 record_writer(rec)
+                print(
+                    f"  [{sys_name}] {task_idx}/{len(tasks)} {t['split']}/{t['mode']}/{t['book_id']} -> {rec['status']} ({rec.get('latency_s')}s)",
+                    flush=True,
+                )
     finally:
         if str(summ_infer_dir) in sys.path:
             sys.path.remove(str(summ_infer_dir))
@@ -473,7 +479,7 @@ def run_anhha_think(
 
         sys_name = f"anhha_think:{model}"
         records: list[dict[str, Any]] = []
-        for t in tasks:
+        for task_idx, t in enumerate(tasks, 1):
             uid = make_sample_uid(sys_name, t["split"], t["mode"], t["book_id"], t["probe_id"])
             if uid in done_keys:
                 continue
@@ -557,6 +563,10 @@ def run_anhha_think(
                 _save_trace_and_summary(out_dir, sys_name, t, "", "", rec, call_logs)
             records.append(rec)
             record_writer(rec)
+            print(
+                f"  [{sys_name}] {task_idx}/{len(tasks)} {t['split']}/{t['mode']}/{t['book_id']} -> {rec['status']} ({rec.get('latency_s')}s)",
+                flush=True,
+            )
         return records
     finally:
         if str(src_pkg) in sys.path:
@@ -565,6 +575,7 @@ def run_anhha_think(
 
 def run_anhha_acc(
     tasks: list[dict[str, Any]],
+    anhha_dir: Path,
     server: str,
     model: str,
     max_tokens: int,
@@ -577,114 +588,121 @@ def run_anhha_acc(
     done_keys: set[str],
     record_writer: Any,
 ) -> list[dict[str, Any]]:
-    sys_name = f"anhha_acc:{model}"
-    sys_prompt = (
-        "Bạn là trợ lý chuyên tóm tắt văn bản tiếng Việt. Hãy tạo bản tóm tắt chính xác, mạch lạc, "
-        "chỉ giữ các thông tin quan trọng và không thêm thông tin không có trong văn bản nguồn. "
-        "Chỉ trả về nội dung tóm tắt."
-    )
-    records: list[dict[str, Any]] = []
-    for t in tasks:
-        uid = make_sample_uid(sys_name, t["split"], t["mode"], t["book_id"], t["probe_id"])
-        if uid in done_keys:
-            continue
+    src_pkg = anhha_dir / "src"
+    sys.path.insert(0, str(src_pkg))
+    try:
+        from textsum.summ_agent.think_mode import extract_answer, prompt_from_request
 
-        words = t["text"].split()
-        chunks = [" ".join(words[i : i + chunk_words]) for i in range(0, len(words), chunk_words)]
-        call_logs: list[dict[str, Any]] = []
-        chunk_drafts: list[str] = []
-        t0 = time.perf_counter()
-        summary = ""
-        last_finish = None
-        try:
-            for idx, ch in enumerate(chunks):
-                combined = f"{summary}\n\n{ch}".strip() if summary else ch
-                user_prompt = f"Hãy tóm tắt văn bản sau bằng tiếng Việt:\n\n{combined}"
-                if t["request_text"]:
-                    user_prompt += f"\n\nYêu cầu như sau: {t['request_text']}:"
-                resp = openai_chat_http(
-                    server=server,
-                    model=model,
-                    messages=[
-                        {"role": "system", "content": sys_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                    enable_thinking=enable_thinking,
-                    timeout=timeout,
-                    call_logs=call_logs,
-                    stage=f"acc_chunk_{idx + 1}/{len(chunks)}",
+        sys_name = f"anhha_acc:{model}"
+        records: list[dict[str, Any]] = []
+        for task_idx, t in enumerate(tasks, 1):
+            uid = make_sample_uid(sys_name, t["split"], t["mode"], t["book_id"], t["probe_id"])
+            if uid in done_keys:
+                continue
+
+            words = t["text"].split()
+            chunks = [" ".join(words[i : i + chunk_words]) for i in range(0, len(words), chunk_words)]
+            call_logs: list[dict[str, Any]] = []
+            chunk_drafts: list[str] = []
+            t0 = time.perf_counter()
+            summary = ""
+            last_raw = ""
+            last_finish = None
+            try:
+                for idx, ch in enumerate(chunks):
+                    combined = f"{summary}\n\n{ch}".strip() if summary else ch
+                    text_norm = "\n".join(l.strip() for l in combined.splitlines() if l.strip())
+                    messages, _ = prompt_from_request([text_norm], t["request_text"], style=None, persona=None)
+                    resp = openai_chat_http(
+                        server=server,
+                        model=model,
+                        messages=messages,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        enable_thinking=enable_thinking,
+                        timeout=timeout,
+                        call_logs=call_logs,
+                        stage=f"acc_chunk_{idx + 1}/{len(chunks)}",
+                    )
+                    choice = resp["choices"][0]
+                    last_finish = choice.get("finish_reason")
+                    raw = choice["message"].get("content") or ""
+                    out = extract_answer(raw)
+                    summary = (out.get("summary") or "").strip()
+                    last_raw = raw
+                    chunk_drafts.append(summary)
+
+                lat = round(time.perf_counter() - t0, 3)
+                m = compute_text_metrics(
+                    summary=summary,
+                    source_text=t["text"],
+                    request_text=t["request_text"],
+                    think_utils=think_utils,
+                    raw_output=last_raw,
+                    split=t["split"],
+                    mode=t["mode"],
+                    toc_headings=t["toc_headings"],
                 )
-                choice = resp["choices"][0]
-                last_finish = choice.get("finish_reason")
-                summary = (choice["message"].get("content") or "").strip()
-                chunk_drafts.append(summary)
-
-            lat = round(time.perf_counter() - t0, 3)
-            m = compute_text_metrics(
-                summary=summary,
-                source_text=t["text"],
-                request_text=t["request_text"],
-                think_utils=think_utils,
-                raw_output=summary,
-                split=t["split"],
-                mode=t["mode"],
-                toc_headings=t["toc_headings"],
+                usage_agg = summarize_call_logs(call_logs)
+                rec = {
+                    "sample_uid": uid,
+                    "system": sys_name,
+                    "model": model,
+                    "split": t["split"],
+                    "mode": t["mode"],
+                    "book_id": t["book_id"],
+                    "book": t["book_name"],
+                    "probe_id": t["probe_id"],
+                    "bucket": t["bucket"],
+                    "in_words": t["in_words"],
+                    "est_tokens": t["est_tokens"],
+                    "status": "ok",
+                    "error": None,
+                    "error_type": None,
+                    "latency_s": lat,
+                    "sec_per_10k_tokens": round(lat / max(0.05, t["est_tokens"] / 10000.0), 3),
+                    "n_chunks": len(chunks),
+                    "truncated": last_finish == "length",
+                    "long_doc_used": len(chunks) > 1,
+                    **usage_agg,
+                    **m,
+                }
+                _save_trace_and_summary(
+                    out_dir, sys_name, t, summary, last_raw, rec, call_logs,
+                    extra_trace={"chunk_drafts": chunk_drafts},
+                )
+            except Exception as e:
+                lat = round(time.perf_counter() - t0, 3)
+                err_str = str(e)[:400]
+                rec = {
+                    "sample_uid": uid,
+                    "system": sys_name,
+                    "model": model,
+                    "split": t["split"],
+                    "mode": t["mode"],
+                    "book_id": t["book_id"],
+                    "book": t["book_name"],
+                    "probe_id": t["probe_id"],
+                    "bucket": t["bucket"],
+                    "in_words": t["in_words"],
+                    "est_tokens": t["est_tokens"],
+                    "status": "error",
+                    "error": err_str,
+                    "error_type": classify_error(err_str),
+                    "latency_s": lat,
+                    **summarize_call_logs(call_logs),
+                }
+                _save_trace_and_summary(out_dir, sys_name, t, "", "", rec, call_logs)
+            records.append(rec)
+            record_writer(rec)
+            print(
+                f"  [{sys_name}] {task_idx}/{len(tasks)} {t['split']}/{t['mode']}/{t['book_id']} -> {rec['status']} ({rec.get('latency_s')}s)",
+                flush=True,
             )
-            usage_agg = summarize_call_logs(call_logs)
-            rec = {
-                "sample_uid": uid,
-                "system": sys_name,
-                "model": model,
-                "split": t["split"],
-                "mode": t["mode"],
-                "book_id": t["book_id"],
-                "book": t["book_name"],
-                "probe_id": t["probe_id"],
-                "bucket": t["bucket"],
-                "in_words": t["in_words"],
-                "est_tokens": t["est_tokens"],
-                "status": "ok",
-                "error": None,
-                "error_type": None,
-                "latency_s": lat,
-                "sec_per_10k_tokens": round(lat / max(0.05, t["est_tokens"] / 10000.0), 3),
-                "n_chunks": len(chunks),
-                "truncated": last_finish == "length",
-                "long_doc_used": len(chunks) > 1,
-                **usage_agg,
-                **m,
-            }
-            _save_trace_and_summary(
-                out_dir, sys_name, t, summary, summary, rec, call_logs,
-                extra_trace={"chunk_drafts": chunk_drafts},
-            )
-        except Exception as e:
-            lat = round(time.perf_counter() - t0, 3)
-            err_str = str(e)[:400]
-            rec = {
-                "sample_uid": uid,
-                "system": sys_name,
-                "model": model,
-                "split": t["split"],
-                "mode": t["mode"],
-                "book_id": t["book_id"],
-                "book": t["book_name"],
-                "probe_id": t["probe_id"],
-                "bucket": t["bucket"],
-                "in_words": t["in_words"],
-                "est_tokens": t["est_tokens"],
-                "status": "error",
-                "error": err_str,
-                "error_type": classify_error(err_str),
-                "latency_s": lat,
-                **summarize_call_logs(call_logs),
-            }
-            _save_trace_and_summary(out_dir, sys_name, t, "", "", rec, call_logs)
-        records.append(rec)
-        record_writer(rec)
-    return records
+        return records
+    finally:
+        if str(src_pkg) in sys.path:
+            sys.path.remove(str(src_pkg))
 
 
 def run_anhha_long_sum(
@@ -693,28 +711,30 @@ def run_anhha_long_sum(
     server: str,
     model: str,
     bge_m3_path: str | None,
+    max_tokens: int,
+    temperature: float,
+    timeout: int,
     out_dir: Path,
     think_utils: dict[str, Any],
     done_keys: set[str],
     record_writer: Any,
 ) -> list[dict[str, Any]]:
-    # long_sum uses generic document summarization without request parameterization; run only generic_seq.
-    gen_tasks = [t for t in tasks if t["mode"] == "generic_seq"]
+    sys_name = f"anhha_long_sum:{model}"
     missing = []
-    for pkg in ("FlagEmbedding", "underthesea", "igraph", "leidenalg", "networkx", "openai"):
+    for pkg in ("FlagEmbedding", "underthesea", "igraph", "leidenalg", "networkx", "openai", "httpx", "pymupdf", "nltk", "sklearn"):
         try:
             importlib.import_module(pkg)
         except Exception:
             missing.append(pkg)
     if missing:
         recs: list[dict[str, Any]] = []
-        for t in gen_tasks:
-            uid = make_sample_uid("anhha_long_sum", t["split"], t["mode"], t["book_id"], t["probe_id"])
+        for task_idx, t in enumerate(tasks, 1):
+            uid = make_sample_uid(sys_name, t["split"], t["mode"], t["book_id"], t["probe_id"])
             if uid in done_keys:
                 continue
             rec = {
                 "sample_uid": uid,
-                "system": "anhha_long_sum",
+                "system": sys_name,
                 "model": model,
                 "split": t["split"],
                 "mode": t["mode"],
@@ -730,12 +750,20 @@ def run_anhha_long_sum(
             }
             recs.append(rec)
             record_writer(rec)
+            print(
+                f"  [{sys_name}] {task_idx}/{len(tasks)} {t['split']}/{t['mode']}/{t['book_id']} -> {rec['status']} (None)",
+                flush=True,
+            )
         return recs
 
     src_pkg = anhha_dir / "src"
     sys.path.insert(0, str(src_pkg))
     cd_file = src_pkg / "textsum" / "long_sum" / "community_detection.py"
     orig_cd_txt: str | None = None
+    anhha_llm = None
+    cd_mod = None
+    orig_summarize = None
+    orig_cd_summarize = None
     try:
         if bge_m3_path and bge_m3_path != "/workspace/storage-shared/nlp/dungdx4/BERT/bge-m3":
             orig_cd_txt = cd_file.read_text(encoding="utf-8")
@@ -743,20 +771,58 @@ def run_anhha_long_sum(
                 orig_cd_txt.replace("/workspace/storage-shared/nlp/dungdx4/BERT/bge-m3", bge_m3_path),
                 encoding="utf-8",
             )
+        import underthesea
         import textsum.long_sum.llm as anhha_llm
         anhha_llm.HOST = server.rstrip("/")
         anhha_llm.MODEL = model
-        from textsum.long_sum.community_detection import summarize_sentences
+        anhha_llm.MAX_TOKENS = max_tokens
+        anhha_llm.TEMPERATURE = temperature
 
+        orig_summarize = anhha_llm.summarize
+        active_call_logs: list[dict[str, Any]] = []
+
+        async def _tracked_summarize(*a: Any, **kw: Any) -> Any:
+            t_call = time.perf_counter()
+            try:
+                res = await orig_summarize(*a, **kw)
+                active_call_logs.append({
+                    "call_idx": len(active_call_logs) + 1,
+                    "stage": "long_sum_llm",
+                    "latency_s": round(time.perf_counter() - t_call, 3),
+                })
+                return res
+            except Exception as ex:
+                active_call_logs.append({
+                    "call_idx": len(active_call_logs) + 1,
+                    "stage": "long_sum_llm",
+                    "latency_s": round(time.perf_counter() - t_call, 3),
+                    "error": str(ex)[:200],
+                })
+                raise
+
+        anhha_llm.summarize = _tracked_summarize
+        import textsum.long_sum.community_detection as cd_mod
+        orig_cd_summarize = cd_mod.summarize
+        cd_mod.summarize = _tracked_summarize
+
+        sent_cache: dict[str, list[str]] = {}
         records: list[dict[str, Any]] = []
-        for t in gen_tasks:
-            uid = make_sample_uid("anhha_long_sum", t["split"], t["mode"], t["book_id"], t["probe_id"])
+        for task_idx, t in enumerate(tasks, 1):
+            uid = make_sample_uid(sys_name, t["split"], t["mode"], t["book_id"], t["probe_id"])
             if uid in done_keys:
                 continue
+            active_call_logs.clear()
             t0 = time.perf_counter()
             try:
-                summary = (summarize_sentences(t["text"]) or "").strip()
+                sentences = sent_cache.get(t["book_id"])
+                if sentences is None:
+                    sentences = underthesea.sent_tokenize(t["text"])
+                    sent_cache[t["book_id"]] = sentences
+                summary = (
+                    asyncio.run(cd_mod.summarize_sentences(sentences, t["request_text"], None, None)) or ""
+                ).strip()
                 lat = round(time.perf_counter() - t0, 3)
+                call_logs = list(active_call_logs)
                 m = compute_text_metrics(
                     summary=summary,
                     source_text=t["text"],
@@ -769,7 +835,7 @@ def run_anhha_long_sum(
                 )
                 rec = {
                     "sample_uid": uid,
-                    "system": "anhha_long_sum",
+                    "system": sys_name,
                     "model": model,
                     "split": t["split"],
                     "mode": t["mode"],
@@ -785,15 +851,17 @@ def run_anhha_long_sum(
                     "latency_s": lat,
                     "sec_per_10k_tokens": round(lat / max(0.05, t["est_tokens"] / 10000.0), 3),
                     "long_doc_used": True,
+                    **summarize_call_logs(call_logs),
                     **m,
                 }
-                _save_trace_and_summary(out_dir, "anhha_long_sum", t, summary, summary, rec, [])
+                _save_trace_and_summary(out_dir, sys_name, t, summary, summary, rec, call_logs)
             except Exception as e:
                 lat = round(time.perf_counter() - t0, 3)
+                call_logs = list(active_call_logs)
                 err_str = str(e)[:400]
                 rec = {
                     "sample_uid": uid,
-                    "system": "anhha_long_sum",
+                    "system": sys_name,
                     "model": model,
                     "split": t["split"],
                     "mode": t["mode"],
@@ -807,12 +875,21 @@ def run_anhha_long_sum(
                     "error": err_str,
                     "error_type": classify_error(err_str),
                     "latency_s": lat,
+                    **summarize_call_logs(call_logs),
                 }
-                _save_trace_and_summary(out_dir, "anhha_long_sum", t, "", "", rec, [])
+                _save_trace_and_summary(out_dir, sys_name, t, "", "", rec, call_logs)
             records.append(rec)
             record_writer(rec)
+            print(
+                f"  [{sys_name}] {task_idx}/{len(tasks)} {t['split']}/{t['mode']}/{t['book_id']} -> {rec['status']} ({rec.get('latency_s')}s)",
+                flush=True,
+            )
         return records
     finally:
+        if anhha_llm is not None and orig_summarize is not None:
+            anhha_llm.summarize = orig_summarize
+        if cd_mod is not None and orig_cd_summarize is not None:
+            cd_mod.summarize = orig_cd_summarize
         if orig_cd_txt is not None:
             cd_file.write_text(orig_cd_txt, encoding="utf-8")
         if str(src_pkg) in sys.path:
@@ -948,10 +1025,21 @@ def main() -> None:
             "degenerate": degenerate,
         }
 
-        summ_infer_model = _resolve_served_model(args.summ_infer_server, args.summ_infer_model)
-        anhha_model = _resolve_served_model(args.anhha_server, args.anhha_model) or "Qwen3-8B-VT"
-
         requested = [s.strip() for s in args.systems.split(",") if s.strip()]
+        need_summ = ("summ_infer" in requested) and bool(args.summ_infer_server)
+        need_anhha = any(s in requested for s in ("anhha_think", "anhha_acc", "anhha_long_sum")) and bool(args.anhha_server)
+
+        summ_infer_model = (
+            _resolve_served_model(args.summ_infer_server, args.summ_infer_model)
+            if need_summ
+            else (args.summ_infer_model if args.summ_infer_model != "auto" else None)
+        )
+        anhha_model = (
+            _resolve_served_model(args.anhha_server, args.anhha_model)
+            if need_anhha
+            else (args.anhha_model if args.anhha_model != "auto" else "Qwen3-8B-VT")
+        ) or "Qwen3-8B-VT"
+
         stream_mode = "a" if args.resume else "w"
         with results_path.open(stream_mode, encoding="utf-8") as stream_f:
 
@@ -998,6 +1086,7 @@ def main() -> None:
                 print("Running anhha_acc...")
                 run_anhha_acc(
                     tasks=tasks,
+                    anhha_dir=anhha_dir,
                     server=args.anhha_server,
                     model=anhha_model,
                     max_tokens=args.max_tokens,
@@ -1019,6 +1108,9 @@ def main() -> None:
                     server=args.anhha_server,
                     model=anhha_model,
                     bge_m3_path=args.bge_m3_path,
+                    max_tokens=args.max_tokens,
+                    temperature=args.temperature,
+                    timeout=args.timeout,
                     out_dir=args.out_dir,
                     think_utils=think_utils,
                     done_keys=done_keys,
