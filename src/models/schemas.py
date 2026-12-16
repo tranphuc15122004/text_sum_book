@@ -27,6 +27,7 @@ class SummaryMode(IntEnum):
     QUICK_OVERVIEW = 1
     BOOK_STRUCTURE = 2
     SYNTHESIZED_STRUCTURE = 3
+    QUERY_FOCUSED = 4
 
 
 class ProcessInput(BaseModel):
@@ -63,6 +64,9 @@ class ChapterNode(BaseModel):
     has_table: bool = False
     part_title: str | None = None
     inferred: bool = False
+    page_start: int | None = None
+    page_end: int | None = None
+    section_role: Literal["front_matter", "body", "back_matter", "appendix"] = "body"
 
 
 class L0ChunkMeta(BaseModel):
@@ -82,6 +86,9 @@ class L0ChunkMeta(BaseModel):
     has_math: bool
     has_table: bool
     warnings: list[str] = Field(default_factory=list)
+    page_start: int | None = None
+    page_end: int | None = None
+    contextual_header: str | None = None
 
 
 class L0Chunk(BaseModel):

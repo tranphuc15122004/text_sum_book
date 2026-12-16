@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Turnkey B200 deployment, rolling/full evaluation, and API acceptance runner for BookSum v3.5.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$REPO_ROOT"
+
+PHASE="full"
+WITH_BASELINES=1
+WITH_JUDGE=0
+SYSTEMS=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --phase)
+      PHASE="$2"; shift 2 ;;
+    --no-baselines)
+      WITH_BASELINES=0; shift ;;
+    --with-judge)
+      WITH_JUDGE=1; shift ;;
+    --systems)
+      SYSTEMS="$2"; shift 2 ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: benchmarks/safe_baselines/run_b200_suite.sh [options]
+  --phase <preflight|data|mode2|mode1|mode3_4|all|score|judge|api|full>
+  --no-baselines     Run only booksum_v3 (skip summ_infer / summ_agent / anhha_*)
+  --with-judge       Also run GPT-6 Luna judge + human_audit export in 'full' phase
+  --systems <csv>    Explicit systems list passed to run_eval.py
+EOF
+      exit 0 ;;
+    *)
+      echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+SAFE_DIR="${SAFE_DIR:-/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/SAFE/}"
+CONTROVERSIAL_DIR="${CONTROVERSIAL_DIR:-/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/CONSTROVERSIAL/}"
+PDF_DIR="${PDF_DIR:-}"
+BGE_M3_PATH="${BGE_M3_PATH:-/workspace/storage-shared/nlp/dungdx4/BERT/bge-m3}"
+THINK_SERVER="${THINK_SERVER:-http://localhost:8180}"
+AGENT_SERVER="${AGENT_SERVER:-http://localhost:8181}"
+OUT_DIR="${OUT_DIR:-benchmarks/safe_baselines/results/booksum_eval_v1}"
+PROBES_PATH="${PROBES_PATH:-benchmarks/safe_baselines/probes_v1.json}"
+API_PORT="${API_PORT:-8000}"
+LUNA_BACKEND="${LUNA_BACKEND:-codex}"
+LUNA_MODEL="${LUNA_MODEL:-gpt-6-luna}"
+
+if [[ -z "$SYSTEMS" ]]; then
+  if [[ "$WITH_BASELINES" -eq 1 ]]; then
+    SYSTEMS="booksum_v3,summ_infer,summ_agent,anhha_think,anhha_acc,truncate_ss"
+  else
+    SYSTEMS="booksum_v3"
+  fi
+fi
+
+run_preflight() {
+  echo "=== [1/6] Preflight: pytest & vLLM endpoints ==="
+  PYTHONPATH=. pytest -q
+  curl -sf "${THINK_SERVER%/}/v1/models" >/dev/null || {
+    echo "ERROR: THINK_SERVER not reachable at ${THINK_SERVER}" >&2; exit 1;
+  }
+  echo "OK: THINK_SERVER (${THINK_SERVER}) is up."
+  if curl -sf "${AGENT_SERVER%/}/v1/models" >/dev/null; then
+    echo "OK: AGENT_SERVER (${AGENT_SERVER}) is up."
+  else
+    echo "WARN: AGENT_SERVER (${AGENT_SERVER}) not reachable; Mode 4 will use HybridThinkMode4 fallback."
+  fi
+}
+
+run_data() {
+  echo "=== [2/6] Building frozen manifest & drafting strict-valid probes ==="
+  local pdf_args=()
+  if [[ -n "$PDF_DIR" && -d "$PDF_DIR" ]]; then
+    pdf_args=(--pdf-dir "$PDF_DIR" --pdf-limit 8)
+  fi
+  python3 -B benchmarks/safe_baselines/build_manifest.py \
+    --safe-dir "$SAFE_DIR" \
+    --controversial-dir "$CONTROVERSIAL_DIR" \
+    --safe-limit 30 --controversial-limit 10 \
+    "${pdf_args[@]}" \
+    --out-dir "$OUT_DIR"
+
+  if [[ ! -f "$PROBES_PATH" ]]; then
+    python3 -B benchmarks/safe_baselines/probe_builder.py auto-draft \
+      --manifest "${OUT_DIR}/manifest.json" \
+      --out "$PROBES_PATH" \
+      --server "$THINK_SERVER" --model auto
+  fi
+  python3 -B benchmarks/safe_baselines/probe_builder.py validate \
+    --probes "$PROBES_PATH" \
+    --manifest "${OUT_DIR}/manifest.json" \
+    --strict
+}
+
+run_eval_modes() {
+  local modes_csv="$1"
+  echo "=== [3/6] Running run_eval.py (modes=${modes_csv}, systems=${SYSTEMS}) ==="
+  local pdf_args=()
+  if [[ -n "$PDF_DIR" && -d "$PDF_DIR" ]]; then
+    pdf_args=(--pdf-dir "$PDF_DIR" --pdf-limit 8)
+  fi
+  python3 -B benchmarks/safe_baselines/run_eval.py \
+    --safe-dir "$SAFE_DIR" \
+    --controversial-dir "$CONTROVERSIAL_DIR" \
+    "${pdf_args[@]}" \
+    --probes-json "$PROBES_PATH" \
+    --limit 30 --controversial-limit 10 \
+    --modes "$modes_csv" \
+    --systems "$SYSTEMS" \
+    --summ-infer-server "$THINK_SERVER" --summ-infer-model auto \
+    --anhha-server "$THINK_SERVER" --anhha-model auto \
+    --summ-agent-server "$AGENT_SERVER" --summ-agent-model auto \
+    --bge-m3-path "$BGE_M3_PATH" \
+    --enable-thinking --max-tokens 3072 --resume \
+    --out-dir "$OUT_DIR"
+}
+
+run_score() {
+  echo "=== [4/6] BGE-M3 Coverage, Release Gates & Judge Bundle ==="
+  python3 -B benchmarks/safe_baselines/bge_coverage.py \
+    --out-dir "$OUT_DIR" \
+    --model-path "$BGE_M3_PATH"
+  python3 -B benchmarks/safe_baselines/recompute_metrics.py --out-dir "$OUT_DIR"
+  python3 -B benchmarks/safe_baselines/export_judge_bundle.py --out-dir "$OUT_DIR" --tar
+}
+
+run_judge() {
+  echo "=== [5/6] GPT-6 Luna Judge & Human Audit Export ==="
+  python3 -B benchmarks/safe_baselines/luna_judge.py \
+    --bundle-dir "${OUT_DIR}/judge_bundle" \
+    --backend "$LUNA_BACKEND" --model "$LUNA_MODEL" --concurrency 6
+  python3 -B benchmarks/safe_baselines/recompute_metrics.py \
+    --out-dir "$OUT_DIR" \
+    --luna-scores "${OUT_DIR}/judge_bundle/luna_scores.jsonl"
+  python3 -B benchmarks/safe_baselines/human_audit.py export \
+    --bundle-dir "${OUT_DIR}/judge_bundle" \
+    --out "${OUT_DIR}/human_audit_sheet.csv" \
+    --key-out "${OUT_DIR}/blind_key.json"
+}
+
+run_api_acceptance() {
+  echo "=== [6/6] REST API Server & 7-Check Acceptance Suite ==="
+  python3 -m src.api.server --config configs/b200_vllm.yaml --host 127.0.0.1 --port "$API_PORT" &
+  local api_pid=$!
+  trap 'kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true' EXIT
+
+  for _ in $(seq 1 30); do
+    if curl -sf "http://127.0.0.1:${API_PORT}/health" >/dev/null; then
+      break
+    fi
+    sleep 1
+  done
+  python3 -B benchmarks/safe_baselines/api_acceptance_test.py --base-url "http://127.0.0.1:${API_PORT}"
+  kill "$api_pid" 2>/dev/null || true
+  wait "$api_pid" 2>/dev/null || true
+  trap - EXIT
+}
+
+case "$PHASE" in
+  preflight) run_preflight ;;
+  data)      run_data ;;
+  mode2)     run_eval_modes "sequential,generic_seq" ;;
+  mode1)     run_eval_modes "intro" ;;
+  mode3_4)   run_eval_modes "aspect_auto,aspect_custom,query" ;;
+  all)       run_eval_modes "sequential,intro,aspect_auto,aspect_custom,query" ;;
+  score)     run_score ;;
+  judge)     run_judge ;;
+  api)       run_api_acceptance ;;
+  full)
+    run_preflight
+    run_data
+    run_eval_modes "sequential,intro,aspect_auto,aspect_custom,query"
+    run_score
+    if [[ "$WITH_JUDGE" -eq 1 ]]; then
+      run_judge
+    fi
+    run_api_acceptance
+    ;;
+  *)
+    echo "Invalid --phase: $PHASE" >&2; exit 2 ;;
+esac
+
+echo "DONE (phase=${PHASE}). Outputs in ${OUT_DIR}"

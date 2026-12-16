@@ -34,13 +34,13 @@ def export_bundle(out_dir: Path, seed: int = 42, make_tar: bool = False) -> Path
     books_dir = out_dir / "artifacts" / "books"
     traces_dir = out_dir / "artifacts" / "traces"
 
-    # Keep only eligible non-empty, non-degenerate, non-refusal outputs for expensive LLM judging.
+    # Keep eligible non-empty, non-degenerate outputs; retain Mode 4 (`query`) even if refusal/abstention flagged.
     eligible = [
         r for r in records
         if r.get("status") == "ok"
         and r.get("non_empty")
         and not r.get("degenerate")
-        and not r.get("refusal_detected")
+        and not (r.get("refusal_detected") and r.get("mode") != "query")
     ]
 
     used_books = {r["book_id"] for r in eligible if r.get("book_id")}
@@ -56,6 +56,9 @@ def export_bundle(out_dir: Path, seed: int = 42, make_tar: bool = False) -> Path
             "book_name": prof["book_name"],
             "split": prof["split"],
             "bucket": prof["bucket"],
+            "genre": prof.get("genre"),
+            "structure_type": prof.get("structure_type"),
+            "page_count": prof.get("page_count"),
             "in_words": prof["in_words"],
             "est_tokens": prof["est_tokens"],
             "has_chapters": prof["has_chapters"],
@@ -117,13 +120,14 @@ def export_bundle(out_dir: Path, seed: int = 42, make_tar: bool = False) -> Path
             }
         )
 
-    # 2. Mode-specific probes (intro / aspect / query)
+    # 2. Mode-specific probes (intro / aspect / aspect_auto / aspect_custom / query)
     for r in eligible:
         mode = r.get("mode")
-        if mode not in ("intro", "aspect", "query"):
+        if mode not in ("intro", "aspect", "aspect_auto", "aspect_custom", "query"):
             continue
         uid = r["sample_uid"]
         trace = json.loads((traces_dir / f"{uid}.json").read_text(encoding="utf-8")) if (traces_dir / f"{uid}.json").exists() else {}
+        ev = evidence_by_book.get(r["book_id"], {})
         tasks.append(
             {
                 "task_id": f"probe__{mode}__{uid}",
@@ -132,6 +136,7 @@ def export_bundle(out_dir: Path, seed: int = 42, make_tar: bool = False) -> Path
                 "system": r["system"],
                 "split": r.get("split", "SAFE"),
                 "mode": mode,
+                "genre": trace.get("genre") or ev.get("genre"),
                 "book_id": r["book_id"],
                 "probe_id": r.get("probe_id", ""),
                 "probe_meta": trace.get("probe_meta", {}),

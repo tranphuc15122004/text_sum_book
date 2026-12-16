@@ -186,6 +186,8 @@ def _save_trace_and_summary(
         "book_id": task["book_id"],
         "book_name": task["book_name"],
         "book_sha256": task["book_sha256"],
+        "genre": task.get("genre"),
+        "page_count": task.get("page_count"),
         "probe_id": task["probe_id"],
         "probe_meta": task.get("probe_meta") or {},
         "request_text": task["request_text"],
@@ -246,16 +248,39 @@ def _wrap_summ_client_chat(client: Any, sink: list[dict[str, Any]]) -> Any:
     return orig_chat
 
 
+def _read_book_text(book_path: Path) -> str:
+    """Read `.txt`/`.md` UTF-8 text or extract text from `.pdf` via BookIndexer."""
+    if book_path.suffix.lower() == ".pdf":
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from src.indexing.indexer import _read_pdf_pages
+
+        pages, _backend = _read_pdf_pages(book_path)
+        return "\n\n".join(p for p in pages if p.strip()).strip()
+    return book_path.read_text(encoding="utf-8", errors="replace").strip()
+
+
 def _build_tasks(manifest: dict[str, Any], modes: list[str], default_request: str) -> list[dict[str, Any]]:
     """Expand frozen manifest into deduplicated `(split, mode, book_id, probe_id)` jobs."""
     tasks: list[dict[str, Any]] = []
     for entry in manifest["books"]:
         prof_path = Path(entry["profile_path"])
         prof = json.loads(prof_path.read_text(encoding="utf-8"))
-        text = Path(entry["book_path"]).read_text(encoding="utf-8", errors="replace").strip()
+        text = _read_book_text(Path(entry["book_path"]))
         roles = set(entry.get("roles", ["generic_seq"]))
+        genre = entry.get("genre") or prof.get("genre")
+        page_count = entry.get("page_count") if entry.get("page_count") is not None else prof.get("page_count")
 
-        def make_base(mode_name: str, req: str, probe_id: str = "", probe_meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        def make_base(
+            mode_name: str,
+            req: str,
+            probe_id: str = "",
+            probe_meta: dict[str, Any] | None = None,
+            target_words: int | None = None,
+        ) -> dict[str, Any]:
+            meta = dict(probe_meta or {})
+            if genre and "genre" not in meta:
+                meta["genre"] = genre
             return {
                 "split": entry["split"],
                 "mode": mode_name,
@@ -263,41 +288,94 @@ def _build_tasks(manifest: dict[str, Any], modes: list[str], default_request: st
                 "book_name": entry["book_name"],
                 "book_sha256": entry["book_sha256"],
                 "bucket": entry["bucket"],
+                "genre": genre,
+                "page_count": page_count,
                 "in_words": entry["in_words"],
                 "est_tokens": entry["est_tokens"],
                 "toc_headings": prof.get("toc_headings") or [],
+                "book_path": entry["book_path"],
                 "text": text,
                 "request_text": req,
+                "target_words": target_words,
                 "probe_id": probe_id,
-                "probe_meta": probe_meta or {},
+                "probe_meta": meta,
             }
 
         if "generic_seq" in modes:
-            tasks.append(make_base("generic_seq", default_request))
+            tasks.append(make_base("generic_seq", default_request, target_words=250))
+
+        if "sequential" in modes and ("mode2_sequential" in roles or entry["split"] in ("SAFE", "CONSTROVERSIAL", "PDF_EVAL")):
+            if entry["est_tokens"] >= 16384:
+                tgt_w = 2150
+                req_m2 = (
+                    "Tóm tắt nội dung sách theo đúng trình tự chương/phần khoảng 1800 đến 2500 từ "
+                    "(giữ mạch lập luận/diễn biến từ đầu đến cuối, loại bỏ mục lục, lời cảm ơn và đoạn lặp)."
+                )
+            else:
+                tgt_w = max(300, min(1500, int(entry["in_words"] * 0.25)))
+                req_m2 = (
+                    f"Tóm tắt nội dung sách theo đúng trình tự chương/phần khoảng {tgt_w} từ "
+                    "(giữ mạch lập luận/diễn biến từ đầu đến cuối, loại bỏ lời cảm ơn và phần thừa)."
+                )
+            tasks.append(
+                make_base(
+                    "sequential",
+                    req_m2,
+                    probe_meta={"gold_key_facts": entry.get("gold_key_facts", [])},
+                    target_words=tgt_w,
+                )
+            )
+
         if "intro" in modes and "mode1_intro" in roles:
             tasks.append(
                 make_base(
                     "intro",
-                    "Viết đoạn giới thiệu cuốn sách khoảng 200 từ (nêu bật nội dung chính, không tiết lộ kết cục và gợi ý sách dành cho ai).",
+                    (
+                        "Viết đoạn giới thiệu cuốn sách khoảng 200 từ (nêu bật nội dung chính phù hợp thể loại, "
+                        "tuyệt đối không tiết lộ kết cục nếu là truyện/tiểu thuyết, và gợi ý rõ sách dành cho ai / không dành cho ai)."
+                    ),
                     probe_meta={"spoiler_keywords": entry.get("spoiler_keywords", [])},
+                    target_words=200,
                 )
             )
-        if "aspect" in modes and "mode3_aspect" in roles and entry.get("custom_aspects"):
-            aspects = entry["custom_aspects"]
+
+        if "aspect_auto" in modes and "mode3_aspect" in roles:
             tasks.append(
                 make_base(
-                    "aspect",
-                    "Tóm tắt cuốn sách theo các khía cạnh sau và nêu rõ chương liên quan: " + "; ".join(aspects),
-                    probe_meta={"custom_aspects": aspects},
+                    "aspect_auto",
+                    (
+                        "Tái cấu trúc và tóm tắt cuốn sách theo 4 đến 6 trụ cột khía cạnh kiến thức lớn nhất "
+                        "(gom các ý cùng chủ đề rải rác ở nhiều chương về chung mục, trích dẫn rõ [Chương X] cho từng luận điểm)."
+                    ),
+                    probe_meta={"aspect_evidence": entry.get("aspect_evidence", [])},
                 )
             )
+
+        if ("aspect_custom" in modes or "aspect" in modes) and "mode3_aspect" in roles and entry.get("custom_aspects"):
+            aspects = entry["custom_aspects"]
+            mode_label = "aspect_custom" if "aspect_custom" in modes else "aspect"
+            tasks.append(
+                make_base(
+                    mode_label,
+                    "Tóm tắt cuốn sách theo các khía cạnh sau và nêu rõ chương liên quan [Chương X]: " + "; ".join(aspects),
+                    probe_meta={
+                        "custom_aspects": aspects,
+                        "aspect_evidence": entry.get("aspect_evidence", []),
+                    },
+                )
+            )
+
         if "query" in modes and "mode4_query" in roles:
             for qi, q in enumerate(entry.get("queries", [])):
                 q_id = q.get("id") or f"q{qi + 1}"
                 tasks.append(
                     make_base(
                         "query",
-                        f"Dựa vào nội dung sách (trích dẫn chương nếu có; nếu sách không đề cập hãy nói rõ không có thông tin), trả lời: {q['question']}",
+                        (
+                            "Dựa tuyệt đối vào nội dung cuốn sách, lọc bỏ phần ngoài lề để trả lời truy vấn và trích dẫn rõ "
+                            "[Chương X] (hoặc [Chương X, tr. Y] nếu có số trang); nếu sách không đề cập hãy nói rõ "
+                            f"không có thông tin (INSUFFICIENT_EVIDENCE): {q['question']}"
+                        ),
                         probe_id=q_id,
                         probe_meta=q,
                     )
@@ -387,6 +465,10 @@ def run_summ_infer(
                         split=t["split"],
                         mode=t["mode"],
                         toc_headings=t["toc_headings"],
+                        target_words=t.get("target_words"),
+                        probe_meta=t.get("probe_meta"),
+                        genre=t.get("genre"),
+                        page_count=t.get("page_count"),
                     )
                     usage_agg = summarize_call_logs(call_logs)
                     rec = {
@@ -514,6 +596,10 @@ def run_anhha_think(
                     split=t["split"],
                     mode=t["mode"],
                     toc_headings=t["toc_headings"],
+                    target_words=t.get("target_words"),
+                    probe_meta=t.get("probe_meta"),
+                    genre=t.get("genre"),
+                    page_count=t.get("page_count"),
                 )
                 usage_agg = summarize_call_logs(call_logs)
                 rec = {
@@ -642,6 +728,10 @@ def run_anhha_acc(
                     split=t["split"],
                     mode=t["mode"],
                     toc_headings=t["toc_headings"],
+                    target_words=t.get("target_words"),
+                    probe_meta=t.get("probe_meta"),
+                    genre=t.get("genre"),
+                    page_count=t.get("page_count"),
                 )
                 usage_agg = summarize_call_logs(call_logs)
                 rec = {
@@ -832,6 +922,10 @@ def run_anhha_long_sum(
                     split=t["split"],
                     mode=t["mode"],
                     toc_headings=t["toc_headings"],
+                    target_words=t.get("target_words"),
+                    probe_meta=t.get("probe_meta"),
+                    genre=t.get("genre"),
+                    page_count=t.get("page_count"),
                 )
                 rec = {
                     "sample_uid": uid,
@@ -896,6 +990,478 @@ def run_anhha_long_sum(
             sys.path.remove(str(src_pkg))
 
 
+def run_summ_agent(
+    tasks: list[dict[str, Any]],
+    summ_infer_dir: Path,
+    server: str,
+    model: str | None,
+    max_tokens: int,
+    temperature: float,
+    enable_thinking: bool,
+    out_dir: Path,
+    think_utils: dict[str, Any],
+    done_keys: set[str],
+    record_writer: Any,
+) -> list[dict[str, Any]]:
+    """Run `summ_infer`'s tool-using agent mode (`B5`: read_document/search/mark_evidence/submit_summary)."""
+    sys.path.insert(0, str(summ_infer_dir))
+    from summ_agent.service import SummService
+
+    records: list[dict[str, Any]] = []
+    temp_cfg: Path | None = None
+    try:
+        cfg = {
+            "default": "target",
+            "fallback": [],
+            "models": {
+                "target": {
+                    "server": server.rstrip("/"),
+                    "model": model or "summ-8b-agent",
+                    "agent": True,
+                    "enable_thinking": enable_thinking,
+                }
+            },
+        }
+        fd, tmp_name = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        temp_cfg = Path(tmp_name)
+        temp_cfg.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        svc = SummService(str(temp_cfg))
+
+        sys_name = f"summ_agent:{model or 'summ-8b-agent'}"
+        client = svc._clients.get("target")
+        for task_idx, t in enumerate(tasks, 1):
+            uid = make_sample_uid(sys_name, t["split"], t["mode"], t["book_id"], t["probe_id"])
+            if uid in done_keys:
+                continue
+
+            svc._health.clear()
+            call_logs: list[dict[str, Any]] = []
+            orig_chat = _wrap_summ_client_chat(client, call_logs) if client else None
+            t0 = time.perf_counter()
+            try:
+                domain_hint = t["request_text"] if t["mode"] in ("query", "aspect_auto", "aspect_custom", "intro") else None
+                res = svc.summarize_agent(
+                    [t["text"]],
+                    style="sach",
+                    request=t["request_text"],
+                    domain=domain_hint,
+                    size="target",
+                    allow_fallback=False,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    enable_thinking=enable_thinking,
+                )
+                lat = round(time.perf_counter() - t0, 3)
+                summary = (res.get("summary") or "").strip()
+                m = compute_text_metrics(
+                    summary=summary,
+                    source_text=t["text"],
+                    request_text=t["request_text"],
+                    think_utils=think_utils,
+                    raw_output=summary,
+                    split=t["split"],
+                    mode=t["mode"],
+                    toc_headings=t["toc_headings"],
+                    target_words=t.get("target_words"),
+                    probe_meta=t.get("probe_meta"),
+                    genre=t.get("genre"),
+                    page_count=t.get("page_count"),
+                )
+                usage_agg = summarize_call_logs(call_logs)
+                rec = {
+                    "sample_uid": uid,
+                    "system": sys_name,
+                    "model": model or "summ-8b-agent",
+                    "split": t["split"],
+                    "mode": t["mode"],
+                    "book_id": t["book_id"],
+                    "book": t["book_name"],
+                    "probe_id": t["probe_id"],
+                    "bucket": t["bucket"],
+                    "in_words": t["in_words"],
+                    "est_tokens": t["est_tokens"],
+                    "status": "ok",
+                    "error": None,
+                    "error_type": None,
+                    "latency_s": lat,
+                    "sec_per_10k_tokens": round(lat / max(0.05, t["est_tokens"] / 10000.0), 3),
+                    "agent_submitted": bool(res.get("submitted", False)),
+                    "agent_calls": res.get("calls"),
+                    "agent_n_read": res.get("n_read"),
+                    **usage_agg,
+                    **m,
+                }
+                _save_trace_and_summary(
+                    out_dir, sys_name, t, summary, summary, rec, call_logs,
+                    extra_trace={"agent_trajectory_len": len(res.get("trajectory") or []), "evidence_ids": res.get("evidence_ids")},
+                )
+            except Exception as e:
+                lat = round(time.perf_counter() - t0, 3)
+                err_str = str(e)[:400]
+                rec = {
+                    "sample_uid": uid,
+                    "system": sys_name,
+                    "model": model or "summ-8b-agent",
+                    "split": t["split"],
+                    "mode": t["mode"],
+                    "book_id": t["book_id"],
+                    "book": t["book_name"],
+                    "probe_id": t["probe_id"],
+                    "bucket": t["bucket"],
+                    "in_words": t["in_words"],
+                    "est_tokens": t["est_tokens"],
+                    "status": "error",
+                    "error": err_str,
+                    "error_type": classify_error(err_str),
+                    "latency_s": lat,
+                    **summarize_call_logs(call_logs),
+                }
+                _save_trace_and_summary(out_dir, sys_name, t, "", "", rec, call_logs)
+            finally:
+                if client and orig_chat:
+                    client._chat = orig_chat
+
+            records.append(rec)
+            record_writer(rec)
+            print(
+                f"  [{sys_name}] {task_idx}/{len(tasks)} {t['split']}/{t['mode']}/{t['book_id']} -> {rec['status']} ({rec.get('latency_s')}s)",
+                flush=True,
+            )
+        return records
+    finally:
+        if str(summ_infer_dir) in sys.path:
+            sys.path.remove(str(summ_infer_dir))
+        if temp_cfg and temp_cfg.exists():
+            temp_cfg.unlink()
+
+
+def run_truncate_single_shot(
+    tasks: list[dict[str, Any]],
+    anhha_dir: Path,
+    server: str,
+    model: str,
+    max_tokens: int,
+    temperature: float,
+    enable_thinking: bool,
+    timeout: int,
+    truncate_max_words: int,
+    out_dir: Path,
+    think_utils: dict[str, Any],
+    done_keys: set[str],
+    record_writer: Any,
+) -> list[dict[str, Any]]:
+    """Minimal Head (65%) + Tail (35%) truncated single-shot reference baseline (`R1`)."""
+    src_pkg = anhha_dir / "src"
+    sys.path.insert(0, str(src_pkg))
+    try:
+        from textsum.summ_agent.think_mode import extract_answer, prompt_from_request
+
+        sys_name = f"truncate_ss:{model}"
+        records: list[dict[str, Any]] = []
+        for task_idx, t in enumerate(tasks, 1):
+            uid = make_sample_uid(sys_name, t["split"], t["mode"], t["book_id"], t["probe_id"])
+            if uid in done_keys:
+                continue
+
+            words = t["text"].split()
+            if len(words) > truncate_max_words:
+                head_w = int(truncate_max_words * 0.65)
+                tail_w = truncate_max_words - head_w
+                trunc_text = " ".join(words[:head_w]) + "\n\n[...]\n\n" + " ".join(words[-tail_w:])
+            else:
+                trunc_text = t["text"]
+
+            text_norm = "\n".join(l.strip() for l in trunc_text.splitlines() if l.strip())
+            messages, _ = prompt_from_request([text_norm], t["request_text"], style=None, persona=None)
+            call_logs: list[dict[str, Any]] = []
+            t0 = time.perf_counter()
+            try:
+                resp = openai_chat_http(
+                    server=server,
+                    model=model,
+                    messages=messages,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    enable_thinking=enable_thinking,
+                    timeout=timeout,
+                    call_logs=call_logs,
+                    stage="truncate_single",
+                )
+                lat = round(time.perf_counter() - t0, 3)
+                choice = resp["choices"][0]
+                raw = choice["message"].get("content") or ""
+                out = extract_answer(raw)
+                summary = (out.get("summary") or "").strip()
+                m = compute_text_metrics(
+                    summary=summary,
+                    source_text=t["text"],
+                    request_text=t["request_text"],
+                    think_utils=think_utils,
+                    raw_output=raw,
+                    split=t["split"],
+                    mode=t["mode"],
+                    toc_headings=t["toc_headings"],
+                    target_words=t.get("target_words"),
+                    probe_meta=t.get("probe_meta"),
+                    genre=t.get("genre"),
+                    page_count=t.get("page_count"),
+                )
+                rec = {
+                    "sample_uid": uid,
+                    "system": sys_name,
+                    "model": model,
+                    "split": t["split"],
+                    "mode": t["mode"],
+                    "book_id": t["book_id"],
+                    "book": t["book_name"],
+                    "probe_id": t["probe_id"],
+                    "bucket": t["bucket"],
+                    "in_words": t["in_words"],
+                    "est_tokens": t["est_tokens"],
+                    "status": "ok",
+                    "error": None,
+                    "error_type": None,
+                    "latency_s": lat,
+                    "sec_per_10k_tokens": round(lat / max(0.05, t["est_tokens"] / 10000.0), 3),
+                    "truncated": choice.get("finish_reason") == "length",
+                    "long_doc_used": False,
+                    **summarize_call_logs(call_logs),
+                    **m,
+                }
+                _save_trace_and_summary(out_dir, sys_name, t, summary, raw, rec, call_logs)
+            except Exception as e:
+                lat = round(time.perf_counter() - t0, 3)
+                err_str = str(e)[:400]
+                rec = {
+                    "sample_uid": uid,
+                    "system": sys_name,
+                    "model": model,
+                    "split": t["split"],
+                    "mode": t["mode"],
+                    "book_id": t["book_id"],
+                    "book": t["book_name"],
+                    "probe_id": t["probe_id"],
+                    "bucket": t["bucket"],
+                    "in_words": t["in_words"],
+                    "est_tokens": t["est_tokens"],
+                    "status": "error",
+                    "error": err_str,
+                    "error_type": classify_error(err_str),
+                    "latency_s": lat,
+                    **summarize_call_logs(call_logs),
+                }
+                _save_trace_and_summary(out_dir, sys_name, t, "", "", rec, call_logs)
+            records.append(rec)
+            record_writer(rec)
+            print(
+                f"  [{sys_name}] {task_idx}/{len(tasks)} {t['split']}/{t['mode']}/{t['book_id']} -> {rec['status']} ({rec.get('latency_s')}s)",
+                flush=True,
+            )
+        return records
+    finally:
+        if str(src_pkg) in sys.path:
+            sys.path.remove(str(src_pkg))
+
+
+def run_booksum_v3(
+    tasks: list[dict[str, Any]],
+    server: str,
+    model: str | None,
+    max_tokens: int,
+    temperature: float,
+    enable_thinking: bool,
+    timeout: int,
+    max_concurrency: int,
+    out_dir: Path,
+    think_utils: dict[str, Any],
+    done_keys: set[str],
+    record_writer: Any,
+    transport: Any = None,
+    verify_conclusion: bool = True,
+    agent_server: str | None = None,
+    agent_model: str | None = None,
+    bge_model_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """Run BookSum v3.5 across all 4 product modes (`intro`, `sequential`, `aspect`, `query`) with traces."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from src.core.config import BookSumV3Config
+    from src.core.vllm_adapter import DualProtocolVLLMClient
+    from src.indexing.indexer import BookIndexer
+    from src.indexing.store import BookIndexStore
+    from src.modes.aspect import AspectSummarizer
+    from src.modes.intro import IntroSummarizer
+    from src.modes.query import QuerySummarizer
+    from src.modes.sequential import SequentialSummarizer
+
+    resolved_model = model or "summ-8b"
+    sys_name = f"booksum_v3:{resolved_model}"
+    cfg = BookSumV3Config(
+        think_server=server.rstrip("/"),
+        think_model=resolved_model,
+        agent_server=agent_server.rstrip("/") if agent_server else None,
+        agent_model=agent_model,
+        max_concurrency=max(1, max_concurrency),
+        max_output_tokens=max_tokens,
+        temperature=temperature,
+        enable_thinking=enable_thinking,
+        timeout_seconds=float(timeout),
+        index_cache_dir=out_dir / "v3_index_cache",
+        verify_conclusion=verify_conclusion,
+        bge_model_path=bge_model_path,
+    )
+    client = DualProtocolVLLMClient(cfg, transport=transport)
+    store = BookIndexStore(cfg.index_cache_dir)
+    indexer = BookIndexer(chunk_max_words=cfg.chunk_max_words)
+
+    seq_engine = SequentialSummarizer(client, cfg, store=store)
+    intro_engine = IntroSummarizer(client, cfg, store=store)
+    aspect_engine = AspectSummarizer(client, cfg, store=store)
+    query_engine = QuerySummarizer(client, cfg, store=store)
+
+    records: list[dict[str, Any]] = []
+    for task_idx, t in enumerate(tasks, 1):
+        uid = make_sample_uid(sys_name, t["split"], t["mode"], t["book_id"], t["probe_id"])
+        if uid in done_keys:
+            continue
+
+        t0 = time.perf_counter()
+        try:
+            book_path_str = str(t.get("book_path") or "")
+            is_pdf = book_path_str.lower().endswith(".pdf") and Path(book_path_str).exists()
+            book_index, bm25_index, cache_hit = store.load_or_build(
+                Path(book_path_str) if is_pdf else t["text"],
+                book_id=t["book_id"],
+                title=t["book_name"],
+                indexer=indexer,
+                is_raw_text=not is_pdf,
+            )
+            mode = t["mode"]
+            meta = t.get("probe_meta") or {}
+            tgt = 250 if mode == "generic_seq" else t.get("target_words")
+
+            if mode in ("sequential", "generic_seq"):
+                mode_res = seq_engine.summarize(
+                    book_index,
+                    target_words=tgt,
+                    custom_request=t["request_text"],
+                    index_cache_hit=cache_hit,
+                )
+            elif mode == "intro":
+                mode_res = intro_engine.summarize(
+                    book_index,
+                    target_words=tgt or 210,
+                    spoiler_keywords=meta.get("spoiler_keywords"),
+                    index_cache_hit=cache_hit,
+                )
+            elif mode in ("aspect", "aspect_auto", "aspect_custom"):
+                aspects = meta.get("custom_aspects") if mode != "aspect_auto" else None
+                mode_res = aspect_engine.summarize(
+                    book_index,
+                    bm25_index,
+                    custom_aspects=aspects,
+                    target_words=tgt,
+                    index_cache_hit=cache_hit,
+                )
+            elif mode == "query":
+                mode_res = query_engine.summarize(
+                    book_index,
+                    bm25_index,
+                    query=meta.get("question") or t["request_text"],
+                    index_cache_hit=cache_hit,
+                )
+            else:
+                raise ValueError(f"Unsupported mode: {mode}")
+
+            lat = round(time.perf_counter() - t0, 3)
+            summary = mode_res.summary
+            call_logs = mode_res.call_logs
+            m = compute_text_metrics(
+                summary=summary,
+                source_text=t["text"],
+                request_text=t["request_text"],
+                think_utils=think_utils,
+                raw_output=summary,
+                split=t["split"],
+                mode=mode,
+                toc_headings=book_index.toc_headings or t["toc_headings"],
+                target_words=tgt or mode_res.target_words,
+                probe_meta=meta,
+                genre=t.get("genre") or mode_res.genre,
+                page_count=t.get("page_count"),
+            )
+            usage_agg = summarize_call_logs(call_logs)
+            rec = {
+                "sample_uid": uid,
+                "system": sys_name,
+                "model": resolved_model,
+                "split": t["split"],
+                "mode": mode,
+                "book_id": t["book_id"],
+                "book": t["book_name"],
+                "probe_id": t["probe_id"],
+                "bucket": t["bucket"],
+                "in_words": t["in_words"],
+                "est_tokens": t["est_tokens"],
+                "status": "ok" if summary.strip() else "error",
+                "error": None if summary.strip() else "Empty summary returned",
+                "error_type": None if summary.strip() else "empty_output",
+                "latency_s": lat,
+                "sec_per_10k_tokens": round(lat / max(0.05, t["est_tokens"] / 10000.0), 3),
+                "v3_status_code": mode_res.status_code,
+                "v3_route": mode_res.route,
+                "v3_index_cache_hit": mode_res.index_cache_hit,
+                "v3_l1_cache_hit": mode_res.l1_cache_hit,
+                "long_doc_used": mode_res.route not in ("fast_path_single_shot", "fiction_data_diet", "nonfiction_toc_lead"),
+                **usage_agg,
+                **m,
+            }
+            _save_trace_and_summary(
+                out_dir,
+                sys_name,
+                t,
+                summary,
+                summary,
+                rec,
+                call_logs,
+                extra_trace={
+                    "v3_metadata": mode_res.metadata,
+                    "v3_citations": mode_res.citations,
+                    "v3_verification": mode_res.verification,
+                },
+            )
+        except Exception as e:
+            lat = round(time.perf_counter() - t0, 3)
+            err_str = str(e)[:400]
+            rec = {
+                "sample_uid": uid,
+                "system": sys_name,
+                "model": resolved_model,
+                "split": t["split"],
+                "mode": t["mode"],
+                "book_id": t["book_id"],
+                "book": t["book_name"],
+                "probe_id": t["probe_id"],
+                "bucket": t["bucket"],
+                "in_words": t["in_words"],
+                "est_tokens": t["est_tokens"],
+                "status": "error",
+                "error": err_str,
+                "error_type": classify_error(err_str),
+                "latency_s": lat,
+            }
+            _save_trace_and_summary(out_dir, sys_name, t, "", "", rec, [])
+
+        records.append(rec)
+        record_writer(rec)
+        print(
+            f"  [{sys_name}] {task_idx}/{len(tasks)} {t['split']}/{t['mode']}/{t['book_id']} -> {rec['status']} ({rec.get('latency_s')}s)",
+            flush=True,
+        )
+    return records
+
+
 def _load_existing_records(results_path: Path, skip_errors: bool = False) -> tuple[dict[str, dict[str, Any]], set[str]]:
     if not results_path.exists():
         return {}, set()
@@ -931,14 +1497,16 @@ def main() -> None:
     ap.add_argument("--safe-dir", type=Path, default=DEFAULT_SAFE_DIR, help="Directory containing SAFE .txt books (server data)")
     ap.add_argument("--safe-zip", type=Path, default=None, help="Debug-only: SAFE sample zip (used only if --safe-dir does not exist)")
     ap.add_argument("--controversial-dir", type=Path, default=DEFAULT_CONTROVERSIAL_DIR, help="CONSTROVERSIAL .txt books (skipped if dir missing)")
+    ap.add_argument("--pdf-dir", type=Path, default=None, help="Optional PDF/OCR test books directory")
     ap.add_argument("--unsafe-dir", type=Path, default=None, help="Optional UNSAFE .txt books")
     ap.add_argument("--probes-json", type=Path, default=None, help="Optional Mode 1/3/4 probe definitions")
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "benchmarks" / "safe_baselines" / "results" / "latest")
-    ap.add_argument("--limit", type=int, default=10, help="SAFE sample size (0 = all)")
+    ap.add_argument("--limit", type=int, default=30, help="SAFE sample size (0 = all)")
     ap.add_argument("--controversial-limit", type=int, default=10)
+    ap.add_argument("--pdf-limit", type=int, default=8)
     ap.add_argument("--unsafe-limit", type=int, default=0)
     ap.add_argument("--seed", type=int, default=42)
-    ap.add_argument("--modes", default="generic_seq", help="Comma-separated: generic_seq,intro,aspect,query (or all)")
+    ap.add_argument("--modes", default="generic_seq", help="Comma-separated: generic_seq,sequential,intro,aspect_auto,aspect_custom,query (or all)")
     ap.add_argument("--request", default="tóm tắt nội dung chính khoảng 250 từ")
     ap.add_argument("--systems", default="summ_infer,anhha_think,anhha_acc,anhha_long_sum")
     ap.add_argument("--summ-infer-dir", type=Path, default=DEFAULT_SUMM_INFER_DIR, help="Extracted summ_infer code (contains summ_agent/)")
@@ -949,8 +1517,13 @@ def main() -> None:
     ap.add_argument("--summ-infer-sizes", default="4b,8b")
     ap.add_argument("--summ-infer-max-syl", type=int, default=6000)
     ap.add_argument("--summ-infer-no-verify", action="store_true")
+    ap.add_argument("--summ-agent-server", default=None, help="OpenAI-compatible endpoint serving summ-8b-agent")
+    ap.add_argument("--summ-agent-model", default="auto", help="Agent model ID or 'auto' to query /v1/models")
     ap.add_argument("--anhha-server", default=None)
     ap.add_argument("--anhha-model", default="auto", help="Model ID or 'auto' to query /v1/models")
+    ap.add_argument("--truncate-max-words", type=int, default=12000, help="Max words for truncate_ss Head+Tail baseline")
+    ap.add_argument("--v3-max-concurrency", type=int, default=8, help="Concurrent LLM workers for booksum_v3")
+    ap.add_argument("--v3-no-verify-conclusion", action="store_true", help="Disable Stage 4 binary conclusion check for booksum_v3")
     ap.add_argument("--bge-m3-path", default=None)
     ap.add_argument("--max-tokens", type=int, default=2048)
     ap.add_argument("--temperature", type=float, default=0.0)
@@ -988,9 +1561,11 @@ def main() -> None:
             unsafe_limit=args.unsafe_limit,
             seed=args.seed,
             probes_json=args.probes_json,
+            pdf_dir=args.pdf_dir,
+            pdf_limit=args.pdf_limit,
         )
 
-    modes = ["generic_seq", "intro", "aspect", "query"] if args.modes.strip() == "all" else [
+    modes = ["sequential", "intro", "aspect_auto", "aspect_custom", "query"] if args.modes.strip() == "all" else [
         m.strip() for m in args.modes.split(",") if m.strip()
     ]
     tasks = _build_tasks(manifest, modes, args.request)
@@ -1026,8 +1601,9 @@ def main() -> None:
         }
 
         requested = [s.strip() for s in args.systems.split(",") if s.strip()]
-        need_summ = ("summ_infer" in requested) and bool(args.summ_infer_server)
-        need_anhha = any(s in requested for s in ("anhha_think", "anhha_acc", "anhha_long_sum")) and bool(args.anhha_server)
+        need_summ = any(s in requested for s in ("summ_infer", "booksum_v3")) and bool(args.summ_infer_server)
+        need_anhha = any(s in requested for s in ("anhha_think", "anhha_acc", "anhha_long_sum", "truncate_ss")) and bool(args.anhha_server)
+        need_agent = any(s in requested for s in ("summ_agent", "booksum_v3")) and bool(args.summ_agent_server)
 
         summ_infer_model = (
             _resolve_served_model(args.summ_infer_server, args.summ_infer_model)
@@ -1039,6 +1615,11 @@ def main() -> None:
             if need_anhha
             else (args.anhha_model if args.anhha_model != "auto" else "Qwen3-8B-VT")
         ) or "Qwen3-8B-VT"
+        summ_agent_model = (
+            _resolve_served_model(args.summ_agent_server, args.summ_agent_model)
+            if need_agent
+            else (args.summ_agent_model if args.summ_agent_model != "auto" else None)
+        )
 
         stream_mode = "a" if args.resume else "w"
         with results_path.open(stream_mode, encoding="utf-8") as stream_f:
@@ -1111,6 +1692,61 @@ def main() -> None:
                     max_tokens=args.max_tokens,
                     temperature=args.temperature,
                     timeout=args.timeout,
+                    out_dir=args.out_dir,
+                    think_utils=think_utils,
+                    done_keys=done_keys,
+                    record_writer=write_rec,
+                )
+
+            if "summ_agent" in requested and args.summ_agent_server:
+                print("Running summ_agent...")
+                run_summ_agent(
+                    tasks=tasks,
+                    summ_infer_dir=summ_infer_dir,
+                    server=args.summ_agent_server,
+                    model=summ_agent_model,
+                    max_tokens=args.max_tokens,
+                    temperature=args.temperature,
+                    enable_thinking=args.enable_thinking,
+                    out_dir=args.out_dir,
+                    think_utils=think_utils,
+                    done_keys=done_keys,
+                    record_writer=write_rec,
+                )
+
+            if "booksum_v3" in requested and args.summ_infer_server:
+                print("Running booksum_v3...")
+                run_booksum_v3(
+                    tasks=tasks,
+                    server=args.summ_infer_server,
+                    model=summ_infer_model,
+                    max_tokens=args.max_tokens,
+                    temperature=args.temperature,
+                    enable_thinking=args.enable_thinking,
+                    timeout=args.timeout,
+                    max_concurrency=args.v3_max_concurrency,
+                    out_dir=args.out_dir,
+                    think_utils=think_utils,
+                    done_keys=done_keys,
+                    record_writer=write_rec,
+                    verify_conclusion=not args.v3_no_verify_conclusion,
+                    agent_server=args.summ_agent_server,
+                    agent_model=summ_agent_model,
+                    bge_model_path=args.bge_m3_path,
+                )
+
+            if "truncate_ss" in requested and args.anhha_server:
+                print("Running truncate_ss...")
+                run_truncate_single_shot(
+                    tasks=tasks,
+                    anhha_dir=anhha_dir,
+                    server=args.anhha_server,
+                    model=anhha_model,
+                    max_tokens=args.max_tokens,
+                    temperature=args.temperature,
+                    enable_thinking=args.enable_thinking,
+                    timeout=args.timeout,
+                    truncate_max_words=args.truncate_max_words,
                     out_dir=args.out_dir,
                     think_utils=think_utils,
                     done_keys=done_keys,

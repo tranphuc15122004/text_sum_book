@@ -1,0 +1,20 @@
+# BookSum v3.5 Local Dev / Smoke Configuration (Tesla T4 16GB)
+think_server: "http://127.0.0.1:18001"
+think_model: "Qwen/Qwen3-4B"
+agent_server: null
+agent_model: null
+api_key: "EMPTY"
+
+max_model_len: 8192
+max_concurrency: 1
+fast_path_max_tokens: 4000
+chunk_max_words: 1100
+max_output_tokens: 1024
+enable_thinking: false
+temperature: 0.0
+timeout_seconds: 180.0
+detokenize: true
+verify_conclusion: false
+
+bge_model_path: null
+index_cache_dir: "data/book_index"

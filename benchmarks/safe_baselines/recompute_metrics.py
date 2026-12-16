@@ -92,6 +92,7 @@ def recompute_and_merge(
                 summary = trace.get("clean_summary", "")
                 raw_out = trace.get("raw_output", summary)
                 # Preserve original unsupported_items if full raw book text is absent offline.
+                probe_meta = trace.get("probe_meta") or {}
                 new_m = compute_text_metrics(
                     summary=summary,
                     source_text=src_text if src_text is not None else summary,
@@ -101,6 +102,10 @@ def recompute_and_merge(
                     split=trace.get("split", rec.get("split", "SAFE")),
                     mode=trace.get("mode", rec.get("mode", "generic_seq")),
                     toc_headings=prof.get("toc_headings"),
+                    target_words=rec.get("target_words"),
+                    probe_meta=probe_meta,
+                    genre=prof.get("genre") or probe_meta.get("genre"),
+                    page_count=prof.get("page_count"),
                 )
                 if src_text is None:
                     for k in ("unsupported_count", "unsupported_per_100w", "unsupported_sample", "compression_ratio"):

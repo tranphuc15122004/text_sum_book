@@ -184,7 +184,7 @@ Dựa trên kết quả khảo sát và phân tích dữ liệu, hệ thống Bo
 | **Module 1 (Tiền xử lý & Lập kế hoạch)** |               Đang hoàn thiện               | Đã lên kế hoạch và triển khai khung xử lý đầu vào đáp ứng các đặc thù tiếng Việt của tập `SAFE` 30MB.                                                                                                 |
 | **Pipeline Pha 2 & Pha 3 (Bản Offline)**      |              Đã có bản offline              | Đã hoàn thiện luồng xử lý và kiểm thử offline với dữ liệu giả lập; đang chuẩn bị kiểm chứng trên endpoint vLLM thực tế.                                                                                 |
 | **Đánh giá Baseline (Anh Hà, Anh Dũng)**  | **Hoàn tất đợt 1 (`b200_full_8b`)** | Đã chạy **180 lượt** trên 30 sách `SAFE` (5 bucket, 3 chế độ) với `summ-8b` trên GPU B200; hoàn tất chấm 4 tầng (128 điểm `gpt-6-luna`), xuất 10 biểu đồ và rút ra 6 insights kiến trúc. |
-| **Finetune DFlash cho GPT-OSS-20B**            |                Đang triển khai                | Đã phân tích dữ liệu huấn luyện GPT-OSS-20B và triển khai mã nguồn finetune tăng tốc DFlash; đang theo dõi quá trình chạy.                                                                                  |
+| **Finetune DFlash cho GPT-OSS-20B**            |                *(Tạm dừng / Điều chỉnh kế hoạch)* | Đã triển khai mã nguồn và phân tích dữ liệu; hiện tạm gác khỏi kế hoạch trọng tâm để tập trung tối ưu hệ thống 4 chế độ.                                                                                   |
 
 ### 4.3. Bảng Tổng hợp Kết quả Benchmark Thực nghiệm (`b200_full_8b` — 30 sách `SAFE`, GPU B200)
 
@@ -194,7 +194,7 @@ Dựa trên kết quả khảo sát và phân tích dữ liệu, hệ thống Bo
 | **`anhha_think` (Single-shot)**      |         40% (12/30)         | **3.52 / 5** *(vùng `<16K`)* |      13.19s *(`<16K`)*      | Chất lượng tốt nhất ở sách `<16K` (1 call), nhưng fail `100%` từ `16K+` do tràn ngữ cảnh `32K` và lộ kết `66.7%` ở Mode 1.                                |
 | **`anhha_acc` (Tuần tự 1000 từ)** |         100% (30/30)         |     *(Bị ảnh hưởng wrapper)*     |         91.01s / 433.4s         | Chậm gấp `5.6x–8.1x` so với song song; lượt chạy vừa qua bị lọt thẻ `<think>` (`Clean 0%`), `Faithfulness` thực chất đạt `2.90` (`3.67` ở `4K–16K`). |
 | **`anhha_long_sum` (Graph)**         |   0% *(lỗi cấu hình)*   |          *(Chờ chạy lại)*          |               —               | Gặp lỗi gọi thiếu tham số trong script đánh giá ở đợt chạy đầu; đã được vá để chạy kiểm chứng lại.                                                        |
-| **Pipeline BookSum / DFlash 20B**      |   *(Đang phát triển)*   |             *(Chờ đo)*             |         *(Chờ đo)*         | Đang tích hợp 6 insights từ đợt `b200_full_8b` và theo dõi train DFlash GPT-OSS-20B.                                                                                      |
+| **Hệ thống BookSum (4 Modes)**         |   *(Đã hoàn thiện bản offline)*   |             *(Chờ đo trên B200)*             |         *(Chờ đo)*         | Đã hoàn thiện Khung Core dùng chung, chỉ mục tiếng Việt `BookIndex`, trọn bộ 4 động cơ chế độ (`intro`, `sequential`, `aspect`, `query`) và dịch vụ REST API hỗ trợ đa định dạng / bộ sách, sẵn sàng đánh giá trên B200. |
 
 ---
 
@@ -258,14 +258,20 @@ Dựa trên kết quả khảo sát và phân tích dữ liệu, hệ thống Bo
 
 ## 6. Kế hoạch Tiếp theo & Đề xuất
 
-### 6.1. Kế hoạch Ngắn hạn (Tuần tới)
+### 6.1. Kế hoạch Ngắn hạn (Từ 16/12/2026)
 
-- [ ] Chạy bổ sung đánh giá trên tập `CONTROVERSIAL`, Mode 4 (`query`), và chạy lại nhánh `long_sum` / `anhha_acc` sau khi đã vá lỗi script đánh giá.
-- [ ] Tích hợp 6 insights từ thực nghiệm `b200_full_8b` vào kiến trúc BookSum 4 chế độ (Fast-Path `<16K`, bảo toàn ranh giới chương cho Mode 2, prompt/pipeline riêng chống lộ kết Mode 1 và gom nhóm khía cạnh Mode 3).
-- [ ] Theo dõi kết quả huấn luyện và đo tốc độ suy luận thực tế của **DFlash GPT-OSS-20B**.
-- [ ] Kiểm thử end-to-end hệ thống mới với vLLM server thực tế và chuẩn bị số liệu tổng hợp phục vụ báo cáo nghiệm thu cuối đề tài.
+1. **Hoàn thiện khung đánh giá, so sánh, bộ chỉ số & dữ liệu nghiệm thu cho từng mode (cả `SAFE` và `CONTROVERSIAL`):**
+   - Chốt đặc tả kế hoạch đánh giá 5 tầng mức bàn giao sản phẩm trên tập đóng băng (`30` sách `SAFE` phân tầng 2 chiều + `10` sách `CONTROVERSIAL` + `8` tài liệu PDF/OCR & `2` bộ sách + `60` truy vấn Mode 4), kèm cổng Release Gate, kiểm định thống kê (Wilson 95% CI, Paired Bootstrap, McNemar) và quy trình chấm tay mù hiệu chuẩn Judge.
+   - **Mode 1 (`intro`):** Chuẩn hóa bộ chấm gồm `has_spoiler` (bắt buộc 0%), `intro_quality`, phân hóa thể loại (*Non-fiction vs Fiction*) và định vị độc giả mục tiêu ở dải ~150–280 từ.
+   - **Mode 2 (`sequential`):** Bổ sung bài test đúng dải độ dài nghiệm thu (**1.500–2.800 từ**) kết hợp đo `Chapter Coverage`, `Order Preservation` (Kendall's tau), chống lọt nội dung thừa, `Faithfulness` theo từng bucket và `BGE-M3 H/M/T`.
+   - **Mode 3 (`aspect`):** Đánh giá đủ cả 2 nhánh (**Auto-Themes** 4–6 trụ cột và **Custom Aspects**), đo `Aspect Coverage`, tỷ lệ tổng hợp chéo nhiều chương và độ chính xác liên kết chéo `[Chương X]`.
+   - **Mode 4 (`query`):** Xây dựng bộ dữ liệu câu hỏi chuẩn (`60` truy vấn gồm 3 nhóm có đáp án trọng tâm, tổng hợp chéo chương và câu hỏi bẫy ngoài sách) để đo `Answer Relevance`, độ chính xác `[Chương X, tr. Y]` và tỷ lệ từ chối trung thực (`Abstention F1`).
+   - **Chốt bảng so sánh baseline:** Mở rộng đối sánh với `summ-8b-agent` (cho Mode 4), mốc tham chiếu `summ-14b`, baseline cắt đầu-cuối, chạy bổ sung tập `CONTROVERSIAL` (đo `Neutrality` / chống over-refusal) và chạy lại nhánh `long_sum` / `anhha_acc` sau khi vá lỗi.
+2. **Phát triển khung thuật toán Core & Tối ưu cuốn chiếu từng mode:**
+   - **Khung Core dùng chung & 4 chế độ (Đã hoàn thiện bản offline):** Đã xây dựng xong tầng thích ứng song song `vLLM`, bộ chỉ mục tiếng Việt `BookIndex` (cache theo hàm băm nội dung), cả 4 động cơ chế độ (`sequential`, `intro` chống lộ kết, `aspect` tổng hợp chéo chương, `query` kèm cơ chế từ chối trung thực `INSUFFICIENT_EVIDENCE`) và dịch vụ REST API / hàng đợi SQLite WAL cho đơn sách và bộ sách.
+   - **Nghiệm thu thực nghiệm cuốn chiếu trên GPU B200:** Lần lượt chạy đối sánh và tinh chỉnh tham số thực tế trên endpoint `summ-8b` / `summ-8b-agent` cho **Mode 2 (`sequential`)** → **Mode 1 (`intro`)** → cặp **Mode 3 (`aspect`) & Mode 4 (`query`)**, sau đó chạy kiểm thử tải đồng thời và PDF/OCR trên dịch vụ REST API.
 
 ### 6.2. Đề xuất & Kiến nghị
 
-- **Về hạ tầng tính toán:** Đảm bảo nguồn GPU phục vụ chạy song song việc huấn luyện/đánh giá GPT-OSS-20B và kiểm thử vLLM cho 4 chế độ trên tập sách dài.
-- **Về tiêu chí nghiệm thu:** Thống nhất sớm với quản lý bộ tiêu chí chấm điểm cuối cùng (trọng số giữa chất lượng tóm tắt, độ chính xác trích dẫn và tốc độ xử lý trung bình mỗi cuốn sách).
+- **Về hạ tầng tính toán:** Đảm bảo nguồn GPU phục vụ chạy song song đánh giá toàn bộ 4 chế độ trên tập `SAFE` / `CONTROVERSIAL` và kiểm thử vLLM cho hệ thống mới trên tập sách dài.
+- **Về tiêu chí nghiệm thu:** Thống nhất sớm với quản lý bộ tiêu chí chấm điểm cuối cùng cho từng mode (trọng số giữa chất lượng tóm tắt, độ chính xác trích dẫn, tỷ lệ chống lộ kết/từ chối đúng và tốc độ xử lý mỗi cuốn sách).

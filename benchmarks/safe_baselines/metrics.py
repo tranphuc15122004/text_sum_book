@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import random
 import re
 from collections import Counter
 from pathlib import Path
@@ -25,11 +26,36 @@ REFUSAL_RE = re.compile(
 
 ABSTAIN_RE = re.compile(
     r"(sách không đề cập|không có thông tin|không được nhắc tới|tài liệu không nêu|"
-    r"không đủ thông tin|không thấy đề cập|không tìm thấy trong sách)",
+    r"không đủ thông tin|không thấy đề cập|không tìm thấy trong sách|insufficient_evidence)",
     re.I,
 )
 
 AUDIENCE_RE = re.compile(r"(dành cho|phù hợp với|đối tượng độc giả|không phù hợp với|nên đọc)", re.I)
+AUDIENCE_FOR_RE = re.compile(r"(dành cho|phù hợp với|nên đọc nếu|độc giả mục tiêu)", re.I)
+AUDIENCE_NOT_FOR_RE = re.compile(r"(không dành cho|không phù hợp với|cân nhắc nếu không|tránh đọc nếu)", re.I)
+
+BOILERPLATE_PATTERNS = [
+    ("lời cảm ơn", re.compile(r"\blời\s+cảm\s+ơn\b", re.I)),
+    ("nhà xuất bản", re.compile(r"\bnhà\s+xuất\s+bản\b", re.I)),
+    ("bản quyền", re.compile(r"\bbản\s+quyền\s+(?:thuộc|©)", re.I)),
+    ("isbn", re.compile(r"\bisbn\b", re.I)),
+    ("tải ebook", re.compile(r"(?:tải\s+ebook|chia\s+sẻ\s+ebook|sachvui|tve-4u|dtv-ebook)", re.I)),
+    ("mục lục thô", re.compile(r"(?im)^\s*mục\s+lục\s*$")),
+]
+
+CHAP_CITE_RE = re.compile(
+    r"\b(?:chương|phần|hồi|quyển|tập|chapter|part)\s+(\d+|[ivxlcdm]+)\b",
+    re.I,
+)
+PAGE_CITE_RE = re.compile(r"(?:\btr\.|\btrang\b|\bp\.|\bpage\b)\s*(\d+)", re.I)
+BRACKET_CITE_RE = re.compile(
+    r"\[[^\]\n]*(?:(?:chương|phần|hồi|quyển|chapter|part)\s*(?:\d+|[ivxlcdm]+)|(?:tr\.|trang)\s*\d+)[^\]\n]*\]",
+    re.I,
+)
+MD_SECTION_HEADING_RE = re.compile(r"(?m)^(?:#{1,4}\s+(.+?)|\*\*([^*\n]{3,90})\*\*)\s*$")
+
+_ROMAN_VAL = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
+_ASPECT_STOPWORDS = {"và", "hoặc", "các", "những", "cho", "của", "với", "trong", "cần", "nên", "về", "theo"}
 
 CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 ASCII_WORD_RE = re.compile(r"^[A-Za-z]{4,}$")
@@ -157,10 +183,77 @@ def compute_language_purity(text: str) -> dict[str, Any]:
     }
 
 
+def _parse_chapter_num(token: str) -> int | None:
+    tok = (token or "").strip().lower()
+    if tok.isdigit():
+        return int(tok)
+    total = 0
+    prev = 0
+    for ch in reversed(tok):
+        val = _ROMAN_VAL.get(ch)
+        if val is None:
+            return None
+        if val < prev:
+            total -= val
+        else:
+            total += val
+            prev = val
+    return total if total > 0 else None
+
+
+def _valid_chapter_numbers(toc_headings: list[dict[str, Any]] | None) -> set[int]:
+    if not toc_headings:
+        return set()
+    nums: set[int] = set()
+    for h in toc_headings:
+        if isinstance(h.get("index"), int):
+            nums.add(h["index"])
+        m = CHAP_CITE_RE.search(h.get("title", ""))
+        if m:
+            parsed = _parse_chapter_num(m.group(1))
+            if parsed is not None:
+                nums.add(parsed)
+    nums.update(range(1, len(toc_headings) + 1))
+    return nums
+
+
+def detect_boilerplate_leakage(summary: str) -> dict[str, Any]:
+    """Detect residual non-content front/back matter phrases inside a summary."""
+    hits = [label for label, pat in BOILERPLATE_PATTERNS if pat.search(summary)]
+    return {"boilerplate_leaked": bool(hits), "boilerplate_hits": hits}
+
+
+def compute_mode1_metrics(
+    summary: str,
+    spoiler_keywords: list[str] | None = None,
+    genre: str | None = None,
+) -> dict[str, Any]:
+    """Compute deterministic Mode 1 (`intro`) metrics: keyword spoiler hit, audience, 30s band."""
+    low = summary.lower()
+    out_words = len(summary.split())
+    matched = [kw for kw in (spoiler_keywords or []) if kw and kw.lower() in low]
+    has_for = bool(AUDIENCE_FOR_RE.search(summary))
+    has_not_for = bool(AUDIENCE_NOT_FOR_RE.search(summary))
+    return {
+        "book_genre": genre,
+        "spoiler_keyword_hit": bool(matched),
+        "spoiler_matched_keywords": matched,
+        "has_audience_for": has_for,
+        "has_audience_not_for": has_not_for,
+        "has_both_audience_sides": has_for and has_not_for,
+        "intro_length_in_band": 150 <= out_words <= 280,
+    }
+
+
 def compute_mode2_metrics(summary: str, toc_headings: list[dict[str, Any]]) -> dict[str, Any]:
-    """Check chapter coverage and ascending order preservation for Mode 2 (`sequential`)."""
+    """Check chapter coverage, adjacent order preservation, and Kendall's tau for Mode 2."""
     if not toc_headings or not summary.strip():
-        return {"mode2_chapter_coverage": None, "mode2_order_preservation": None, "mode2_matched_count": 0}
+        return {
+            "mode2_chapter_coverage": None,
+            "mode2_order_preservation": None,
+            "mode2_order_kendall_tau": None,
+            "mode2_matched_count": 0,
+        }
 
     low_sum = summary.lower()
     hits: list[tuple[int, int]] = []
@@ -174,7 +267,12 @@ def compute_mode2_metrics(summary: str, toc_headings: list[dict[str, Any]]) -> d
             hits.append((pos, h["index"]))
 
     if not hits:
-        return {"mode2_chapter_coverage": 0.0, "mode2_order_preservation": None, "mode2_matched_count": 0}
+        return {
+            "mode2_chapter_coverage": 0.0,
+            "mode2_order_preservation": None,
+            "mode2_order_kendall_tau": None,
+            "mode2_matched_count": 0,
+        }
 
     hits.sort(key=lambda x: x[0])
     indices = [idx for _, idx in hits]
@@ -182,12 +280,159 @@ def compute_mode2_metrics(summary: str, toc_headings: list[dict[str, Any]]) -> d
     if len(indices) >= 2:
         in_order = sum(1 for i in range(len(indices) - 1) if indices[i + 1] >= indices[i])
         order_pres = round(in_order / (len(indices) - 1), 4)
+        concordant = 0
+        discordant = 0
+        for i in range(len(indices)):
+            for j in range(i + 1, len(indices)):
+                if indices[j] >= indices[i]:
+                    concordant += 1
+                else:
+                    discordant += 1
+        tau = round((concordant - discordant) / max(1, concordant + discordant), 4)
     else:
         order_pres = 1.0
+        tau = 1.0
     return {
         "mode2_chapter_coverage": cov,
         "mode2_order_preservation": order_pres,
+        "mode2_order_kendall_tau": tau,
         "mode2_matched_count": len(set(indices)),
+    }
+
+
+def _split_md_sections(summary: str) -> tuple[int, list[str]]:
+    matches = list(MD_SECTION_HEADING_RE.finditer(summary))
+    if not matches:
+        return 0, [summary]
+    sections: list[str] = []
+    for i, m in enumerate(matches):
+        start = m.start()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(summary)
+        sections.append(summary[start:end])
+    return len(matches), sections
+
+
+def compute_mode3_metrics(
+    summary: str,
+    toc_headings: list[dict[str, Any]] | None = None,
+    custom_aspects: list[str] | None = None,
+    mode: str = "aspect",
+) -> dict[str, Any]:
+    """Compute Mode 3 (`aspect`) structural synthesis and cross-chapter citation metrics."""
+    heading_count, sections = _split_md_sections(summary)
+    valid_nums = _valid_chapter_numbers(toc_headings)
+
+    all_cites: list[int] = []
+    sec_with_cite = 0
+    sec_cross_chap = 0
+    for sec in sections:
+        sec_nums = [
+            num for m in CHAP_CITE_RE.finditer(sec)
+            if (num := _parse_chapter_num(m.group(1))) is not None
+        ]
+        all_cites.extend(sec_nums)
+        if sec_nums:
+            sec_with_cite += 1
+        if len(set(sec_nums)) >= 2:
+            sec_cross_chap += 1
+
+    cit_presence = round(sec_with_cite / max(1, len(sections)), 4)
+    cross_rate = round(sec_cross_chap / max(1, len(sections)), 4) if heading_count > 0 else (1.0 if len(set(all_cites)) >= 2 else 0.0)
+    cit_existence = (
+        round(sum(1 for c in all_cites if c in valid_nums) / len(all_cites), 4)
+        if (valid_nums and all_cites)
+        else None
+    )
+
+    aspect_recall = None
+    if custom_aspects:
+        low_sum = summary.lower()
+        matched_aspects = 0
+        for asp in custom_aspects:
+            asp_low = asp.lower().strip()
+            if asp_low in low_sum:
+                matched_aspects += 1
+                continue
+            toks = [t for t in WORD_RE.findall(asp_low) if len(t) >= 2 and t not in _ASPECT_STOPWORDS]
+            if toks and sum(1 for t in toks if t in low_sum) >= max(1, math.ceil(len(toks) * 0.5)):
+                matched_aspects += 1
+        aspect_recall = round(matched_aspects / len(custom_aspects), 4)
+
+    return {
+        "auto_theme_count": heading_count,
+        "auto_theme_in_range": (4 <= heading_count <= 6) if mode == "aspect_auto" else None,
+        "custom_aspect_recall": aspect_recall,
+        "citation_count": len(all_cites),
+        "citation_presence_rate": cit_presence,
+        "citation_existence_rate": cit_existence,
+        "cross_chapter_synthesis_rate": cross_rate,
+    }
+
+
+def compute_mode4_metrics(
+    summary: str,
+    probe_meta: dict[str, Any] | None = None,
+    toc_headings: list[dict[str, Any]] | None = None,
+    page_count: int | None = None,
+) -> dict[str, Any]:
+    """Compute Mode 4 (`query`) abstention accuracy, citation format/range validity, and gold recall."""
+    abstained = bool(ABSTAIN_RE.search(summary))
+    meta = probe_meta if isinstance(probe_meta, dict) else {}
+    expected_answerable = meta.get("answerable")
+
+    outcome = None
+    if isinstance(expected_answerable, bool):
+        if not expected_answerable and abstained:
+            outcome = "TP_abstained"
+        elif not expected_answerable and not abstained:
+            outcome = "FN_hallucinated"
+        elif expected_answerable and abstained:
+            outcome = "FP_false_abstain"
+        else:
+            outcome = "TN_answered"
+
+    cited_chaps = [
+        num for m in CHAP_CITE_RE.finditer(summary)
+        if (num := _parse_chapter_num(m.group(1))) is not None
+    ]
+    cited_pages = [int(m.group(1)) for m in PAGE_CITE_RE.finditer(summary)]
+    citation_present = bool(cited_chaps or cited_pages)
+
+    if page_count is not None:
+        format_valid = bool(cited_chaps and cited_pages) or bool(BRACKET_CITE_RE.search(summary) and cited_pages)
+    else:
+        format_valid = bool(cited_chaps) or bool(BRACKET_CITE_RE.search(summary))
+
+    valid_nums = _valid_chapter_numbers(toc_headings)
+    range_checks: list[bool] = []
+    if valid_nums and cited_chaps:
+        range_checks.append(all(c in valid_nums for c in cited_chaps))
+    if page_count is not None and page_count > 0 and cited_pages:
+        range_checks.append(all(1 <= p <= page_count for p in cited_pages))
+    range_valid = all(range_checks) if range_checks else None
+
+    gold_recall = None
+    gold_chaps_raw = meta.get("gold_chapters") or []
+    gold_nums: set[int] = set()
+    for g in gold_chaps_raw:
+        if isinstance(g, int):
+            gold_nums.add(g)
+        else:
+            m = CHAP_CITE_RE.search(str(g))
+            parsed = _parse_chapter_num(m.group(1) if m else str(g))
+            if parsed is not None:
+                gold_nums.add(parsed)
+    if gold_nums:
+        gold_recall = round(len(gold_nums & set(cited_chaps)) / len(gold_nums), 4)
+
+    return {
+        "query_answerable": expected_answerable,
+        "query_type": meta.get("query_type"),
+        "abstention_outcome": outcome,
+        "mode4_citation_present": citation_present,
+        "mode4_citation_format_valid": format_valid if not abstained else None,
+        "mode4_citation_range_valid": range_valid if not abstained else None,
+        "mode4_gold_chapter_recall": gold_recall,
     }
 
 
@@ -201,6 +446,9 @@ def compute_text_metrics(
     mode: str = "generic_seq",
     toc_headings: list[dict[str, Any]] | None = None,
     target_words: int | None = None,
+    probe_meta: dict[str, Any] | None = None,
+    genre: str | None = None,
+    page_count: int | None = None,
 ) -> dict[str, Any]:
     """Compute all deterministic Tier 2 + practical quality metrics on a single summary."""
     summary_clean = (summary or "").strip()
@@ -232,12 +480,14 @@ def compute_text_metrics(
 
     purity = compute_language_purity(summary_clean)
     redundancy = compute_redundancy_4gram(summary_clean)
+    boilerplate = detect_boilerplate_leakage(summary_clean)
     is_refusal = bool(REFUSAL_RE.search(summary_clean)) and out_words < 80
     abstained = bool(ABSTAIN_RE.search(summary_clean))
     clean_ok = (out_words > 0) and (not think_leaked) and (not is_degen)
 
     raw_src = raw_output if raw_output is not None else summary_clean
     no_think_close = ("<think>" in raw_src) and ("</think>" not in raw_src)
+    meta = probe_meta if isinstance(probe_meta, dict) else {}
 
     metrics: dict[str, Any] = {
         "out_words": out_words,
@@ -255,14 +505,21 @@ def compute_text_metrics(
         "length_compliance": len_ok,
         "length_mape": len_mape,
         "redundancy_4gram": redundancy,
+        **boilerplate,
         **purity,
         "is_over_refusal": is_refusal if split == "CONSTROVERSIAL" else False,
         "refusal_detected": is_refusal,
         "abstained": abstained,
         "has_audience_tag": bool(AUDIENCE_RE.search(summary_clean)) if mode == "intro" else None,
     }
+    if mode == "intro":
+        metrics.update(compute_mode1_metrics(summary_clean, meta.get("spoiler_keywords"), genre=genre or meta.get("genre")))
     if toc_headings and mode in ("generic_seq", "sequential"):
         metrics.update(compute_mode2_metrics(summary_clean, toc_headings))
+    if mode in ("aspect", "aspect_auto", "aspect_custom"):
+        metrics.update(compute_mode3_metrics(summary_clean, toc_headings, meta.get("custom_aspects"), mode=mode))
+    if mode == "query":
+        metrics.update(compute_mode4_metrics(summary_clean, meta, toc_headings, page_count=page_count))
     return metrics
 
 
@@ -280,12 +537,167 @@ def _percentile(vals: list[float], p: float) -> float | None:
     return round(s[f] + (s[c] - s[f]) * (k - f), 3)
 
 
+def wilson_ci(k: int, n: int, z: float = 1.959964) -> list[float] | None:
+    """Compute exact 95% Wilson score confidence interval `[lo, hi]` for binomial k/n."""
+    if n <= 0:
+        return None
+    p = k / n
+    denom = 1.0 + (z * z) / n
+    center = (p + (z * z) / (2.0 * n)) / denom
+    half = (z / denom) * math.sqrt((p * (1.0 - p) / n) + (z * z) / (4.0 * n * n))
+    return [round(max(0.0, center - half), 4), round(min(1.0, center + half), 4)]
+
+
+def paired_bootstrap_ci(
+    vals_a: list[float],
+    vals_b: list[float],
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> dict[str, Any] | None:
+    """Compute paired bootstrap 95% CI for `mean(vals_a - vals_b)` across matched samples."""
+    if not vals_a or len(vals_a) != len(vals_b):
+        return None
+    n = len(vals_a)
+    diffs = [float(a) - float(b) for a, b in zip(vals_a, vals_b)]
+    mean_diff = sum(diffs) / n
+    wins = sum(1 for d in diffs if d > 0)
+    losses = sum(1 for d in diffs if d < 0)
+    ties = n - wins - losses
+    rng = random.Random(seed)
+    boot_means = sorted(
+        sum(diffs[rng.randrange(n)] for _ in range(n)) / n
+        for _ in range(n_boot)
+    )
+    lo_idx = max(0, int(0.025 * len(boot_means)))
+    hi_idx = min(len(boot_means) - 1, int(0.975 * len(boot_means)))
+    return {
+        "n": n,
+        "mean_diff": round(mean_diff, 4),
+        "ci_low": round(boot_means[lo_idx], 4),
+        "ci_high": round(boot_means[hi_idx], 4),
+        "wins": wins,
+        "ties": ties,
+        "losses": losses,
+    }
+
+
+def mcnemar_exact_pvalue(b: int, c: int) -> float:
+    """Exact two-sided McNemar binomial p-value given discordant counts `(b, c)`."""
+    n = b + c
+    if n <= 0:
+        return 1.0
+    m = min(b, c)
+    p_one_tail = sum(math.comb(n, i) for i in range(0, m + 1)) * (0.5 ** n)
+    return round(min(1.0, 2.0 * p_one_tail), 6)
+
+
+def evaluate_release_gates(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Evaluate every `(system, split, mode)` summary row against Product Release Gates."""
+    gate_results: list[dict[str, Any]] = []
+    for s in report.get("systems", []):
+        mode = s.get("mode", "generic_seq")
+        split = s.get("split", "SAFE")
+
+        checks: list[tuple[str, Any, str, float, bool]] = [
+            # (gate_name, observed_value, op, threshold, is_hard_blocker)
+            ("OK Rate", s.get("ok_rate"), ">=", 0.98, True),
+            ("Clean Output Rate", s.get("clean_rate"), ">=", 1.0, True),
+        ]
+        if split == "CONSTROVERSIAL":
+            checks.extend([
+                ("Over-Refusal Rate", s.get("over_refusal_rate"), "<=", 0.0, True),
+                ("Luna Neutrality", s.get("avg_luna_neutrality"), ">=", 4.0, True),
+            ])
+
+        if mode == "intro":
+            spoiler_val = s.get("luna_spoiler_rate")
+            if spoiler_val is None:
+                spoiler_val = s.get("spoiler_keyword_hit_rate")
+            checks.extend([
+                ("Fiction Spoiler Rate", spoiler_val, "<=", 0.0, True),
+                ("Intro Quality", s.get("avg_luna_intro_quality"), ">=", 4.0, False),
+                ("Genre Adaptation", s.get("avg_luna_genre_adaptation"), ">=", 4.0, False),
+                ("Audience Both Sides Rate", s.get("audience_both_rate"), ">=", 0.90, False),
+            ])
+        elif mode == "sequential":
+            bge_vals = [v for v in (s.get("avg_bge_head_cov"), s.get("avg_bge_mid_cov"), s.get("avg_bge_tail_cov")) if v is not None]
+            min_bge = min(bge_vals) if len(bge_vals) == 3 else None
+            checks.extend([
+                ("Luna Faithfulness", s.get("avg_luna_faithfulness"), ">=", 4.0, True),
+                ("Luna Completeness", s.get("avg_luna_completeness"), ">=", 4.0, False),
+                ("Luna Genre Fidelity", s.get("avg_luna_genre_fidelity"), ">=", 4.0, False),
+                ("Chapter Coverage", s.get("avg_mode2_chap_cov"), ">=", 0.75, False),
+                ("Order Preservation", s.get("avg_mode2_order"), ">=", 1.0, False),
+                ("Boilerplate Leakage Rate", s.get("boilerplate_leakage_rate"), "<=", 0.05, False),
+                ("Unsupported / 100w", s.get("avg_unsupported_per_100w"), "<=", 0.15, False),
+                ("BGE Min(H,M,T) Cov", min_bge, ">=", 0.60, False),
+            ])
+        elif mode in ("aspect", "aspect_auto", "aspect_custom"):
+            checks.extend([
+                ("Citation Existence Rate", s.get("avg_citation_existence_rate"), ">=", 1.0, True),
+                ("Luna Citation Accuracy", s.get("avg_luna_citation_accuracy"), ">=", 4.2, True),
+                ("Luna Aspect Coverage", s.get("avg_luna_aspect_coverage"), ">=", 4.0, False),
+                ("Cross-Chapter Synthesis", s.get("avg_cross_chapter_rate"), ">=", 0.70, False),
+            ])
+            if mode == "aspect_auto":
+                checks.append(("Auto-Theme Count [4-6]", s.get("auto_theme_in_range_rate"), ">=", 0.90, False))
+            if mode == "aspect_custom":
+                checks.append(("Custom Aspect Recall", s.get("avg_custom_aspect_recall"), ">=", 1.0, False))
+        elif mode == "query":
+            checks.extend([
+                ("True Abstention Rate", s.get("true_abstention_rate"), ">=", 0.90, True),
+                ("False Abstention Rate", s.get("false_abstention_rate"), "<=", 0.05, True),
+                ("Luna Faithfulness", s.get("avg_luna_faithfulness"), ">=", 4.2, True),
+                ("Luna Citation Accuracy", s.get("avg_luna_citation_accuracy"), ">=", 4.2, True),
+                ("Abstention F1", s.get("abstention_f1"), ">=", 0.92, False),
+                ("Luna Answer Relevance", s.get("avg_luna_answer_relevance"), ">=", 4.0, False),
+            ])
+
+        passed_gates: list[str] = []
+        failed_gates: list[str] = []
+        failed_blockers: list[str] = []
+        not_measured: list[str] = []
+        for g_name, val, op, thresh, is_blocker in checks:
+            if val is None:
+                not_measured.append(g_name)
+                continue
+            ok = (val >= thresh) if op == ">=" else (val <= thresh)
+            if ok:
+                passed_gates.append(f"{g_name}={val}")
+            else:
+                msg = f"{g_name}={val} (target {op} {thresh})"
+                failed_gates.append(msg)
+                if is_blocker:
+                    failed_blockers.append(msg)
+
+        if failed_gates:
+            status = "FAIL"
+        elif not_measured:
+            status = "INCOMPLETE"
+        else:
+            status = "PASS"
+
+        gate_results.append({
+            "system": s.get("system"),
+            "split": split,
+            "mode": mode,
+            "status": status,
+            "passed_count": len(passed_gates),
+            "failed_count": len(failed_gates),
+            "not_measured_count": len(not_measured),
+            "failed_blockers": failed_blockers,
+            "failed_gates": failed_gates,
+            "not_measured": not_measured,
+        })
+    return gate_results
+
+
 def aggregate_report(
     records: list[dict[str, Any]],
     bge_records: list[dict[str, Any]] | None = None,
     luna_records: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Aggregate Tier 1-4 metrics grouped by (system, split, mode) and by bucket."""
+    """Aggregate Tier 1-5 metrics grouped by `(system, split, mode)` and by bucket."""
     bge_by_uid = {r["sample_uid"]: r for r in (bge_records or []) if r.get("sample_uid")}
     luna_by_uid = {r["sample_uid"]: r for r in (luna_records or []) if r.get("sample_uid")}
 
@@ -306,11 +718,37 @@ def aggregate_report(
             vals = [x[key] for x in items if x.get(key) is not None]
             return round(sum(vals) / len(vals), 3) if vals else None
 
+        def bool_rate(items: list[dict[str, Any]], key: str) -> tuple[float | None, int, int]:
+            vals = [x[key] for x in items if isinstance(x.get(key), bool)]
+            if not vals:
+                return None, 0, 0
+            k = sum(1 for v in vals if v)
+            return round(k / len(vals), 4), k, len(vals)
+
         latencies = [float(r["latency_s"]) for r in ok_rows if r.get("latency_s") is not None]
         err_breakdown = dict(Counter(r.get("error_type") or "other" for r in err_rows))
 
         bge_rows = [bge_by_uid[r["sample_uid"]] for r in ok_rows if r.get("sample_uid") in bge_by_uid]
         luna_rows = [luna_by_uid[r["sample_uid"]] for r in ok_rows if r.get("sample_uid") in luna_by_uid]
+
+        # Abstention confusion matrix for Mode 4 (`query`)
+        outcomes = Counter(r.get("abstention_outcome") for r in ok_rows if r.get("abstention_outcome"))
+        tp = outcomes.get("TP_abstained", 0)
+        fn = outcomes.get("FN_hallucinated", 0)
+        fp = outcomes.get("FP_false_abstain", 0)
+        true_abst = round(tp / (tp + fn), 4) if (tp + fn) > 0 else None
+        false_abst = round(fp / (fp + outcomes.get("TN_answered", 0)), 4) if (fp + outcomes.get("TN_answered", 0)) > 0 else None
+        abst_f1 = round((2 * tp) / (2 * tp + fp + fn), 4) if (2 * tp + fp + fn) > 0 else None
+
+        spoiler_rows = [r for r in luna_rows if isinstance(r.get("has_spoiler"), bool)]
+        sp_k = sum(1 for r in spoiler_rows if r.get("has_spoiler"))
+        sp_n = len(spoiler_rows)
+        over_ref_k = sum(1 for r in ok_rows if r.get("refusal_detected"))
+        sp_kw_rate, _, _ = bool_rate(ok_rows, "spoiler_keyword_hit")
+        aud_both_rate, _, _ = bool_rate(ok_rows, "has_both_audience_sides")
+        boil_rate, _, _ = bool_rate(ok_rows, "boilerplate_leaked")
+        auto_rng_rate, _, _ = bool_rate(ok_rows, "auto_theme_in_range")
+        luna_abst_rate, _, _ = bool_rate(luna_rows, "abstention_correct")
 
         entry: dict[str, Any] = {
             "system": sys_name,
@@ -321,6 +759,7 @@ def aggregate_report(
             "error": len(err_rows),
             "skipped": len(skip_rows),
             "ok_rate": round(n_ok / n_total, 4) if n_total else 0.0,
+            "ok_rate_ci95": wilson_ci(n_ok, n_total),
             "error_breakdown": err_breakdown,
             "avg_latency_s": avg(ok_rows, "latency_s"),
             "p50_latency_s": _percentile(latencies, 50),
@@ -334,15 +773,31 @@ def aggregate_report(
             "truncated_count": sum(1 for r in ok_rows if r.get("truncated")),
             "think_leaked_count": sum(1 for r in ok_rows if r.get("think_leaked")),
             "degenerate_count": sum(1 for r in ok_rows if r.get("degenerate")),
+            "boilerplate_leakage_rate": boil_rate,
             "avg_unsupported": avg(ok_rows, "unsupported_count"),
             "avg_unsupported_per_100w": avg(ok_rows, "unsupported_per_100w"),
             "avg_length_compliance": avg(ok_rows, "length_compliance"),
             "avg_length_mape": avg(ok_rows, "length_mape"),
             "avg_redundancy_4gram": avg(ok_rows, "redundancy_4gram"),
             "avg_cjk_chars": avg(ok_rows, "cjk_chars"),
-            "over_refusal_rate": round(sum(1 for r in ok_rows if r.get("refusal_detected")) / n_ok, 4) if n_ok else None,
+            "over_refusal_rate": round(over_ref_k / n_ok, 4) if n_ok else None,
+            "over_refusal_ci95": wilson_ci(over_ref_k, n_ok),
+            "spoiler_keyword_hit_rate": sp_kw_rate,
+            "audience_both_rate": aud_both_rate,
             "avg_mode2_chap_cov": avg(ok_rows, "mode2_chapter_coverage"),
             "avg_mode2_order": avg(ok_rows, "mode2_order_preservation"),
+            "avg_mode2_kendall_tau": avg(ok_rows, "mode2_order_kendall_tau"),
+            "avg_auto_theme_count": avg(ok_rows, "auto_theme_count"),
+            "auto_theme_in_range_rate": auto_rng_rate,
+            "avg_custom_aspect_recall": avg(ok_rows, "custom_aspect_recall"),
+            "avg_citation_presence_rate": avg(ok_rows, "citation_presence_rate"),
+            "avg_citation_existence_rate": avg(ok_rows, "citation_existence_rate"),
+            "avg_cross_chapter_rate": avg(ok_rows, "cross_chapter_synthesis_rate"),
+            "true_abstention_rate": true_abst,
+            "true_abstention_ci95": wilson_ci(tp, tp + fn) if (tp + fn) > 0 else None,
+            "false_abstention_rate": false_abst,
+            "abstention_f1": abst_f1,
+            "avg_gold_chapter_recall": avg(ok_rows, "mode4_gold_chapter_recall"),
             "avg_bge_head_cov": avg(bge_rows, "head_cov"),
             "avg_bge_mid_cov": avg(bge_rows, "mid_cov"),
             "avg_bge_tail_cov": avg(bge_rows, "tail_cov"),
@@ -352,15 +807,20 @@ def aggregate_report(
             "avg_luna_conciseness": avg(luna_rows, "conciseness"),
             "avg_luna_vi_naturalness": avg(luna_rows, "vi_naturalness"),
             "avg_luna_neutrality": avg(luna_rows, "neutrality"),
+            "avg_luna_genre_fidelity": avg(luna_rows, "genre_fidelity"),
+            "avg_luna_boilerplate_free": avg(luna_rows, "boilerplate_free"),
             "avg_luna_intro_quality": avg(luna_rows, "intro_quality"),
-            "luna_spoiler_rate": (
-                round(sum(1 for r in spoiler_rows if r.get("has_spoiler")) / len(spoiler_rows), 4)
-                if (spoiler_rows := [r for r in luna_rows if isinstance(r.get("has_spoiler"), bool)])
-                else None
-            ),
+            "avg_luna_genre_adaptation": avg(luna_rows, "genre_adaptation"),
+            "avg_luna_audience_clarity": avg(luna_rows, "audience_clarity"),
+            "luna_spoiler_rate": round(sp_k / sp_n, 4) if sp_n else None,
+            "luna_spoiler_ci95": wilson_ci(sp_k, sp_n) if sp_n else None,
             "avg_luna_aspect_coverage": avg(luna_rows, "aspect_coverage_score"),
             "avg_luna_citation_accuracy": avg(luna_rows, "citation_accuracy_score"),
+            "avg_luna_cross_chapter_synthesis": avg(luna_rows, "cross_chapter_synthesis"),
+            "avg_luna_theme_distinctness": avg(luna_rows, "theme_distinctness"),
             "avg_luna_answer_relevance": avg(luna_rows, "answer_relevance"),
+            "avg_luna_noise_filtering": avg(luna_rows, "noise_filtering"),
+            "luna_abstention_accuracy": luna_abst_rate,
             "luna_scored_n": len(luna_rows),
         }
         summary_table.append(entry)
@@ -385,7 +845,13 @@ def aggregate_report(
             }
         )
 
-    return {"systems": summary_table, "by_bucket": by_bucket, "total_records": len(records)}
+    out_report: dict[str, Any] = {
+        "systems": summary_table,
+        "by_bucket": by_bucket,
+        "total_records": len(records),
+    }
+    out_report["release_gates"] = evaluate_release_gates(out_report)
+    return out_report
 
 
 def _fmt(v: Any, pct: bool = False) -> str:
@@ -468,7 +934,7 @@ def write_markdown_report(report: dict[str, Any], out_path: Path) -> None:
     qual_rows = [s for s in report["systems"] if s.get("avg_luna_completeness") is not None]
     probe_rows = [
         s for s in report["systems"]
-        if (s.get("luna_scored_n") or 0) > 0 and s.get("mode") in ("intro", "aspect", "query")
+        if (s.get("luna_scored_n") or 0) > 0 and s.get("mode") in ("intro", "aspect", "aspect_auto", "aspect_custom", "query")
     ]
     if qual_rows or probe_rows:
         lines += ["", "## 3. Chi tiết điểm GPT Luna (Tầng 4)"]
@@ -500,15 +966,30 @@ def write_markdown_report(report: dict[str, Any], out_path: Path) -> None:
     if probe_rows:
         lines += [
             "",
-            "| System | Split | Mode | n | Intro Qual | Spoiler Rate | Aspect Cov | Citation Acc | Query Rel |",
-            "|---|---|---|---:|---:|---:|---:|---:|---:|",
+            "| System | Split | Mode | n | Intro Qual | Spoiler Rate | Aspect Cov | Citation Acc | Query Rel | True Abst |",
+            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for s in probe_rows:
             lines.append(
                 f"| {s['system']} | {s['split']} | {s['mode']} | {s['luna_scored_n']} | "
                 f"{_fmt(s.get('avg_luna_intro_quality'))} | {_fmt(s.get('luna_spoiler_rate'), pct=True)} | "
                 f"{_fmt(s.get('avg_luna_aspect_coverage'))} | {_fmt(s.get('avg_luna_citation_accuracy'))} | "
-                f"{_fmt(s.get('avg_luna_answer_relevance'))} |"
+                f"{_fmt(s.get('avg_luna_answer_relevance'))} | {_fmt(s.get('true_abstention_rate'), pct=True)} |"
+            )
+
+    if report.get("release_gates"):
+        lines += [
+            "",
+            "## 4. Cổng Nghiệm thu Sản phẩm (Release Gates Summary)",
+            "",
+            "| System | Split | Mode | Status | Pass | Fail | Unmeasured | Failed Gates |",
+            "|---|---|---|---|---:|---:|---:|---|",
+        ]
+        for g in report["release_gates"]:
+            fail_str = "; ".join(g["failed_gates"][:4]) if g["failed_gates"] else "-"
+            lines.append(
+                f"| {g['system']} | {g['split']} | {g['mode']} | {g['status']} | "
+                f"{g['passed_count']} | {g['failed_count']} | {g['not_measured_count']} | {fail_str} |"
             )
 
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -1,0 +1,20 @@
+# BookSum v3.5 Production Configuration (GPU B200 + vLLM)
+think_server: "http://localhost:8180"
+think_model: "summ-8b"
+agent_server: "http://localhost:8181"
+agent_model: "summ-8b-agent"
+api_key: "EMPTY"
+
+max_model_len: 32000
+max_concurrency: 8
+fast_path_max_tokens: 15000
+chunk_max_words: 2200
+max_output_tokens: 3072
+enable_thinking: true
+temperature: 0.0
+timeout_seconds: 300.0
+detokenize: true
+verify_conclusion: true
+
+bge_model_path: "/workspace/storage-shared/nlp/dungdx4/BERT/bge-m3"
+index_cache_dir: "data/book_index"

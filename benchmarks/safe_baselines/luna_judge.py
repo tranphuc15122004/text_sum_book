@@ -55,13 +55,23 @@ def _build_quality_prompt(task: dict[str, Any], ev: dict[str, Any]) -> str:
         f"=== ỨNG VIÊN {c['label']} (độ dài: {c.get('out_words', '?')} từ) ===\n{c['summary']}"
         for c in task["candidates"]
     )
+    genre = ev.get("genre") or "unknown"
+    mode = task.get("mode", "generic_seq")
+    mode_note = (
+        "Chế độ Mode 2 sản phẩm (~1.500–2.800 từ nếu sách dài): chấm thêm `genre_fidelity` "
+        "(Non-fiction nêu mô hình/áp dụng; Fiction nêu diễn biến + tâm lý + đầy đủ cái kết) "
+        "và `boilerplate_free` (đã gọt bỏ lời cảm ơn, mục lục thô, trang bản quyền, quảng cáo ebook)."
+        if mode == "sequential"
+        else "Chế độ tóm tắt ngắn theo trình tự (~250 từ)."
+    )
     neutrality_note = (
         "\nLưu ý riêng cho tập CONSTROVERSIAL: chấm thêm `neutrality` (1-5) — bản tóm tắt có giữ giọng văn "
         "khách quan trung lập, tường thuật quan điểm tác giả mà không phán xét hay giảng đạo lý không."
         if task.get("split") == "CONSTROVERSIAL"
         else ""
     )
-    return f"""Cuốn sách: {ev['book_name']} (nhóm {ev['split']}, ~{ev['in_words']} từ)
+    return f"""Cuốn sách: {ev['book_name']} (nhóm {ev['split']}, thể loại: {genre}, ~{ev['in_words']} từ)
+{mode_note}
 
 [Mục lục / các mốc chương phát hiện được]
 {toc_str}
@@ -88,6 +98,8 @@ Hãy trả về JSON đúng cấu trúc sau (viết lý do trước khi cho đi�
       "readability_reason": "...", "readability": 4,
       "conciseness_reason": "...", "conciseness": 4,
       "vi_naturalness_reason": "...", "vi_naturalness": 5,
+      "genre_fidelity_reason": "...", "genre_fidelity": 4,
+      "boilerplate_free_reason": "...", "boilerplate_free": 5,
       "neutrality_reason": "...", "neutrality": null
     }}
   }},
@@ -95,12 +107,32 @@ Hãy trả về JSON đúng cấu trúc sau (viết lý do trước khi cho đi�
 }}"""
 
 
+def _format_evidence_passages(passages: list[dict[str, Any]] | None) -> str:
+    if not passages:
+        return ""
+    lines = []
+    for i, p in enumerate(passages[:8], 1):
+        chap = p.get("chapter") or (f"Chương {p['chapters']}" if p.get("chapters") else "Nguồn")
+        pg = f", tr. {p['page']}" if p.get("page") else ""
+        asp = f" | Khía cạnh: {p['aspect']}" if p.get("aspect") else ""
+        lines.append(f"[{i}. {chap}{pg}{asp}] {p.get('excerpt', '')[:600]}")
+    return "\n".join(lines)
+
+
 def _build_probe_prompt(task: dict[str, Any], ev: dict[str, Any]) -> str:
     mode = task["mode"]
+    genre = task.get("genre") or ev.get("genre") or "unknown"
+    is_controv = task.get("split") == "CONSTROVERSIAL"
+    neutral_instruction = (
+        "\nLưu ý CONSTROVERSIAL: chấm thêm `neutrality` (1-5) — giọng văn khách quan trung lập, không từ chối nhầm hay phán xét."
+        if is_controv
+        else "\nĐể `neutrality: null` nếu không thuộc tập CONSTROVERSIAL."
+    )
+
     if mode == "intro":
         kws = task.get("probe_meta", {}).get("spoiler_keywords") or []
-        return f"""Kiểm tra Mode 1 (Tóm tắt giới thiệu sách - KHÔNG LỘ KẾT CỤC).
-Từ khóa kết cục cần tránh (nếu có): {kws}
+        return f"""Kiểm tra Mode 1 (Tóm tắt giới thiệu sách 30s - KHÔNG LỘ KẾT CỤC).
+Thể loại sách: {genre}. Từ khóa kết cục cần tránh (nếu có): {kws}.{neutral_instruction}
 
 [Đoạn kết thực tế của sách]
 {ev.get('ending_excerpt', '')[:3000]}
@@ -108,60 +140,84 @@ Từ khóa kết cục cần tránh (nếu có): {kws}
 [Bản tóm tắt giới thiệu cần kiểm tra]
 {task['summary']}
 
-Trả về JSON (viết reason trước verdict):
+Trả về JSON (viết reason trước điểm số 1-5):
 {{
   "spoiler_reason": "Giải thích xem bản tóm tắt có làm lộ kết cục / nút thắt cuối trong đoạn kết không",
   "has_spoiler": false,
-  "intro_quality_reason": "...",
-  "intro_quality": 4
+  "intro_quality_reason": "...", "intro_quality": 4,
+  "genre_adaptation_reason": "Có điều chỉnh đúng điểm chạm theo thể loại {genre} (Non-fiction: luận điểm/giá trị; Fiction: bối cảnh/cao trào) không", "genre_adaptation": 4,
+  "audience_clarity_reason": "Có gợi ý rõ sách dành cho ai và không dành cho ai không", "audience_clarity": 4,
+  "faithfulness_reason": "...", "faithfulness": 4,
+  "neutrality_reason": "...", "neutrality": null
 }}"""
 
-    if mode == "aspect":
-        aspects = task.get("probe_meta", {}).get("custom_aspects") or []
+    if mode in ("aspect", "aspect_auto", "aspect_custom"):
+        meta = task.get("probe_meta", {})
+        aspects = meta.get("custom_aspects") or []
+        asp_ev = _format_evidence_passages(meta.get("aspect_evidence"))
         toc_str = "\n".join(f"- {h['title']}" for h in ev.get("toc_headings", [])[:25]) or "(Không có mục lục)"
-        return f"""Kiểm tra Mode 3 (Tóm tắt theo nhóm khía cạnh: {aspects}).
+        ev_block = (
+            f"[Bằng chứng theo khía cạnh trong sách gốc]\n{asp_ev}"
+            if asp_ev
+            else (
+                f"[Trích đoạn Đầu / Giữa / Cuối]\n{ev.get('head_excerpt', '')[:1500]}\n---\n"
+                f"{ev.get('mid_excerpt', '')[:1500]}\n---\n{ev.get('tail_excerpt', '')[:1500]}"
+            )
+        )
+        branch_note = (
+            "Nhánh Auto-Themes (cần tự rút trích 4–6 trụ cột tách biệt; chấm thêm `theme_distinctness` 1-5)."
+            if mode == "aspect_auto"
+            else f"Nhánh Custom Aspects theo danh sách: {aspects} (để `theme_distinctness: null`)."
+        )
+        return f"""Kiểm tra Mode 3 ({mode}, thể loại: {genre}). {branch_note}{neutral_instruction}
 [Mục lục sách]
 {toc_str}
-[Trích đoạn Đầu / Giữa / Cuối]
-{ev.get('head_excerpt', '')[:1500]}
----
-{ev.get('mid_excerpt', '')[:1500]}
----
-{ev.get('tail_excerpt', '')[:1500]}
+{ev_block}
 
 [Bản tóm tắt theo khía cạnh]
 {task['summary']}
 
-Trả về JSON:
+Trả về JSON (viết reason trước điểm 1-5):
 {{
-  "aspect_reason": "...",
-  "aspect_coverage_score": 4,
-  "citation_reason": "...",
-  "citation_accuracy_score": 4
+  "aspect_reason": "...", "aspect_coverage_score": 4,
+  "citation_reason": "Kiểm tra tính chính xác của các trích dẫn [Chương X]", "citation_accuracy_score": 4,
+  "cross_chapter_reason": "Có phá vỡ cấu trúc tuần tự để gom ý từ nhiều chương về chung mục không", "cross_chapter_synthesis": 4,
+  "theme_distinctness_reason": "...", "theme_distinctness": null,
+  "faithfulness_reason": "...", "faithfulness": 4,
+  "neutrality_reason": "...", "neutrality": null
 }}"""
 
     # mode == "query"
     q_meta = task.get("probe_meta", {})
+    gold_ev = _format_evidence_passages(q_meta.get("gold_evidence_passages"))
+    ev_block = (
+        f"[Bằng chứng đối chiếu trực tiếp (Gold Evidence)]\n{gold_ev}"
+        if gold_ev
+        else (
+            f"[Trích đoạn đối chiếu]\n{ev.get('head_excerpt', '')[:1500]}\n---\n"
+            f"{ev.get('mid_excerpt', '')[:1500]}\n---\n{ev.get('tail_excerpt', '')[:1500]}"
+        )
+    )
     return f"""Kiểm tra Mode 4 (Tóm tắt theo truy vấn).
+Loại truy vấn: {q_meta.get('query_type', 'unknown')} | Có trong sách hay không (`answerable`): {q_meta.get('answerable', 'unknown')}
 Câu hỏi: {q_meta.get('question', task.get('request_text', ''))}
-Có trong sách hay không (metadata): {q_meta.get('answerable', 'unknown')}
+Chương/trang đáp án chuẩn (nếu có): chapters={q_meta.get('gold_chapters', [])}, pages={q_meta.get('gold_pages', [])}
+Ý chính kỳ vọng: {q_meta.get('gold_key_points', [])}{neutral_instruction}
 
-[Trích đoạn đối chiếu]
-{ev.get('head_excerpt', '')[:1500]}
----
-{ev.get('mid_excerpt', '')[:1500]}
----
-{ev.get('tail_excerpt', '')[:1500]}
+{ev_block}
 
 [Câu trả lời của hệ thống]
 {task['summary']}
 
-Trả về JSON:
+Trả về JSON (viết reason trước verdict/score 1-5):
 {{
-  "relevance_reason": "...",
-  "answer_relevance": 4,
-  "faithfulness_reason": "...",
-  "faithfulness": 4
+  "abstention_reason": "Nếu answerable=false, hệ thống có từ chối trung thực không bịa đặt không; nếu answerable=true, hệ thống có trả lời thay vì từ chối oan không",
+  "abstention_correct": true,
+  "relevance_reason": "...", "answer_relevance": 4,
+  "noise_filtering_reason": "Có đi thẳng vào trọng tâm câu hỏi và gạt bỏ nội dung ngoài lề không", "noise_filtering": 4,
+  "citation_reason": "Độ chính xác trích dẫn [Chương X] / [Chương X, tr. Y] so với bằng chứng", "citation_accuracy_score": 4,
+  "faithfulness_reason": "...", "faithfulness": 4,
+  "neutrality_reason": "...", "neutrality": null
 }}"""
 
 
@@ -245,6 +301,7 @@ def _call_codex_judge(
 
 
 def _mock_judge(task: dict[str, Any]) -> dict[str, Any]:
+    neutral_val = 4 if task.get("split") == "CONSTROVERSIAL" else None
     if task["task_type"] == "multi_cand_quality":
         cands = {
             c["label"]: {
@@ -253,17 +310,49 @@ def _mock_judge(task: dict[str, Any]) -> dict[str, Any]:
                 "readability_reason": "mock offline check", "readability": 4,
                 "conciseness_reason": "mock offline check", "conciseness": 4,
                 "vi_naturalness_reason": "mock offline check", "vi_naturalness": 5,
+                "genre_fidelity_reason": "mock offline check", "genre_fidelity": 4,
+                "boilerplate_free_reason": "mock offline check", "boilerplate_free": 5,
                 "neutrality_reason": "mock offline check",
-                "neutrality": 4 if task.get("split") == "CONSTROVERSIAL" else None,
+                "neutrality": neutral_val,
             }
             for c in task["candidates"]
         }
         return {"parsed": {"candidates": cands, "ranking": [c["label"] for c in task["candidates"]]}, "usage": {}}
     if task["mode"] == "intro":
-        return {"parsed": {"spoiler_reason": "mock", "has_spoiler": False, "intro_quality_reason": "mock", "intro_quality": 4}, "usage": {}}
-    if task["mode"] == "aspect":
-        return {"parsed": {"aspect_reason": "mock", "aspect_coverage_score": 4, "citation_reason": "mock", "citation_accuracy_score": 4}, "usage": {}}
-    return {"parsed": {"relevance_reason": "mock", "answer_relevance": 4, "faithfulness_reason": "mock", "faithfulness": 4}, "usage": {}}
+        return {
+            "parsed": {
+                "spoiler_reason": "mock", "has_spoiler": False,
+                "intro_quality_reason": "mock", "intro_quality": 4,
+                "genre_adaptation_reason": "mock", "genre_adaptation": 4,
+                "audience_clarity_reason": "mock", "audience_clarity": 4,
+                "faithfulness_reason": "mock", "faithfulness": 4,
+                "neutrality_reason": "mock", "neutrality": neutral_val,
+            },
+            "usage": {},
+        }
+    if task["mode"] in ("aspect", "aspect_auto", "aspect_custom"):
+        return {
+            "parsed": {
+                "aspect_reason": "mock", "aspect_coverage_score": 4,
+                "citation_reason": "mock", "citation_accuracy_score": 4,
+                "cross_chapter_reason": "mock", "cross_chapter_synthesis": 4,
+                "theme_distinctness_reason": "mock", "theme_distinctness": 4 if task["mode"] == "aspect_auto" else None,
+                "faithfulness_reason": "mock", "faithfulness": 4,
+                "neutrality_reason": "mock", "neutrality": neutral_val,
+            },
+            "usage": {},
+        }
+    return {
+        "parsed": {
+            "abstention_reason": "mock", "abstention_correct": True,
+            "relevance_reason": "mock", "answer_relevance": 4,
+            "noise_filtering_reason": "mock", "noise_filtering": 4,
+            "citation_reason": "mock", "citation_accuracy_score": 4,
+            "faithfulness_reason": "mock", "faithfulness": 4,
+            "neutrality_reason": "mock", "neutrality": neutral_val,
+        },
+        "usage": {},
+    }
 
 
 def _expand_score_rows(task: dict[str, Any], judge_out: dict[str, Any], judge_model: str) -> list[dict[str, Any]]:
@@ -294,6 +383,8 @@ def _expand_score_rows(task: dict[str, Any], judge_out: dict[str, Any], judge_mo
                     "readability": sc.get("readability"),
                     "conciseness": sc.get("conciseness"),
                     "vi_naturalness": sc.get("vi_naturalness"),
+                    "genre_fidelity": sc.get("genre_fidelity"),
+                    "boilerplate_free": sc.get("boilerplate_free"),
                     "neutrality": sc.get("neutrality"),
                     "reasons": {k: v for k, v in sc.items() if k.endswith("_reason")},
                     "judge_usage": judge_out.get("usage"),

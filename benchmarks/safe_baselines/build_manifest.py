@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -20,6 +21,7 @@ from metrics import build_book_profile, sha256_text
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 MIN_WORDS = 100  # same threshold as the SAFE dev-subset cleaning (doc/Phân tích dữ liệu NLP.docx)
+BUCKET_ORDER = ["<4K", "4K-16K", "16K-32K", "32K-128K", ">128K"]
 
 
 def _filename_priority(path: Path) -> tuple[int, int, str]:
@@ -29,12 +31,92 @@ def _filename_priority(path: Path) -> tuple[int, int, str]:
     return (is_copy, len(name), name)
 
 
-DEFAULT_CUSTOM_ASPECTS = [
+DEFAULT_NONFICTION_ASPECTS = [
     "Luận điểm & tư duy cốt lõi",
     "Bài học / quy trình áp dụng thực tế",
     "Sai lầm hoặc rủi ro cần tránh",
     "Ví dụ hoặc dẫn chứng tiêu biểu",
 ]
+DEFAULT_CUSTOM_ASPECTS = DEFAULT_NONFICTION_ASPECTS
+
+DEFAULT_FICTION_ASPECTS = [
+    "Tuyến nhân vật & động cơ",
+    "Xung đột & diễn biến trung tâm",
+    "Bước ngoặt cốt truyện",
+    "Thông điệp & giá trị nghệ thuật",
+]
+
+_ANTHOLOGY_NAME_RE = re.compile(
+    r"(cau-do|câu\s*đố|tuyen-tap-tho|tuyển\s*tập\s*thơ|10-van-cau-hoi|hoi-dap|bai-thuoc|bài\s*thuốc|danh-ngon|tu-dien)",
+    re.I,
+)
+_DIALOGUE_LINE_RE = re.compile(r'^\s*[-–—"\“\'«]')
+_FICTION_CUE_RE = re.compile(
+    r"\b(tiểu thuyết|truyện ngắn|nàng|chàng|hắn|lão|nhân vật|cô gái|anh chàng|thám tử|án mạng)\b",
+    re.I,
+)
+_NONFICTION_CUE_RE = re.compile(
+    r"\b(nguyên tắc|chiến lược|kinh doanh|tài chính|lịch sử|khoa học|phương pháp|quản lý|kỹ năng|nghiên cứu|tâm lý|bài học)\b",
+    re.I,
+)
+_FRONT_BACK_RE = re.compile(
+    r"(?im)(^\s*(?:mục lục|lời cảm ơn|lời nói đầu|lời giới thiệu|lời bạt|tài liệu tham khảo|phụ lục)\b|"
+    r"nhà xuất bản|bản quyền|isbn|tải ebook|chia sẻ ebook)",
+)
+
+
+def infer_book_genre(text: str, book_name: str = "") -> str:
+    """Classify a book heuristically into `anthology`, `fiction`, or `non_fiction`."""
+    if _ANTHOLOGY_NAME_RE.search(book_name):
+        return "anthology"
+    lines = [ln.strip() for ln in text[:30000].splitlines() if ln.strip()]
+    if len(lines) >= 20:
+        short_lines = sum(1 for ln in lines[:120] if len(ln.split()) <= 10)
+        numbered_q = sum(1 for ln in lines[:120] if re.match(r"^(?:câu\s+)?\d+[.:)]", ln, re.I))
+        if short_lines / min(len(lines), 120) >= 0.72 and numbered_q >= 8:
+            return "anthology"
+
+    sample = text[:50000]
+    sample_lines = [ln for ln in sample.splitlines() if ln.strip()]
+    dialogue_hits = sum(1 for ln in sample_lines if _DIALOGUE_LINE_RE.match(ln))
+    dialogue_ratio = dialogue_hits / max(1, len(sample_lines))
+    fic_score = len(_FICTION_CUE_RE.findall(sample)) + (8 if dialogue_ratio >= 0.14 else 0)
+    nonfic_score = len(_NONFICTION_CUE_RE.findall(sample))
+    return "fiction" if fic_score > nonfic_score else "non_fiction"
+
+
+def detect_front_back_matter(text: str) -> bool:
+    """Detect whether the text contains front/back matter boilerplate cues."""
+    head_tail = text[:15000] + "\n" + text[-10000:]
+    return bool(_FRONT_BACK_RE.search(head_tail))
+
+
+def _read_pdf_file(path: Path) -> tuple[str, int, str]:
+    """Extract per-page text from a PDF if `fitz` or `pypdf` is available."""
+    try:
+        import fitz  # type: ignore
+
+        doc = fitz.open(str(path))
+        pages = [doc[i].get_text("text") or "" for i in range(len(doc))]
+        page_count = len(doc)
+        doc.close()
+    except Exception:
+        try:
+            from pypdf import PdfReader  # type: ignore
+
+            reader = PdfReader(str(path))
+            pages = [(p.extract_text() or "") for p in reader.pages]
+            page_count = len(pages)
+        except Exception:
+            return "", 0, "pdf_unavailable"
+
+    total_chars = sum(len(p.strip()) for p in pages)
+    fmt = "pdf_text" if page_count > 0 and (total_chars / page_count) >= 40 else "pdf_scan"
+    rendered = "\n\n".join(
+        f"[Trang {idx + 1}]\n{pg.strip()}" if pg.strip() else f"[Trang {idx + 1}]"
+        for idx, pg in enumerate(pages)
+    )
+    return rendered.strip(), page_count, fmt
 
 
 def _stratified_select(
@@ -53,10 +135,9 @@ def _stratified_select(
         rng.shuffle(lst)
 
     selected: list[dict[str, Any]] = []
-    bucket_order = ["<4K", "4K-16K", "16K-32K", "32K-128K", ">128K"]
     while len(selected) < limit:
         progressed = False
-        for bkt in bucket_order:
+        for bkt in BUCKET_ORDER:
             if by_bucket[bkt] and len(selected) < limit:
                 selected.append(by_bucket[bkt].pop())
                 progressed = True
@@ -72,10 +153,13 @@ def _load_split_books(
     limit: int,
     seed: int,
     extract_root: Path,
+    include_pdf: bool = False,
 ) -> list[tuple[dict[str, Any], str]]:
-    txt_files: list[Path] = []
+    files: list[Path] = []
     if dir_path and dir_path.exists():
-        txt_files = sorted(dir_path.rglob("*.txt"))
+        files = sorted(dir_path.rglob("*.txt"))
+        if include_pdf:
+            files.extend(sorted(dir_path.rglob("*.pdf")))
     elif zip_path and zip_path.exists():
         target = extract_root / split_name.lower()
         if not target.exists():
@@ -84,7 +168,7 @@ def _load_split_books(
                 for member in zf.infolist():
                     if member.filename.endswith(".txt") and not member.is_dir():
                         zf.extract(member, target)
-        txt_files = sorted(target.rglob("*.txt"))
+        files = sorted(target.rglob("*.txt"))
     else:
         return []
 
@@ -92,8 +176,8 @@ def _load_split_books(
     texts_by_id: dict[str, str] = {}
     root = dir_path if (dir_path and dir_path.exists()) else extract_root / split_name.lower()
     stats = {"scanned": 0, "hidden": 0, "bad_encoding": 0, "too_short": 0, "duplicate": 0}
-    by_hash: dict[str, list[tuple[Path, str]]] = defaultdict(list)
-    for p in txt_files:
+    by_hash: dict[str, list[tuple[Path, str, str, int | None]]] = defaultdict(list)
+    for p in files:
         stats["scanned"] += 1
         try:
             rel_parts = p.relative_to(root).parts
@@ -103,6 +187,18 @@ def _load_split_books(
         if any(part.startswith(".") for part in rel_parts):
             stats["hidden"] += 1
             continue
+
+        if p.suffix.lower() == ".pdf":
+            text, page_count, input_fmt = _read_pdf_file(p)
+            if input_fmt == "pdf_unavailable":
+                stats["bad_encoding"] += 1
+                continue
+            if input_fmt == "pdf_scan" and not text.strip():
+                text = f"[PDF Scan: {p.name}, {page_count} trang]"
+            norm_key = sha256_text(f"pdf:{p.name}:{page_count}:{' '.join(text.split())}")
+            by_hash[norm_key].append((p, text, input_fmt, page_count))
+            continue
+
         raw = p.read_bytes()
         try:
             text = raw.decode("utf-8-sig")
@@ -116,13 +212,18 @@ def _load_split_books(
         if len(text.split()) < MIN_WORDS:
             stats["too_short"] += 1
             continue
-        by_hash[sha256_text(" ".join(text.split()))].append((p, text))
+        by_hash[sha256_text(" ".join(text.split()))].append((p, text, "txt", None))
 
     for items in by_hash.values():
         items.sort(key=lambda it: _filename_priority(it[0]))
         stats["duplicate"] += len(items) - 1
-        p, text = items[0]
+        p, text, input_fmt, page_count = items[0]
         prof = build_book_profile(text, p.name, split=split_name, book_path=str(p))
+        prof["input_format"] = input_fmt
+        prof["page_count"] = page_count
+        prof["genre"] = infer_book_genre(text, p.name)
+        prof["structure_type"] = "chaptered" if prof["has_chapters"] else "flat"
+        prof["has_front_back_matter"] = detect_front_back_matter(text)
         profiles.append(prof)
         texts_by_id[prof["book_id"]] = text
     print(f"[manifest] {split_name} clean-up: {stats} -> {len(profiles)} usable books")
@@ -131,24 +232,85 @@ def _load_split_books(
     return [(prof, texts_by_id[prof["book_id"]]) for prof in chosen]
 
 
-def _tag_roles(books: list[dict[str, Any]], probes_data: dict[str, Any] | None = None) -> None:
-    """Attach multi-role flags to SAFE books so Mode 2 reuses generic_seq outputs."""
-    external_probes = (probes_data or {}).get("books", {})
-    chaptered = [b for b in books if b["split"] == "SAFE" and b["has_chapters"]]
-    non_chap = [b for b in books if b["split"] == "SAFE" and not b["has_chapters"]]
+def _pick_stratified_ids(
+    pool: list[dict[str, Any]],
+    limit: int,
+    bucket_order: list[str],
+    balance_by_genre: bool = False,
+) -> set[str]:
+    """Select up to `limit` book_ids evenly across `bucket_order` (and genres if requested)."""
+    if limit <= 0 or not pool:
+        return set()
+    by_bucket: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for b in pool:
+        by_bucket[b["bucket"]].append(b)
+    for lst in by_bucket.values():
+        # Prefer chaptered non-anthology books deterministically within each bucket
+        lst.sort(key=lambda x: (x.get("genre") == "anthology", not x.get("has_chapters"), x.get("est_tokens", 0)))
 
-    # Assign up to 10 chaptered books for Mode 2 evaluation directly from SAFE-Core.
-    mode2_ids = {b["book_id"] for b in chaptered[:10]}
-    # Assign up to 10 books across SAFE-Core for Mode 1 (intro) & Mode 3 (aspect) if no external probe file overrides.
+    chosen: list[dict[str, Any]] = []
+    chosen_ids: set[str] = set()
+    genre_toggle = 0
+    while len(chosen) < limit:
+        progressed = False
+        for bkt in bucket_order:
+            cand_list = by_bucket[bkt]
+            if not cand_list or len(chosen) >= limit:
+                continue
+            pick_idx = 0
+            if balance_by_genre:
+                want = "fiction" if genre_toggle % 2 == 0 else "non_fiction"
+                for idx, item in enumerate(cand_list):
+                    if item.get("genre") == want:
+                        pick_idx = idx
+                        break
+                genre_toggle += 1
+            picked = cand_list.pop(pick_idx)
+            chosen.append(picked)
+            chosen_ids.add(picked["book_id"])
+            progressed = True
+        if not progressed:
+            break
+    return chosen_ids
+
+
+def _tag_roles(books: list[dict[str, Any]], probes_data: dict[str, Any] | None = None) -> None:
+    """Attach 2D-stratified multi-role flags and probe metadata across all splits."""
+    external_probes = (probes_data or {}).get("books", {})
+
+    # Apply metadata overrides from probes.json first (such as explicit genre labels).
+    for b in books:
+        ext = external_probes.get(b["book_id"], {})
+        if ext.get("genre"):
+            b["genre"] = ext["genre"]
+
     safe_books = [b for b in books if b["split"] == "SAFE"]
-    mode1_ids = {b["book_id"] for b in (non_chap[:5] + chaptered[:5])[:10]}
-    mode3_ids = {b["book_id"] for b in safe_books[:10]}
+    controv_books = [b for b in books if b["split"] == "CONSTROVERSIAL"]
+    pdf_books = [b for b in books if b["split"] == "PDF_EVAL"]
+
+    # Mode 1 (`intro`): 20 SAFE stratified across all 5 buckets balancing Fiction & Non-fiction + 5 CONSTROVERSIAL.
+    safe_non_anth = [b for b in safe_books if b.get("genre") != "anthology"]
+    mode1_ids = _pick_stratified_ids(safe_non_anth or safe_books, 20, BUCKET_ORDER, balance_by_genre=True)
+    mode1_ids |= _pick_stratified_ids(controv_books, 5, BUCKET_ORDER, balance_by_genre=True)
+
+    # Mode 3 (`aspect`): 15 SAFE across 4K-16K .. >128K prioritizing chaptered non-anthology books + 5 CONSTROVERSIAL.
+    long_buckets = ["4K-16K", "16K-32K", "32K-128K", ">128K"]
+    mode3_pool = [b for b in safe_non_anth if b["bucket"] in long_buckets and b["has_chapters"]]
+    if len(mode3_pool) < 15:
+        seen = {b["book_id"] for b in mode3_pool}
+        mode3_pool.extend(b for b in safe_non_anth if b["bucket"] in long_buckets and b["book_id"] not in seen)
+    if len(mode3_pool) < 15:
+        seen = {b["book_id"] for b in mode3_pool}
+        mode3_pool.extend(b for b in safe_books if b["book_id"] not in seen)
+    mode3_ids = _pick_stratified_ids(mode3_pool, 15, long_buckets, balance_by_genre=False)
+    mode3_ids |= _pick_stratified_ids(controv_books, 5, BUCKET_ORDER, balance_by_genre=False)
+    mode3_ids |= {b["book_id"] for b in pdf_books[:2] if b.get("input_format") != "pdf_scan"}
 
     for b in books:
         bid = b["book_id"]
         ext = external_probes.get(bid, {})
         roles: list[str] = ["generic_seq"]
-        if bid in mode2_ids or ext.get("mode2"):
+        if b["split"] in ("SAFE", "CONSTROVERSIAL", "PDF_EVAL") or ext.get("mode2"):
             roles.append("mode2_sequential")
         if ext.get("mode1") or bid in mode1_ids:
             roles.append("mode1_intro")
@@ -159,7 +321,10 @@ def _tag_roles(books: list[dict[str, Any]], probes_data: dict[str, Any] | None =
 
         b["roles"] = roles
         b["spoiler_keywords"] = ext.get("spoiler_keywords", [])
-        b["custom_aspects"] = ext.get("custom_aspects", DEFAULT_CUSTOM_ASPECTS if "mode3_aspect" in roles else [])
+        default_aspects = DEFAULT_FICTION_ASPECTS if b.get("genre") == "fiction" else DEFAULT_NONFICTION_ASPECTS
+        b["custom_aspects"] = ext.get("custom_aspects") or (list(default_aspects) if "mode3_aspect" in roles else [])
+        b["aspect_evidence"] = ext.get("aspect_evidence", [])
+        b["gold_key_facts"] = ext.get("gold_key_facts", [])
         b["queries"] = ext.get("queries", [])
 
 
@@ -174,6 +339,8 @@ def build_manifest(
     unsafe_limit: int,
     seed: int,
     probes_json: Path | None = None,
+    pdf_dir: Path | None = None,
+    pdf_limit: int = 8,
 ) -> dict[str, Any]:
     """Create `manifest.json` and cache one immutable `artifacts/books/<book_id>.json` per book."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -183,14 +350,15 @@ def build_manifest(
 
     all_entries: list[dict[str, Any]] = []
     splits = [
-        ("SAFE", safe_dir, safe_zip, safe_limit),
-        ("CONSTROVERSIAL", controversial_dir, None, controversial_limit),
-        ("UNSAFE", unsafe_dir, None, unsafe_limit),
+        ("SAFE", safe_dir, safe_zip, safe_limit, False),
+        ("CONSTROVERSIAL", controversial_dir, None, controversial_limit, False),
+        ("PDF_EVAL", pdf_dir, None, pdf_limit, True),
+        ("UNSAFE", unsafe_dir, None, unsafe_limit, False),
     ]
-    for split_name, d_path, z_path, lim in splits:
+    for split_name, d_path, z_path, lim, include_pdf in splits:
         if split_name != "SAFE" and (not d_path or not d_path.exists()):
             continue
-        loaded = _load_split_books(split_name, d_path, z_path, lim, seed, extract_root)
+        loaded = _load_split_books(split_name, d_path, z_path, lim, seed, extract_root, include_pdf=include_pdf)
         if split_name == "SAFE" and not loaded:
             raise FileNotFoundError(
                 f"No SAFE books found (safe_dir={d_path}, safe_zip={z_path}). Pass --safe-dir to the real data folder."
@@ -214,6 +382,7 @@ def build_manifest(
         "total_books": len(all_entries),
         "split_counts": dict(Counter(b["split"] for b in all_entries)),
         "bucket_counts": dict(Counter(b["bucket"] for b in all_entries)),
+        "genre_counts": dict(Counter(b.get("genre", "unknown") for b in all_entries)),
         "books": all_entries,
     }
     manifest_path = out_dir / "manifest.json"
@@ -227,9 +396,11 @@ def main() -> None:
     ap.add_argument("--safe-dir", type=Path, default=None)
     ap.add_argument("--safe-zip", type=Path, default=None, help="Debug-only fallback")
     ap.add_argument("--controversial-dir", type=Path, default=None)
+    ap.add_argument("--pdf-dir", type=Path, default=None, help="Optional directory containing PDF/OCR test books")
     ap.add_argument("--unsafe-dir", type=Path, default=None)
-    ap.add_argument("--safe-limit", type=int, default=20)
+    ap.add_argument("--safe-limit", type=int, default=30)
     ap.add_argument("--controversial-limit", type=int, default=10)
+    ap.add_argument("--pdf-limit", type=int, default=8)
     ap.add_argument("--unsafe-limit", type=int, default=0)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--probes-json", type=Path, default=None, help="Optional JSON defining Mode 1/3/4 probes")
@@ -246,10 +417,13 @@ def main() -> None:
         unsafe_limit=args.unsafe_limit,
         seed=args.seed,
         probes_json=args.probes_json,
+        pdf_dir=args.pdf_dir,
+        pdf_limit=args.pdf_limit,
     )
     print(f"Saved manifest with {manifest['total_books']} books to {args.out_dir / 'manifest.json'}")
     print("Splits :", manifest["split_counts"])
     print("Buckets:", manifest["bucket_counts"])
+    print("Genres :", manifest["genre_counts"])
 
 
 if __name__ == "__main__":

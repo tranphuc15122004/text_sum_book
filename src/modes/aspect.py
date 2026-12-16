@@ -1,0 +1,309 @@
+"""Mode 3 Engine: Thematic / Aspect-Based Book Summarization (`aspect_auto` & `aspect_custom`).
+
+Solves the baseline failure (`Aspect Coverage = 2.10`, `Citation = 2.40`) by:
+1. Discovering 4-6 cross-cutting themes (`aspect_auto`) or honoring user `custom_aspects`.
+2. Gathering multi-chapter evidence per aspect via Contextual BM25/Dense + `chapter_cap=2`.
+3. Synthesizing each aspect independently in parallel (`parallel=8`) like `summarize_legal`.
+4. Enforcing a deterministic Citation Grounding Gate so every `[Chương X]` exists in input evidence.
+"""
+from __future__ import annotations
+
+import re
+import time
+from typing import Any, Callable
+
+from src.core.config import BookSumV3Config
+from src.core.think_protocol import parse_length_request
+from src.core.verifier import verify_summary
+from src.core.vllm_adapter import ContextLengthError, DualProtocolVLLMClient
+from src.indexing.bm25 import HybridRetriever, VietnameseBM25Index
+from src.indexing.models import BookIndex, IndexedChunk
+from src.indexing.store import BookIndexStore
+from src.modes.base import ModeResult
+
+_DEFAULT_NONFICTION_THEMES = [
+    "Tư duy & Luận điểm Cốt lõi",
+    "Mô hình & Nguyên tắc Vận hành",
+    "Phương pháp & Quy trình Áp dụng Thực tế",
+    "Sai lầm Cần tránh & Điều kiện Thành công",
+]
+_DEFAULT_FICTION_THEMES = [
+    "Hệ thống Nhân vật & Động cơ Tâm lý",
+    "Bối cảnh Xã hội & Không gian Nghệ thuật",
+    "Xung đột Trung tâm & Bước ngoặt Cốt truyện",
+    "Thông điệp Tư tưởng & Giá trị Tác phẩm",
+]
+_LINE_PREFIX_RE = re.compile(r"^\s*(?:[-*•+]|\d+[.)]|#+\s*)\s*")
+_CHAP_CITE_RE = re.compile(r"(\[?\b(?:chương|phần|hồi|quyển|chapter|part)\s+(\d+)\b[^\]]*\]?)", re.I)
+
+
+def _format_chunk_for_aspect(ch: IndexedChunk, include_pages: bool) -> str:
+    loc = f"Chương {ch.chapter_id}, tr. {ch.page_start}" if include_pages else f"Chương {ch.chapter_id}"
+    return f"[{loc} — {ch.chapter_title}]\n{ch.text}"
+
+
+def _ground_section_citations(
+    text: str,
+    allowed_chaps: set[int],
+    valid_toc_nums: set[int],
+) -> tuple[str, int, set[int]]:
+    """Strip phantom citations and guarantee every aspect cites only grounded chapters."""
+    removed = 0
+    valid_pool = allowed_chaps & valid_toc_nums if valid_toc_nums else allowed_chaps
+    kept_chaps: set[int] = set()
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal removed
+        full_tok, num_str = m.group(1), m.group(2)
+        num = int(num_str)
+        if num in valid_pool:
+            kept_chaps.add(num)
+            return full_tok
+        removed += 1
+        return ""
+
+    cleaned = _CHAP_CITE_RE.sub(_repl, text or "")
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned).strip()
+
+    if not kept_chaps and valid_pool:
+        refs = ", ".join(f"[Chương {c}]" for c in sorted(valid_pool)[:4])
+        cleaned = f"{cleaned}\n\n*Nguồn đối chiếu: {refs}*".strip()
+        kept_chaps = set(sorted(valid_pool)[:4])
+
+    return cleaned, removed, kept_chaps
+
+
+class AspectSummarizer:
+    """Mode 3 (`aspect_auto` & `aspect_custom`) cross-chapter synthesis engine."""
+
+    def __init__(
+        self,
+        client: DualProtocolVLLMClient,
+        config: BookSumV3Config,
+        store: BookIndexStore | None = None,
+        dense_scorer: Callable[[str, list[str]], list[float]] | None = None,
+    ) -> None:
+        self.client = client
+        self.config = config
+        self.store = store
+        self.dense_scorer = dense_scorer
+
+    def _extract_auto_themes(
+        self,
+        book_index: BookIndex,
+        l1_cache: dict[str, str],
+        call_logs: list[dict[str, Any]],
+    ) -> list[str]:
+        body_chapters = book_index.body_chapters or book_index.chapters
+        genre = book_index.metadata.genre
+        overview_parts = [f"- {ch.title}: {' '.join((l1_cache.get(f'ch_{ch.chapter_id}') or book_index.chapter_text(ch.chapter_id)).split()[:90])}" for ch in body_chapters[:16]]
+        sys_p = (
+            "Bạn là chuyên gia phân tích cấu trúc sách. Hãy rút trích ĐÚNG 4 đến 6 trụ cột kiến thức/chủ đề "
+            "lớn nhất xuyên suốt toàn cuốn sách (phá vỡ ranh giới chương, KHÔNG lặp lại tên 'Chương 1', 'Chương 2'). "
+            "Mỗi dòng viết đúng 1 tên trụ cột ngắn gọn (4–10 từ), đánh số 1., 2., 3., ..."
+        )
+        user_p = f"Thể loại: {genre}\n[Tổng quan các phần]\n" + "\n".join(overview_parts)
+        out = self.client.generate_structured(
+            sys_p,
+            user_p,
+            max_tokens=300,
+            temperature=0.0,
+            stage="mode3_auto_themes",
+            call_logs=call_logs,
+        )
+        themes: list[str] = []
+        for raw_ln in out["text"].splitlines():
+            clean = _LINE_PREFIX_RE.sub("", raw_ln).strip(" *:-")
+            if not clean or len(clean.split()) < 2:
+                continue
+            if re.match(r"^(chương|chapter)\s+\d+$", clean, re.I):
+                continue
+            if clean not in themes:
+                themes.append(clean[:90])
+            if len(themes) == 6:
+                break
+
+        defaults = _DEFAULT_FICTION_THEMES if genre == "fiction" else _DEFAULT_NONFICTION_THEMES
+        for d in defaults:
+            if len(themes) >= 4:
+                break
+            if d not in themes:
+                themes.append(d)
+        return themes[:6]
+
+    def _gather_evidence(
+        self,
+        aspect: str,
+        retriever: HybridRetriever,
+        book_index: BookIndex,
+    ) -> list[IndexedChunk]:
+        hits = retriever.retrieve(
+            aspect,
+            top_k=8,
+            chapter_cap=2,
+            allowed_roles={"body"},
+        )
+        chunks = [ch for ch, _ in hits]
+        body_chapters = book_index.body_chapters or book_index.chapters
+
+        # Fallback to opening/representative body chunks when lexical BM25 yields <2 chapters or empty
+        seen_ids = {c.chunk_id for c in chunks}
+        distinct_chaps = {c.chapter_id for c in chunks}
+        if (not chunks or (len(body_chapters) >= 2 and len(distinct_chaps) < 2)) and body_chapters:
+            step = max(1, len(body_chapters) // 4)
+            for ch in body_chapters[::step]:
+                ch_chunks = book_index.chunks_for_chapter(ch.chapter_id)
+                if not ch_chunks:
+                    continue
+                cand = ch_chunks[0]
+                if cand.chunk_id not in seen_ids:
+                    chunks.append(cand)
+                    seen_ids.add(cand.chunk_id)
+                    distinct_chaps.add(cand.chapter_id)
+                if len(chunks) >= 8:
+                    break
+        return chunks[:8]
+
+    def summarize(
+        self,
+        book_index: BookIndex,
+        bm25_index: VietnameseBM25Index,
+        *,
+        custom_aspects: list[str] | None = None,
+        target_words: int | None = None,
+        index_cache_hit: bool = False,
+    ) -> ModeResult:
+        t0 = time.perf_counter()
+        call_logs: list[dict[str, Any]] = []
+        meta = book_index.metadata
+        body_chapters = book_index.body_chapters or book_index.chapters
+        if not body_chapters:
+            return ModeResult(
+                mode="aspect_custom" if custom_aspects else "aspect_auto",
+                summary="",
+                status_code="EMPTY_BOOK",
+                book_id=meta.book_id,
+                book_sha256=meta.content_sha256,
+                genre=meta.genre,
+                route="empty",
+                index_cache_hit=index_cache_hit,
+                latency_s=round(time.perf_counter() - t0, 3),
+            )
+
+        mode_label = "aspect_custom" if custom_aspects else "aspect_auto"
+        model_key = f"{self.config.think_model}|m2"
+        l1_cache = self.store.load_l1_cache(meta.content_sha256, model_key) if self.store else {}
+
+        aspects = [a.strip() for a in (custom_aspects or []) if a.strip()]
+        if not aspects:
+            aspects = self._extract_auto_themes(book_index, l1_cache, call_logs)
+
+        total_target = target_words or max(600, min(1400, len(aspects) * 200))
+        per_aspect_words = max(120, min(320, int(total_target / max(1, len(aspects)))))
+        include_pages = not meta.estimated_page
+        retriever = HybridRetriever(bm25_index, book_index.chunks, dense_scorer=self.dense_scorer)
+        valid_toc_nums = {int(h["index"]) for h in book_index.toc_headings if isinstance(h.get("index"), int)}
+        valid_toc_nums.update(ch.chapter_id for ch in body_chapters)
+
+        def synthesize_aspect(pair: tuple[int, str]) -> dict[str, Any]:
+            idx, asp = pair
+            ev_chunks = self._gather_evidence(asp, retriever, book_index)
+            if not ev_chunks:
+                return {
+                    "aspect": asp,
+                    "body": "Không tìm thấy bằng chứng rõ ràng cho khía cạnh này trong sách.",
+                    "evidence_chapters": [],
+                    "cited_chapters": [],
+                    "removed": 0,
+                }
+
+            allowed_chaps = {c.chapter_id for c in ev_chunks}
+            ev_text = "\n\n".join(_format_chunk_for_aspect(c, include_pages=include_pages) for c in ev_chunks)
+            req = (
+                f"Tổng hợp chuyên sâu khía cạnh '{asp}' bằng cách gom luận điểm từ các trích đoạn trên "
+                f"(không kể lại câu chuyện từ đầu đến cuối). BẮT BUỘC trích dẫn nguồn dạng [Chương X] "
+                f"sau mỗi ý chính dựa đúng vào nhãn chương được cung cấp, khoảng {per_aspect_words} từ."
+            )
+            try:
+                out = self.client.summarize_think(
+                    [ev_text],
+                    request=req,
+                    style="sach",
+                    length_text=f"khoảng {per_aspect_words} từ",
+                    temperature=self.config.temperature,
+                    max_tokens=min(self.config.max_output_tokens, 1536),
+                    stage=f"mode3_aspect_{idx + 1}",
+                    call_logs=call_logs,
+                )
+            except ContextLengthError:
+                trimmed = "\n\n".join(_format_chunk_for_aspect(c, include_pages=include_pages) for c in ev_chunks[:4])
+                allowed_chaps = {c.chapter_id for c in ev_chunks[:4]}
+                out = self.client.summarize_think(
+                    [trimmed],
+                    request=req,
+                    style="sach",
+                    length_text=f"khoảng {per_aspect_words} từ",
+                    temperature=self.config.temperature,
+                    max_tokens=min(self.config.max_output_tokens, 1536),
+                    stage=f"mode3_aspect_{idx + 1}_trim",
+                    call_logs=call_logs,
+                )
+
+            raw_body = (out.get("summary") or "").strip()
+            # Drop redundant leading aspect title if the model repeated it
+            lines = raw_body.splitlines()
+            if lines and lines[0].lstrip("#* ").lower().startswith(asp.lower()[:15]):
+                raw_body = "\n".join(lines[1:]).strip() or raw_body
+            grounded_body, removed_cnt, cited_chaps = _ground_section_citations(raw_body, allowed_chaps, valid_toc_nums)
+            return {
+                "aspect": asp,
+                "body": grounded_body,
+                "evidence_chapters": sorted(allowed_chaps),
+                "cited_chapters": sorted(cited_chaps),
+                "removed": removed_cnt,
+            }
+
+        sections_out = self.client.map_parallel(synthesize_aspect, list(enumerate(aspects)))
+        final_blocks = [f"## {sec['aspect']}\n{sec['body']}" for sec in sections_out]
+        final_summary = "\n\n".join(final_blocks).strip()
+
+        phantom_removed = sum(sec["removed"] for sec in sections_out)
+        cross_chap_sections = sum(1 for sec in sections_out if len(sec["cited_chapters"]) >= 2)
+        citations = [
+            {"aspect": sec["aspect"], "chapters": sec["cited_chapters"], "evidence_chapters": sec["evidence_chapters"]}
+            for sec in sections_out
+        ]
+
+        full_ev_text = "\n\n".join(book_index.chapter_text(ch.chapter_id) for ch in body_chapters[:6])
+        ver = verify_summary(
+            final_summary,
+            full_ev_text,
+            mode=mode_label,
+            toc_headings=book_index.toc_headings,
+            length_spec=parse_length_request(f"khoảng {total_target} từ"),
+            max_unsupported=12,
+        )
+        return ModeResult(
+            mode=mode_label,
+            summary=final_summary,
+            status_code="OK" if final_summary else "EMPTY_SUMMARY",
+            book_id=meta.book_id,
+            book_sha256=meta.content_sha256,
+            genre=meta.genre,
+            route=f"aspect_parallel_{len(aspects)}",
+            index_cache_hit=index_cache_hit,
+            l1_cache_hit=bool(l1_cache),
+            target_words=total_target,
+            citations=citations,
+            verification={"passed": ver.passed, "failed_checks": ver.failed_checks, "details": ver.details},
+            call_logs=call_logs,
+            latency_s=round(time.perf_counter() - t0, 3),
+            metadata={
+                "aspects": aspects,
+                "cross_chapter_sections": cross_chap_sections,
+                "cross_chapter_rate": round(cross_chap_sections / max(1, len(sections_out)), 4),
+                "phantom_citations_removed": phantom_removed,
+                "n_llm_calls": len(call_logs),
+            },
+        )
