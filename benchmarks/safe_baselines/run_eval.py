@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from build_manifest import build_manifest
+from build_manifest import _tag_roles, build_manifest
 from metrics import (
     aggregate_report,
     classify_error,
@@ -38,7 +38,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SUMM_INFER_DIR = REPO_ROOT / "baselines" / "summ_infer"
 DEFAULT_ANHHA_DIR = REPO_ROOT / "baselines" / "textsum_anhHa"
 DEFAULT_SAFE_DIR = Path("/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/SAFE")
-DEFAULT_CONTROVERSIAL_DIR = Path("/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/CONSTROVERSIAL")
+DEFAULT_CONTROVERSIAL_DIR = (
+    Path("/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/CONTROVERSIAL")
+    if Path("/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/CONTROVERSIAL").exists()
+    else Path("/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/CONSTROVERSIAL")
+)
 
 
 def ensure_extracted(zip_path: Path, target_dir: Path, expected_subdir: str) -> Path:
@@ -1545,10 +1549,14 @@ def main() -> None:
     manifest_path = args.manifest or (args.out_dir / "manifest.json")
     if args.manifest and args.manifest.exists():
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-        if manifest_path != args.out_dir / "manifest.json":
-            (args.out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if args.probes_json and args.probes_json.exists():
+            _tag_roles(manifest["books"], json.loads(args.probes_json.read_text(encoding="utf-8")))
+        (args.out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     elif args.resume and (args.out_dir / "manifest.json").exists():
         manifest = json.loads((args.out_dir / "manifest.json").read_text(encoding="utf-8"))
+        if args.probes_json and args.probes_json.exists():
+            _tag_roles(manifest["books"], json.loads(args.probes_json.read_text(encoding="utf-8")))
+            (args.out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     else:
         manifest = build_manifest(
             out_dir=args.out_dir,

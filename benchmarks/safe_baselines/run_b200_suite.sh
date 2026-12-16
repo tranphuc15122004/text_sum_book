@@ -35,7 +35,13 @@ EOF
 done
 
 SAFE_DIR="${SAFE_DIR:-/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/SAFE/}"
-CONTROVERSIAL_DIR="${CONTROVERSIAL_DIR:-/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/CONSTROVERSIAL/}"
+if [[ -z "${CONTROVERSIAL_DIR:-}" ]]; then
+  if [[ -d "/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/CONTROVERSIAL" ]]; then
+    CONTROVERSIAL_DIR="/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/CONTROVERSIAL/"
+  else
+    CONTROVERSIAL_DIR="/workspace/storage-shared/nlp/text-sum-hub/Vietnamese/BOOKS/CONSTROVERSIAL/"
+  fi
+fi
 PDF_DIR="${PDF_DIR:-}"
 BGE_M3_PATH="${BGE_M3_PATH:-/workspace/storage-shared/nlp/dungdx4/BERT/bge-m3}"
 THINK_SERVER="${THINK_SERVER:-http://localhost:8180}"
@@ -105,11 +111,21 @@ run_data() {
     --probes "$PROBES_PATH" \
     --manifest "${OUT_DIR}/manifest.json" \
     --strict
+  python3 -B benchmarks/safe_baselines/build_manifest.py \
+    --safe-dir "$SAFE_DIR" \
+    --controversial-dir "$CONTROVERSIAL_DIR" \
+    --safe-limit 30 --controversial-limit 10 \
+    "${pdf_args[@]}" \
+    --probes-json "$PROBES_PATH" \
+    --out-dir "$OUT_DIR"
 }
 
 run_eval_modes() {
   local modes_csv="$1"
   echo "=== [3/6] Running run_eval.py (modes=${modes_csv}, systems=${SYSTEMS}) ==="
+  curl -sf "${THINK_SERVER%/}/v1/models" >/dev/null || {
+    echo "ERROR: THINK_SERVER not reachable at ${THINK_SERVER}. Start/restart vLLM first." >&2; exit 1;
+  }
   local pdf_args=()
   if [[ -n "$PDF_DIR" && -d "$PDF_DIR" ]]; then
     pdf_args=(--pdf-dir "$PDF_DIR" --pdf-limit 8)

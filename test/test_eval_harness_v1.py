@@ -450,3 +450,19 @@ def test_probe_auto_draft_strict_valid_offline_and_mock_llm(tmp_path: Path) -> N
     ok_llm, errs_llm, _ = probe_builder.validate_probes(out_llm, manifest_path=manifest_file, strict=True)
     assert ok_llm is True, f"LLM auto-draft failed strict validation: {errs_llm}"
     assert "hung thủ Minh" in draft["books"]["b_fic"]["spoiler_keywords"]
+
+    # Ensure merging probes_json into an existing manifest activates mode4_query tasks
+    manifest_obj = json.loads(manifest_file.read_text(encoding="utf-8"))
+    manifest_obj["books"][0].update(
+        {
+            "book_name": "truyen_trinh_tham.txt",
+            "book_sha256": "deadbeef",
+            "in_words": 750,
+            "est_tokens": 900,
+            "has_chapters": True,
+        }
+    )
+    build_manifest._tag_roles(manifest_obj["books"], json.loads(out_llm.read_text(encoding="utf-8")))
+    assert "mode4_query" in manifest_obj["books"][0]["roles"]
+    q_tasks = run_eval._build_tasks(manifest_obj, ["query"], "tóm tắt")
+    assert len(q_tasks) == 3
