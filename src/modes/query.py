@@ -1,9 +1,9 @@
 """Mode 4 Engine: Query-Focused Book Summarization & Hard Abstention (`query`).
 
 Filters 80-90% off-topic content via Vietnamese Contextual BM25/Dense Retrieval,
-evaluates evidence via Agentic Tool Loop (`summ-8b-agent`) or Hybrid Relevance
-Scorer (`summ-8b`), enforces a Hard Abstention Gate (`INSUFFICIENT_EVIDENCE`),
-and grounds every claim with `[Chương X]` / `[Chương X, tr. Y]` citations.
+evaluates evidence via Hybrid Relevance Scorer (`summ-8b` / `HybridThinkMode4`, primary)
+or optional Agentic Tool Loop (`agent_server`), enforces a Hard Abstention Gate
+(`INSUFFICIENT_EVIDENCE`), and grounds every claim with `[Chương X]` / `[Chương X, tr. Y]` citations.
 """
 from __future__ import annotations
 

@@ -20,14 +20,14 @@ Kết hợp thế mạnh của 3 kho mã nguồn (`src/phase1_process/`, `baseli
    - **Chapter-Aware Parallel Pyramid** cho sách dài: Map song song từng chương (`parallel=8`, cache L1), **Proportional Chapter-Group Reduce + Tail Anchor** (bỏ cắt cụt `_fit_budget()`), phân hóa Fiction vs Non-fiction và giữ nguyên vẹn thứ tự chương.
 3. **Giai đoạn 2.2 — Mode 1 (`intro`, `src/modes/intro.py`):** Genre-aware Data-Dieting (cắt vật lý 25–30% đầu sách với Fiction) + 2-Stage Spoiler & Audience Auditor.
 4. **Giai đoạn 2.3 — Mode 3 (`aspect`, `src/modes/aspect.py`):** Auto-Themes (4–6 trụ cột) & Custom Aspects + Cross-Chapter Evidence Router + tổng hợp song song từng khía cạnh kèm `[Chương X]` cứng.
-5. **Giai đoạn 2.4 — Mode 4 (`query`, `src/modes/query.py`):** Contextual BM25/Dense lọc 80–90% nhiễu + `summ-8b-agent` (fallback `HybridThinkMode4`) + Hard Abstention Gate (`INSUFFICIENT_EVIDENCE`) + kiểm tra `[Chương X, tr. Y]`.
+5. **Giai đoạn 2.4 — Mode 4 (`query`, `src/modes/query.py`):** Contextual BM25/Dense lọc 80–90% nhiễu + **`HybridThinkMode4` trên `summ-8b`** (lọc điểm liên quan `0..3` + tổng hợp `enable_thinking=True`; giữ tùy chọn gắn `agent_server` khi cần) + Hard Abstention Gate (`INSUFFICIENT_EVIDENCE`) + kiểm tra `[Chương X, tr. Y]`.
 6. **Giai đoạn 2.5 — REST API & Multi-Book Batch (`src/api/`):** FastAPI + SQLite WAL + Background Worker phục vụ đơn/bộ sách `.txt`/`.pdf` text/OCR và tái sử dụng `BookIndex`.
 
 ---
 
 ## 2. Cấu hình Môi trường Mặc định
 
-- **B200 Production (`configs/b200_vllm.yaml`):** `summ-8b` (`http://localhost:8180`, `max_concurrency=8`, `max_model_len=32000`, `enable_thinking=true`) làm model chính; `summ-8b-agent` (`http://localhost:8181`) cho Mode 4; `BAAI/bge-m3` cho dense rerank tùy chọn.
+- **B200 Production (`configs/b200_vllm.yaml`):** **Thống nhất dùng `summ-8b`** (`http://localhost:8180`, `max_concurrency=8`, `max_model_len=32000`, `enable_thinking=true`) cho **cả 4 chế độ** (tạm bỏ `summ-8b-agent` do thiếu ổn định, đặt `agent_server: null`); `BAAI/bge-m3` cho dense rerank tùy chọn.
 - **T4 Dev (`configs/t4_dev.yaml`):** `Qwen/Qwen3-4B` (`http://127.0.0.1:18001`, `max_concurrency=1`, `max_model_len=8192`, `enable_thinking=false`).
 
 ---

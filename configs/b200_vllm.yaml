@@ -1,8 +1,10 @@
 # BookSum v3.5 Production Configuration (GPU B200 + vLLM)
 think_server: "http://localhost:8180"
 think_model: "summ-8b"
-agent_server: "http://localhost:8181"
-agent_model: "summ-8b-agent"
+# Unified summ-8b architecture: Mode 4 uses HybridThinkMode4 on think_server by default.
+# Optional agent_server/agent_model can still be configured if a stable agent endpoint is deployed.
+agent_server: null
+agent_model: null
 api_key: "EMPTY"
 
 max_model_len: 32000

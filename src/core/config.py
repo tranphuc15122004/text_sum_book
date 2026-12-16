@@ -14,8 +14,8 @@ class BookSumV3Config:
 
     think_server: str = "http://localhost:8180"
     think_model: str = "summ-8b"
-    agent_server: str | None = "http://localhost:8181"
-    agent_model: str | None = "summ-8b-agent"
+    agent_server: str | None = None
+    agent_model: str | None = None
     api_key: str = "EMPTY"
 
     max_model_len: int = 32_000

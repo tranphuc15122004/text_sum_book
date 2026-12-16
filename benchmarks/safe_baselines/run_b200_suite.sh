@@ -24,7 +24,7 @@ while [[ $# -gt 0 ]]; do
       cat <<'EOF'
 Usage: benchmarks/safe_baselines/run_b200_suite.sh [options]
   --phase <preflight|data|mode2|mode1|mode3_4|all|score|judge|api|full>
-  --no-baselines     Run only booksum_v3 (skip summ_infer / summ_agent / anhha_*)
+  --no-baselines     Run only booksum_v3 (skip summ_infer / anhha_* / truncate_ss)
   --with-judge       Also run GPT-6 Luna judge + human_audit export in 'full' phase
   --systems <csv>    Explicit systems list passed to run_eval.py
 EOF
@@ -39,7 +39,7 @@ CONTROVERSIAL_DIR="${CONTROVERSIAL_DIR:-/workspace/storage-shared/nlp/text-sum-h
 PDF_DIR="${PDF_DIR:-}"
 BGE_M3_PATH="${BGE_M3_PATH:-/workspace/storage-shared/nlp/dungdx4/BERT/bge-m3}"
 THINK_SERVER="${THINK_SERVER:-http://localhost:8180}"
-AGENT_SERVER="${AGENT_SERVER:-http://localhost:8181}"
+AGENT_SERVER="${AGENT_SERVER:-}"
 OUT_DIR="${OUT_DIR:-benchmarks/safe_baselines/results/booksum_eval_v1}"
 PROBES_PATH="${PROBES_PATH:-benchmarks/safe_baselines/probes_v1.json}"
 API_PORT="${API_PORT:-8000}"
@@ -48,7 +48,7 @@ LUNA_MODEL="${LUNA_MODEL:-gpt-6-luna}"
 
 if [[ -z "$SYSTEMS" ]]; then
   if [[ "$WITH_BASELINES" -eq 1 ]]; then
-    SYSTEMS="booksum_v3,summ_infer,summ_agent,anhha_think,anhha_acc,truncate_ss"
+    SYSTEMS="booksum_v3,summ_infer,anhha_think,anhha_acc,truncate_ss"
   else
     SYSTEMS="booksum_v3"
   fi
@@ -56,15 +56,29 @@ fi
 
 run_preflight() {
   echo "=== [1/6] Preflight: pytest & vLLM endpoints ==="
-  PYTHONPATH=. pytest -q
+  if [[ -d data/sample ]]; then
+    PYTHONPATH=. pytest -q
+  else
+    echo "INFO: data/sample not present (gitignored); running v3.5 + Eval v1.0 offline tests."
+    PYTHONPATH=. pytest -q \
+      test/test_v3_core_and_indexing.py \
+      test/test_v3_mode_sequential.py \
+      test/test_v3_modes_intro_aspect_query.py \
+      test/test_v3_api_service.py \
+      test/test_eval_harness_v1.py
+  fi
   curl -sf "${THINK_SERVER%/}/v1/models" >/dev/null || {
     echo "ERROR: THINK_SERVER not reachable at ${THINK_SERVER}" >&2; exit 1;
   }
   echo "OK: THINK_SERVER (${THINK_SERVER}) is up."
-  if curl -sf "${AGENT_SERVER%/}/v1/models" >/dev/null; then
-    echo "OK: AGENT_SERVER (${AGENT_SERVER}) is up."
+  if [[ -n "$AGENT_SERVER" ]]; then
+    if curl -sf "${AGENT_SERVER%/}/v1/models" >/dev/null; then
+      echo "OK: AGENT_SERVER (${AGENT_SERVER}) is up."
+    else
+      echo "WARN: AGENT_SERVER (${AGENT_SERVER}) not reachable; Mode 4 will use HybridThinkMode4 on THINK_SERVER."
+    fi
   else
-    echo "WARN: AGENT_SERVER (${AGENT_SERVER}) not reachable; Mode 4 will use HybridThinkMode4 fallback."
+    echo "INFO: Unified summ-8b mode enabled (Mode 4 uses HybridThinkMode4 on ${THINK_SERVER})."
   fi
 }
 
@@ -100,6 +114,10 @@ run_eval_modes() {
   if [[ -n "$PDF_DIR" && -d "$PDF_DIR" ]]; then
     pdf_args=(--pdf-dir "$PDF_DIR" --pdf-limit 8)
   fi
+  local agent_args=()
+  if [[ -n "$AGENT_SERVER" ]]; then
+    agent_args=(--summ-agent-server "$AGENT_SERVER" --summ-agent-model auto)
+  fi
   python3 -B benchmarks/safe_baselines/run_eval.py \
     --safe-dir "$SAFE_DIR" \
     --controversial-dir "$CONTROVERSIAL_DIR" \
@@ -110,7 +128,7 @@ run_eval_modes() {
     --systems "$SYSTEMS" \
     --summ-infer-server "$THINK_SERVER" --summ-infer-model auto \
     --anhha-server "$THINK_SERVER" --anhha-model auto \
-    --summ-agent-server "$AGENT_SERVER" --summ-agent-model auto \
+    "${agent_args[@]}" \
     --bge-m3-path "$BGE_M3_PATH" \
     --enable-thinking --max-tokens 3072 --resume \
     --out-dir "$OUT_DIR"

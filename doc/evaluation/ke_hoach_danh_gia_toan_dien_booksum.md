@@ -138,7 +138,7 @@ Toàn bộ bộ dữ liệu đánh giá được đóng băng bằng `manifest.j
 
 ## 5. Hệ thống Baseline Đối sánh trên Server B200
 
-Nhờ server chủ động serve được các checkpoint aligned từ `0.6B` đến `14B` và `summ-8b-agent`, ma trận đối sánh gồm:
+Nhờ server chủ động serve ổn định mô hình hợp nhất **`summ-8b`** (và có thể đối chiếu thêm các cỡ `0.6B` đến `14B`), ma trận đối sánh gồm:
 
 | Mã | Hệ thống | Vai trò đối sánh | Các mode chạy | Ghi chú kỹ thuật |
 | :--- | :--- | :--- | :--- | :--- |
@@ -146,7 +146,7 @@ Nhờ server chủ động serve được các checkpoint aligned từ `0.6B` đ
 | **`B2`** | **`anhha_think:summ-8b`** | Mốc chuẩn Single-shot `<16K` và giới hạn context `>=16K` | Đủ 4 Modes | So sánh trực tiếp với Fast-Path `<16K` của `BookSum v3`. |
 | **`B3`** | **`anhha_acc:summ-8b` (Fixed Clean)** | Đánh giá công bằng Accumulator tuần tự sau khi vá lỗi tách `<think>` | Mode 1, 2, 3 | Đã gọi `extract_answer()` sạch sẽ trong `run_eval.py`. |
 | **`B4`** | **`anhha_long_sum` (Fixed)** | Đại diện hướng Graph Community (`BGE-M3` + `Leiden` + `MMR`) | Mode 2 (`SAFE` subset) | Dùng bản đã vá chữ ký hàm `summarize_sentences(...)` kèm guard timeout. |
-| **`B5`** | **`summ_agent:summ-8b-agent`** | Baseline Agentic RL (`read_document`, `search`, `mark_evidence`, `submit_summary`) | Mode 4 (`query`) + Mode 3 | Đối sánh trực tiếp với kiến trúc Mode 4 (`BookIndex` + Agentic/Hybrid) của chúng ta. |
+| **`B5`** | **`summ_agent:summ-8b-agent`** *(Tùy chọn / Không bắt buộc)* | Baseline Agentic RL (`read_document`, `search`, `mark_evidence`, `submit_summary`) | Mode 4 (`query`) *(chỉ chạy nếu serve `:8181`)* | Tạm bỏ khỏi vòng chạy bắt buộc do `summ-8b-agent` chưa ổn định; Mode 4 của `BookSum v3` dùng `HybridThinkMode4` trên `summ-8b`. |
 | **`R1`** | **`truncate_ss:summ-8b`** | Baseline tối giản cắt Head+Tail (65% đầu + 35% cuối vừa 32K ctx) | Mode 1, 2 (`32K+`) | Chứng minh giá trị thực tế của tóm tắt toàn sách so với cắt cụt. |
 | **`R2`** | **`summ_infer:summ-14b`** *(+ Scaling `0.6B/1.7B/4B` tùy chọn)* | **Upper-Bound Reference** đo trần chất lượng ở 14B & đường cong tỷ lệ mô hình | Lát cắt calibration `10` sách $\times$ 4 modes (hoặc full 14B) | Cho thấy chất lượng `BookSum v3` trên `8B` đạt tương đương hay vượt `summ_infer:14B` thô. |
 | **`OUR`** | **`BookSum v3`** *(Shared Core + 4 Modes)* | **Hệ thống sản phẩm cần nghiệm thu** | Đủ 4 Modes + PDF/OCR + Batch API | Đánh giá cuốn chiếu: `v3.1 (Mode 2)` $\rightarrow$ `v3.2 (Mode 1)` $\rightarrow$ `v3.3 (Mode 3)` $\rightarrow$ `v3.4 (Mode 4)` $\rightarrow$ `v3.5 (Full API)`. |
@@ -196,10 +196,9 @@ python3 -B benchmarks/safe_baselines/run_eval.py \
   --probes-json benchmarks/safe_baselines/probes_v1.json \
   --limit 30 --controversial-limit 10 \
   --modes sequential,intro,aspect_auto,aspect_custom,query \
-  --systems summ_infer,anhha_think,anhha_acc,truncate_ss,summ_agent \
+  --systems summ_infer,anhha_think,anhha_acc,truncate_ss,booksum_v3 \
   --summ-infer-server http://localhost:8180 --summ-infer-model auto \
   --anhha-server http://localhost:8180 --anhha-model auto \
-  --summ-agent-server http://localhost:8181 --summ-agent-model auto \
   --bge-m3-path /workspace/storage-shared/nlp/dungdx4/BERT/bge-m3 \
   --enable-thinking --max-tokens 3072 --resume \
   --out-dir benchmarks/safe_baselines/results/booksum_eval_v1

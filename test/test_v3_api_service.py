@@ -50,7 +50,61 @@ def _mock_transport(payload: dict[str, Any], url: str) -> dict[str, Any]:
     }
 
 
+def _build_minimal_pdf(page_texts: list[str]) -> bytes:
+    """Create a valid multi-page text-layer PDF using pure Python (no external assets required)."""
+    objects: list[bytes] = []
+
+    def add_obj(body: bytes) -> int:
+        objects.append(body)
+        return len(objects)
+
+    catalog_id = add_obj(b"<< /Type /Catalog /Pages 2 0 R >>")
+    assert catalog_id == 1
+    pages_placeholder_id = add_obj(b"")  # 2 0 obj
+    font_id = add_obj(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+
+    page_ids: list[int] = []
+    for txt in page_texts:
+        safe = txt.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        stream = f"BT /F1 12 Tf 72 720 Td ({safe}) Tj ET".encode("latin-1", errors="replace")
+        content_id = add_obj(b"<< /Length " + str(len(stream)).encode("ascii") + b" >>\nstream\n" + stream + b"\nendstream")
+        page_id = add_obj(
+            f"<< /Type /Page /Parent {pages_placeholder_id} 0 R /MediaBox [0 0 612 792] "
+            f"/Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {content_id} 0 R >>".encode("ascii")
+        )
+        page_ids.append(page_id)
+
+    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
+    objects[pages_placeholder_id - 1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode("ascii")
+
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = [0]
+    for idx, obj in enumerate(objects, 1):
+        offsets.append(len(buf))
+        buf.extend(f"{idx} 0 obj\n".encode("ascii"))
+        buf.extend(obj)
+        buf.extend(b"\nendobj\n")
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    buf.extend(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    return bytes(buf)
+
+
 def test_real_api_service_passes_all_7_acceptance_checks(tmp_path: Path) -> None:
+    text_pdf = tmp_path / "sample_text.pdf"
+    text_pdf.write_bytes(
+        _build_minimal_pdf(
+            [
+                "Chuong 1: Khoi dau. Noi dung chinh duoc de cap o trang 1 voi cac nguyen tac quan ly.",
+                "Chuong 2: Thuc hanh. Cac vi du minh hoa va bai hoc thuc te nam o trang 2.",
+            ]
+        )
+    )
+    scan_pdf = tmp_path / "sample_scan.pdf"
+    scan_pdf.write_bytes(_build_minimal_pdf(["", ""]))
+
     cfg = BookSumV3Config(
         max_concurrency=4,
         agent_server=None,
@@ -66,7 +120,12 @@ def test_real_api_service_passes_all_7_acceptance_checks(tmp_path: Path) -> None
     )
     srv, url = create_stdlib_http_server(service)
     try:
-        res = api_acceptance_test.run_api_acceptance(url, concurrency=4)
+        res = api_acceptance_test.run_api_acceptance(
+            url,
+            text_pdf_path=text_pdf,
+            scan_pdf_path=scan_pdf,
+            concurrency=4,
+        )
         assert res["passed"] is True, f"Real API acceptance failed: {res['checks']}"
         assert len(res["checks"]) == 7
 
@@ -95,6 +154,8 @@ def test_api_server_cli_help_and_b200_yaml() -> None:
 
     cfg = BookSumV3Config.from_yaml(Path(__file__).resolve().parents[1] / "configs" / "b200_vllm.yaml")
     assert cfg.think_server == "http://localhost:8180"
-    assert cfg.agent_server == "http://localhost:8181"
+    assert cfg.think_model == "summ-8b"
+    assert cfg.agent_server is None
+    assert cfg.agent_model is None
     proc = subprocess.run([sys.executable, "-m", "src.api.server", "--help"], capture_output=True, text=True, check=True)
     assert "--config" in proc.stdout and "--backend" in proc.stdout
