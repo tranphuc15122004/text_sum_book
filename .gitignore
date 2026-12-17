@@ -14,3 +14,11 @@ server_artifacts
 output/
 
 baselines/summ_infer.zip
+*.log
+*.bak
+*.pid
+baselines/summ_infer/*.tar.gz
+baselines/summ_infer/run_all_logs/
+baselines/summ_infer/serve_logs/
+baselines/summ_infer/legal_flow_results.jsonl
+baselines/summ_infer/vanban*.txt
