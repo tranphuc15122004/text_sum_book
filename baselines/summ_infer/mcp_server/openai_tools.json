@@ -1,0 +1,508 @@
+[
+ {
+  "type": "function",
+  "function": {
+   "name": "summarize",
+   "description": "Tóm tắt viết lại văn bản tiếng Việt (một hoặc nhiều văn bản). request: yêu cầu độ dài tự nhiên, vd 'từ 3 đến 5 câu', 'khoảng 120 từ'. style: daily, journalism, scientific, administrative, political, huong_dan, sapo, sach (sapo = kiểu sapo báo chí, huong_dan = các bước, sach = tóm tắt sách). persona (người đọc): leader_assistant, policy_expert, business_manager, local_official, journalist, general_public, elderly, secondary_student, primary_student, youth. size: cỡ model (mặc định theo models.json).",
+   "parameters": {
+    "properties": {
+     "text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Text"
+     },
+     "texts": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Texts"
+     },
+     "doc_paths": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Doc Paths"
+     },
+     "request": {
+      "default": "",
+      "title": "Request",
+      "type": "string"
+     },
+     "style": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Style"
+     },
+     "persona": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Persona"
+     },
+     "size": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Size"
+     }
+    },
+    "title": "summarizeArguments",
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "summarize_legal",
+   "description": "Tóm tắt VĂN BẢN QUY PHẠM PHÁP LUẬT (luật, nghị định, thông tư, quyết định...) thành Markdown có trích dẫn Điều/khoản/điểm, số hiệu, ngày hiệu lực. template: auto | tong_quan | theo_dieu | sua_doi. status: tình trạng hiệu lực lấy từ cơ sở dữ liệu (nếu có) - model KHÔNG tự kết luận còn / hết hiệu lực.",
+   "parameters": {
+    "properties": {
+     "text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Text"
+     },
+     "doc_paths": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Doc Paths"
+     },
+     "template": {
+      "default": "auto",
+      "title": "Template",
+      "type": "string"
+     },
+     "status": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Status"
+     },
+     "request": {
+      "default": "",
+      "title": "Request",
+      "type": "string"
+     },
+     "size": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Size"
+     }
+    },
+    "title": "summarize_legalArguments",
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "summarize_structured",
+   "description": "Tóm tắt hành chính CÓ BỐ CỤC (báo cáo, tờ trình): các mục **N. TIÊU ĐỀ** + gạch đầu dòng, số hiệu / ngày giữ đúng văn bản gốc. n_sections: số mục mong muốn; n_bullets: số dòng mỗi mục; domain: lĩnh vực (tuỳ chọn).",
+   "parameters": {
+    "properties": {
+     "text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Text"
+     },
+     "texts": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Texts"
+     },
+     "doc_paths": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Doc Paths"
+     },
+     "n_sections": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "N Sections"
+     },
+     "n_bullets": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "N Bullets"
+     },
+     "request": {
+      "default": "",
+      "title": "Request",
+      "type": "string"
+     },
+     "domain": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Domain"
+     },
+     "size": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Size"
+     }
+    },
+    "title": "summarize_structuredArguments",
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "extract_key_sentences",
+   "description": "Trích NGUYÊN VĂN n_sentences câu quan trọng nhất của văn bản (theo thứ tự trong văn bản).",
+   "parameters": {
+    "properties": {
+     "text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Text"
+     },
+     "texts": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Texts"
+     },
+     "doc_paths": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Doc Paths"
+     },
+     "n_sentences": {
+      "default": 5,
+      "title": "N Sentences",
+      "type": "integer"
+     },
+     "size": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Size"
+     }
+    },
+    "title": "extract_key_sentencesArguments",
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "summarize_auto",
+   "description": "Tóm tắt với yêu cầu TỰ DO của người dùng (vd 'nêu rõ trách nhiệm của các bộ ngành'): tự định tuyến - yêu cầu chỉ về độ dài / văn phong dùng model chuyên biệt, yêu cầu tự do dùng model tổng quát tại chỗ (nếu đã cấu hình). structured=true: bố cục hành chính Markdown. Kết quả có route cho biết đã đi đường nào.",
+   "parameters": {
+    "properties": {
+     "text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Text"
+     },
+     "texts": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Texts"
+     },
+     "doc_paths": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Doc Paths"
+     },
+     "request": {
+      "default": "",
+      "title": "Request",
+      "type": "string"
+     },
+     "style": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Style"
+     },
+     "structured": {
+      "default": false,
+      "title": "Structured",
+      "type": "boolean"
+     }
+    },
+    "title": "summarize_autoArguments",
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "check_summary",
+   "description": "KIỂM một bản tóm tắt CÓ SẴN so với văn bản nguồn, không sinh lại: System One (mô hình quyết định) kiểm từng câu có được câu nguồn hỗ trợ không; văn bản pháp luật thêm kiểm số liệu, ranh giới, nghĩa vụ, ngoại lệ, điều kiện bị bỏ. kind: auto | summarize | summarize_legal. Trả verification + review (câu / điều cần người xem).",
+   "parameters": {
+    "properties": {
+     "summary": {
+      "title": "Summary",
+      "type": "string"
+     },
+     "text": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Text"
+     },
+     "texts": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Texts"
+     },
+     "doc_paths": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Doc Paths"
+     },
+     "kind": {
+      "default": "auto",
+      "title": "Kind",
+      "type": "string"
+     }
+    },
+    "required": [
+     "summary"
+    ],
+    "title": "check_summaryArguments",
+    "type": "object"
+   }
+  }
+ },
+ {
+  "type": "function",
+  "function": {
+   "name": "service_status",
+   "description": "Trạng thái các model tóm tắt (cỡ, vai trò, còn phản hồi không) và System One (decider). Gọi khi tool khác báo lỗi.",
+   "parameters": {
+    "properties": {},
+    "title": "service_statusArguments",
+    "type": "object"
+   }
+  }
+ }
+]

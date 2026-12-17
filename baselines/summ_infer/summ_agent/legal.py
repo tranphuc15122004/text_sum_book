@@ -56,9 +56,26 @@ def _nfc(s: str) -> str:
     return unicodedata.normalize("NFC", s or "").replace("\u2011", "-").replace("\u00a0", " ")
 
 
+def strip_markdown(md: str) -> str:
+    """Bỏ ký hiệu Markdown mà vẫn giữ dòng (toàn văn của bản sao vbpl-vn ở dạng markdown): tiêu đề #, in đậm / nghiêng,
+    trích dẫn >, ký tự thoát (1\\. -> 1.), dòng bảng | a | b | -> a b."""
+    out = []
+    for ln in _nfc(md).splitlines():
+        ln = re.sub(r"^\s{0,3}#{1,6}\s*", "", ln)
+        ln = re.sub(r"^\s*>\s?", "", ln)
+        ln = re.sub(r"\\([\\`*_{}\[\]()#+\-.!|])", r"\1", ln)
+        ln = re.sub(r"(\*\*|__)(.+?)\1", r"\2", ln)
+        ln = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"\1", ln)
+        ln = ln.replace("**", "")
+        if re.match(r"^\s*\|.*\|\s*$", ln):
+            ln = re.sub(r"\s*\|\s*", " ", ln).strip()
+        out.append(ln)
+    return "\n".join(out)
+
+
 def parse_legal(text: str) -> dict:
-    """Thông tin văn bản + cây Chương > Mục > Điều > Khoản > Điểm (tách bằng luật trên dòng)."""
-    text = _nfc(text)
+    """Thông tin văn bản + cây Chương > Mục > Điều > Khoản > Điểm (tách bằng luật trên dòng; markdown được bỏ ký hiệu)."""
+    text = strip_markdown(text)
     head = text[: (_DIEU.search(text).start() if _DIEU.search(text) else min(len(text), 1500))]
     up = head.upper()
     loai = next((t for t in DOC_TYPES if re.search(rf"(?:^|\n)\s*{t}\b", up)), None)

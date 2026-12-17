@@ -40,7 +40,20 @@ def is_degenerate(text: str) -> bool:
     if re.search(r"(.{1,12}?)\1{15,}", text or "", re.S):
         return True
     toks = (text or "").split()
-    return len(toks) >= 60 and (len(set(toks)) / len(toks)) < 0.15
+    if len(toks) >= 60 and (len(set(toks)) / len(toks)) < 0.15:
+        return True
+    if len(toks) >= 200:
+        grams = [tuple(toks[i : i + 4]) for i in range(len(toks) - 3)]
+        if grams and (1.0 - len(set(grams)) / len(grams)) >= 0.65:
+            return True
+    lines = [ln.strip().lower() for ln in (text or "").splitlines() if len(ln.strip().split()) >= 5]
+    if len(lines) >= 6:
+        from collections import Counter
+
+        most_common_cnt = Counter(lines).most_common(1)[0][1]
+        if most_common_cnt >= 3:
+            return True
+    return False
 
 
 def detect_boilerplate(text: str) -> list[str]:

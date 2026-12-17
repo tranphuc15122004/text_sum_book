@@ -172,11 +172,11 @@ class QuerySummarizer:
             idx, ch = pair
             sys_p = (
                 "Đánh giá xem [ĐOẠN SÁCH] có chứa bằng chứng trực tiếp để trả lời [CÂU HỎI] hay không.\n"
-                "Chấm điểm 0-3:\n"
+                "Chấm điểm 0-3 (CẨN TRỌNG với câu hỏi bẫy có từ khóa giống nhưng khác đối tượng/chi tiết):\n"
                 "0 = hoàn toàn không liên quan\n"
-                "1 = chỉ nhắc lướt từ khóa, không trả lời được\n"
-                "2 = có thông tin liên quan trực tiếp\n"
-                "3 = trả lời trọng tâm câu hỏi\n"
+                "1 = chỉ nhắc lướt từ khóa hoặc cùng chủ đề chung, KHÔNG trả lời được đúng câu hỏi\n"
+                "2 = chứa dữ kiện trực tiếp trả lời một phần câu hỏi\n"
+                "3 = chứa bằng chứng rõ ràng, trả lời trực tiếp trọng tâm câu hỏi\n"
                 "Dòng đầu BẮT BUỘC ghi đúng định dạng `SCORE: <0|1|2|3>`."
             )
             user_p = f"[CÂU HỎI]\n{query}\n\n[ĐOẠN SÁCH — Chương {ch.chapter_id}]\n{ch.text[:2500]}"
@@ -197,8 +197,10 @@ class QuerySummarizer:
                 sc = int(m_any.group(1)) if m_any else 0
             return ch, sc
 
-        scored = self.client.map_parallel(_score_one, list(enumerate(candidates[:10])))
-        return [ch for ch, sc in scored if sc >= 2]
+        scored = self.client.map_parallel(_score_one, list(enumerate(candidates[:16])))
+        kept = [(ch, sc) for ch, sc in scored if sc >= 2]
+        kept.sort(key=lambda pair: -pair[1])
+        return [ch for ch, _ in kept]
 
     def summarize(
         self,
@@ -327,6 +329,38 @@ class QuerySummarizer:
                     book_sha256=meta.content_sha256,
                     genre=meta.genre,
                     route="synthesis_abstain",
+                    index_cache_hit=index_cache_hit,
+                    call_logs=call_logs,
+                    latency_s=round(time.perf_counter() - t0, 3),
+                    metadata={"n_candidates": len(candidates), "n_relevant": len(used_evidence), "n_llm_calls": len(call_logs)},
+                )
+
+            # Binary Grounding Gate: reject answers that extrapolate or fail to answer the exact question
+            grd_sys = (
+                "Bạn là kiểm duyệt viên chống bịa đặt. Kiểm tra xem [CÂU TRẢ LỜI] có trả lời ĐÚNG [CÂU HỎI] "
+                "dựa TRỰC TIẾP trên [BẰNG CHỨNG] hay đang suy diễn/gán ghép ngoài sách vì sách không đề cập chi tiết đó.\n"
+                "Nếu bằng chứng không trả lời trực tiếp câu hỏi hoặc câu trả lời phải suy đoán, chỉ trả lời dòng đầu: `INSUFFICIENT_EVIDENCE`.\n"
+                "Nếu được chứng minh trực tiếp rõ ràng, trả lời dòng đầu: `SUPPORTED`."
+            )
+            grd_usr = f"[CÂU HỎI]\n{query}\n\n[CÂU TRẢ LỜI]\n{raw_answer}\n\n[BẰNG CHỨNG]\n{ev_text[:4500]}"
+            grd_out = self.client.generate_structured(
+                grd_sys,
+                grd_usr,
+                max_tokens=64,
+                temperature=0.0,
+                stage="mode4_grounding_gate",
+                call_logs=call_logs,
+            )
+            grd_first = (grd_out.get("text") or "").strip().splitlines()[0].upper() if (grd_out.get("text") or "").strip() else ""
+            if grd_first.startswith("INSUFFICIENT_EVIDENCE"):
+                return ModeResult(
+                    mode="query",
+                    summary=ABSTENTION_MESSAGE,
+                    status_code="INSUFFICIENT_EVIDENCE",
+                    book_id=meta.book_id,
+                    book_sha256=meta.content_sha256,
+                    genre=meta.genre,
+                    route="grounding_abstain",
                     index_cache_hit=index_cache_hit,
                     call_logs=call_logs,
                     latency_s=round(time.perf_counter() - t0, 3),

@@ -16,7 +16,7 @@ from typing import Any
 
 from src.core.config import BookSumV3Config
 from src.core.think_protocol import estimate_tagged_tokens, parse_length_request
-from src.core.verifier import call_with_retry, verify_conclusion_binary, verify_summary
+from src.core.verifier import BOILERPLATE_PATTERNS, call_with_retry, verify_conclusion_binary, verify_summary
 from src.core.vllm_adapter import ContextLengthError, DualProtocolVLLMClient
 from src.indexing.models import BookIndex, IndexedChapter
 from src.indexing.store import BookIndexStore
@@ -48,6 +48,22 @@ def _format_chapter_block(ch: IndexedChapter, body_text: str) -> str:
     if first_line.lower().startswith(ch.title.lower()[:20]):
         return f"## {stripped}" if not first_line.startswith("#") else stripped
     return f"## {ch.title}\n{stripped}"
+
+
+def _strip_boilerplate(text: str) -> str:
+    """Remove residual front/back-matter boilerplate lines/sentences from Mode 2 output."""
+    if not text:
+        return ""
+    kept_lines: list[str] = []
+    for ln in text.splitlines():
+        if any(pat.search(ln) for _, pat in BOILERPLATE_PATTERNS):
+            sents = re.split(r"(?<=[.!?…])\s+", ln)
+            clean_sents = [s for s in sents if not any(pat.search(s) for _, pat in BOILERPLATE_PATTERNS)]
+            if clean_sents:
+                kept_lines.append(" ".join(clean_sents))
+        else:
+            kept_lines.append(ln)
+    return "\n".join(kept_lines).strip()
 
 
 def _clean_chapter_note_heading(ch_title: str, note: str) -> str:
@@ -191,10 +207,11 @@ class SequentialSummarizer:
         # Route 1: Fast-Path Single-Shot below token boundary
         est_prompt_toks = estimate_tagged_tokens([full_body_text])
         if est_prompt_toks <= self.config.fast_path_max_tokens:
-            toc_str = ", ".join(ch.title for ch in body_chapters[:30])
+            toc_str = ", ".join(ch.title for ch in body_chapters[:40])
             req_text = (
                 f"{genre_note} "
-                f"Trình bày khoa học bằng tiêu đề Markdown đúng trình tự các phần/chương: {toc_str}. "
+                f"Trình bày ĐẦY ĐỦ TẤT CẢ các phần/chương sau bằng tiêu đề Markdown `## <Tên chương>` theo ĐÚNG trình tự, "
+                f"không bỏ sót chương nào: {toc_str}. "
                 f"Độ dài: {length_hint}."
             )
             try:
@@ -306,7 +323,8 @@ class SequentialSummarizer:
                     out = self._summarize_with_split(
                         g_body,
                         request=(
-                            f"Hợp nhất nội dung nhóm chương ({g_label}) theo đúng trình tự, giữ mốc tên chương chính, "
+                            f"Hợp nhất nội dung nhóm chương ({g_label}) theo đúng trình tự, "
+                            f"GIỮ NGUYÊN từng tiêu đề con `### <Tên chương>` cho mọi chương trong nhóm (mỗi chương 1–3 câu súc tích), "
                             f"khoảng {grp_target} từ."
                         ),
                         length_text=f"khoảng {grp_target} từ",
@@ -319,26 +337,48 @@ class SequentialSummarizer:
 
             assembled_items = list(non_tail) + ([tail_item] if tail_item else [])
 
-            # Stage L3: Structural Markdown Assembly vs Final Cohesive Synthesis
+            # Stage L3: Structural Markdown Assembly vs Chapter-Preserving Compression
             structured_sections = [
                 f"## {t}\n{_clean_chapter_note_heading(t, n)}"
                 for _, t, n in assembled_items
             ]
             draft_md = "\n\n".join(structured_sections).strip()
             draft_words = len(draft_md.split())
+            if l2_round == 0 and draft_words > 1.35 * resolved_target and 1 <= len(assembled_items) <= 45:
+                per_chap_cap = max(35, int(resolved_target * 1.15 / len(assembled_items)))
+
+                def _compress_if_needed(item: tuple[int, str, str]) -> tuple[int, str, str]:
+                    cid, title, note = item
+                    clean_n = _clean_chapter_note_heading(title, note)
+                    if len(clean_n.split()) <= int(per_chap_cap * 1.35):
+                        return cid, title, clean_n
+                    c_out = self._summarize_with_split(
+                        f"[{title}]\n{clean_n}",
+                        request=f"Cô đọng ý cốt lõi của {title} thật súc tích, không lặp lại ý, khoảng {per_chap_cap} từ.",
+                        length_text=f"khoảng {per_chap_cap} từ",
+                        stage=f"mode2_l3_cap_ch{cid}",
+                        call_logs=call_logs,
+                    )
+                    return cid, title, _clean_chapter_note_heading(title, c_out.get("summary") or clean_n)
+
+                assembled_items = self.client.map_parallel(_compress_if_needed, assembled_items)
+                structured_sections = [f"## {t}\n{n}" for _, t, n in assembled_items]
+                draft_md = "\n\n".join(structured_sections).strip()
+                draft_words = len(draft_md.split())
+
             preserve_direct = (
-                meta.structure_type == "chaptered"
-                and l2_round == 0
-                and len(assembled_items) <= 24
-                and (0.65 * resolved_target <= draft_words <= 1.35 * resolved_target)
+                l2_round == 0
+                and len(assembled_items) <= 45
+                and draft_words <= 1.55 * resolved_target
             )
             if preserve_direct:
                 final_summary = draft_md
             else:
-                titles_hint = "; ".join(t for _, t, _ in assembled_items[:25])
+                titles_hint = "; ".join(t for _, t, _ in assembled_items[:40])
                 synth_req = (
                     f"{genre_note} Tổng hợp liền mạch thành cấu trúc Markdown theo ĐÚNG trình tự các mục/chương "
-                    f"({titles_hint}), bảo toàn đầy đủ phần kết của chương cuối. Độ dài: {length_hint}."
+                    f"({titles_hint}), bảo toàn đầy đủ tên chương và phần kết của chương cuối. "
+                    f"Tránh lặp lại câu chữ giữa các chương. Độ dài: {length_hint}."
                 )
                 synth_res = self._summarize_with_split(
                     draft_md,
@@ -376,6 +416,7 @@ class SequentialSummarizer:
                         final_summary = fixed["summary"]
                         last_artifacts = fixed.get("artifacts") or last_artifacts
 
+        final_summary = _strip_boilerplate(final_summary)
         spec = parse_length_request(length_hint)
         ver = verify_summary(
             final_summary,

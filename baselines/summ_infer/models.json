@@ -74,9 +74,9 @@
     "part_length": "khoảng 150 từ"
   },
   "length_target": {
-    "enabled": false,
-    "tol_abs": 15,
-    "tol_rel": 0.03,
+    "enabled": true,
+    "tol_abs": 5,
+    "tol_rel": 0.05,
     "max_rounds": 3,
     "trim": false
   },
@@ -85,5 +85,25 @@
     "n": 8,
     "temperature": 0.7,
     "parallel": 8
-  }
+  },
+  "decider": {
+    "url": "http://localhost:8300",
+    "api_key": null,
+    "timeout": 10,
+    "faithful": true,
+    "faithful_threshold": 0.84,
+    "support_k": 5,
+    "route": true,
+    "route_min_conf": 0.6
+  },
+  "cascade": {
+    "enabled": false,
+    "order": [
+      "1.7b",
+      "8b",
+      "14b"
+    ],
+    "accept": 0.8
+  },
+  "legal_kb": null
 }

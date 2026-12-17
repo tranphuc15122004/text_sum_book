@@ -1,4 +1,4 @@
-# summ_infer — gọi model tóm tắt đã huấn luyện (tách khỏi summ_agent_rl)
+# summ_infer — gọi model tóm tắt đã huấn luyện (tách khỏi summ_agent_rl), có lớp quyết định System One
 
 Chỉ dùng thư viện chuẩn Python (>= 3.10). Chép thư mục `summ_agent/` vào project của bạn (hoặc thêm vào PYTHONPATH).
 
@@ -228,3 +228,100 @@ r["summary"], r["legal"]["bad_refs"], r["legal"]["status_claims"], r["document"]
   hoặc lấy mẫu sẵn bằng `sample_bench_docs.py --field markdown` (bench_docs/vbpl).
 - So model / chạy cả thư mục: `python run_folder.py --kind legal ...` (mục trên); `r["legal"]["bad_refs"]` = trích dẫn không
   khớp văn bản.
+- Kiểm nhất quán pháp lý (`legal_facts.py`, tiêu chí `legal_facts`, mặc định bật): code so từng câu tóm tắt với điều /
+  khoản câu đó trích (không trích thì với toàn văn và các câu nguồn gần nhất) để bắt những lỗi đổi nghĩa pháp lý mà câu
+  văn vẫn trôi chảy:
+
+  | Loại | Mức | Ví dụ |
+  |---|---|---|
+  | `so_lieu` | lỗi | "90 ngày" khi nguồn là 60 ngày ("3 triệu" = "3.000.000 đồng", "03 tháng" = "3 tháng") |
+  | `don_vi` | lỗi | "5 ngày" khi nguồn là "05 ngày làm việc"; "3 năm" thay "3 tháng" |
+  | `ranh_gioi` | lỗi | "không quá 6 tuổi" khi nguồn là "dưới 06 tuổi"; "tối thiểu" thay "tối đa" ("từ A đến B" hiểu là tối thiểu A, tối đa B) |
+  | `nghia_vu` | lỗi | "phải" khi nguồn là "có quyền"; "có thể" thay "phải"; "được thu phí" khi nguồn là "không được thu phí" |
+  | `ngay` | lỗi | ngày không có trong văn bản |
+  | `mat_ranh_gioi` | cảnh báo | nguồn "tối đa 03 tháng", tóm tắt chỉ "3 tháng" |
+  | `mat_ngoai_le` | cảnh báo | điều được trích có "trừ trường hợp …", câu tóm tắt không nhắc |
+  | `bo_loai_tru` | cảnh báo | văn bản có điều "trường hợp không áp dụng", bản tóm tắt không nhắc |
+
+  Lỗi làm kiểm chứng trượt và sinh lại; cảnh báo chỉ ghi vào `r["verification"]["legal_facts"]` (và hạ thứ hạng khi
+  không bản nào đạt). Dùng cho loại tóm tắt khác: thêm `"legal_facts"` vào `verify.require`. Lớp này không thay câu hỏi
+  `faithful` của System One (đổi chủ thể, đổi quan hệ, thêm ý); nó rẻ, chắc chắn và chạy trước.
+  `legal_facts.perturb(câu)` sinh đúng các lỗi trên làm âm tính khó (jev_decide dùng cho dữ liệu `faithful_sent`).
+  Kiểm thử: `python tests/test_legal_facts.py`.
+- Kiểm trên bản sao vbpl-vn (tmquan/vbpl-vn, các file parquet, toàn văn ở cột `markdown`), không cần GPU:
+  ```
+  python check_vbpl_vn.py --data /workspace/storage-shared/nlp/users/dungdx4/data/vbpl-vn --out reports/vbpl_check \
+      [--frac 0.05 --limit 2000 --per_type 300] [--types "Nghị định" "Thông tư" "Luật"] [--full_scan]
+  ```
+  Báo cáo `report.md` / `report.json`:
+  1. chất lượng dữ liệu;
+  2. tách Điều / Khoản theo từng loại văn bản, và siêu dữ liệu tách được có khớp cột `so_hieu`, `ngay_ban_hanh`, `legal_type` không;
+  3. tỉ lệ báo nhầm của `legal_facts` trên khoản chép nguyên văn;
+  4. tỉ lệ bắt được các lỗi do `perturb` sinh ra.
+
+  Ví dụ để rà tay nằm trong `fp_examples.jsonl`, `missed_examples.jsonl`, `parse_examples.jsonl`. `parse_legal` tự bỏ ký
+  hiệu Markdown (tiêu đề `###`, in đậm `**Điều 1.**`, ký tự thoát `1\.`), nên đưa thẳng markdown của bộ này vào
+  `summarize_legal` được. Kiểm thử script trên parquet giả: `python tests/test_check_vbpl_vn.py`.
+
+## System One: kiểm tra trung thực, chọn cỡ model, định tuyến (`decide.py`)
+
+Cần một server mô hình quyết định của jev_decide (đã huấn luyện với các câu hỏi trong `summ_agent/decide.py`):
+```
+python3 scripts/serve.py --model export/jev-8b-r2 --device cuda:0 --port 8300      # trong jev_decide
+```
+hoặc bật cùng các model tóm tắt: `DECIDER_MODEL=export/jev-8b-r2 MODEL_8B=... bash serve_models.sh` (System One bật
+trước vLLM; `DECIDER_MEM=0.15` = trần bộ nhớ của System One theo tỉ lệ GPU, như `MEM_*` của vLLM, tổng các tỉ lệ < 0.95; khác GPU thì thêm `DECIDER_GPU=1`; `bash serve_models.sh stop` dừng cả hai).
+Bật trong models.json (đã có sẵn; `url: null` hoặc bỏ khoá `decider` -> hành vi giống hệt bản không có System One):
+```json
+"decider": {"url": "http://localhost:8300", "faithful": true, "faithful_threshold": 0.84, "support_k": 3,
+            "route": true, "route_min_conf": 0.6},
+"cascade": {"enabled": false, "order": ["1.7b", "8b", "14b"], "accept": 0.8}
+```
+Mô hình hiện dùng: `jev-8b-r2` (Qwen3-8B CPT, SFT trên jev-data + câu hỏi summ). Trên `val_small` summ (333 câu mỗi
+loại): `faithful_sent` 96,7%, `route` 100%, `faithful` 99,4%; ECE ngang mức nền ngẫu nhiên; chỉ 0,6% câu `faithful_sent`
+vừa có độ tin >= 95% vừa sai. `faithful_threshold` 0,84 = ngưỡng cho độ đúng 98% trên tập val (0,5: 96%; 0,95: 99% nhưng
+12% câu rơi vào vùng chưa chắc, quá nhiều bản phải sinh lại). Theo dõi tỉ lệ bản bị sinh lại vì `faithful`; > ~25% thì
+hạ về 0,75. `cascade` để tắt cho đến khi đủ server 1.7b / 8b / 14b.
+- **Kiểm tra trung thực từng câu** (tiêu chí `faithful` trong verify, tự bật khi có `decider`). Mỗi câu của bản tóm tắt
+  được hỏi "có được các câu nguồn hỗ trợ đầy đủ không"; câu nguồn = các câu model ghi ở "Câu trích" cộng 3 câu nguồn
+  trùng từ nhiều nhất (`support_k`), nên state ngắn. P của câu kém nhất < `faithful_threshold` -> sinh lại như các tiêu
+  chí khác. Bắt được lỗi mà `supported` (chỉ so số liệu, tên riêng, viết tắt) không thấy: đảo phủ định, đổi chủ thể,
+  đổi quan hệ, thêm ý suy diễn. Chỉ hỏi khi các tiêu chí khác đã đạt. Kết quả: `verification.faithful` =
+  `{"min", "mean", "n", "low": [[câu, p], ...]}`. Có MBR thì MBR chỉ chọn trong các bản đạt, tức là cũng xếp theo tiêu
+  chí này.
+- **Chọn cỡ model** (`cascade`, chỉ khi gọi `summarize` không truyền `size`): thử 1.7b; đạt kiểm chứng và câu kém nhất
+  có P >= `accept` thì trả luôn, không thì lên 8b, rồi 14b. Kết quả có `cascade.trace` (từng cỡ: đạt hay không,
+  faithful_min, độ trễ). Chọn `accept` trên tập val: mức thấp nhất mà tỉ lệ lỗi của bản được nhận vẫn chấp nhận được.
+- **Định tuyến** (`summarize_auto`): System One chọn một trong `do_dai` (model đã huấn luyện), `trong_tam` (model tổng
+  quát), `bo_cuc` (tóm tắt có cấu trúc), `theo_dieu` (pháp luật, nếu có model `"legal": true`), `trich_cau` (trích
+  câu). Độ tin cậy < `route_min_conf` hoặc System One không trả lời -> dùng luật `is_free_form` như cũ. Kết quả có
+  `route_source` và `route_decision`.
+- System One lỗi hoặc chậm quá `timeout` -> bỏ qua tiêu chí `faithful` và dùng luật; không bao giờ chặn việc tóm tắt.
+- `decide.py` giống hệt bản trong summ_agent_rl và jev_decide (`jev_decide/integrations/summ_decide.py`); đổi
+  câu hỏi hay cách dựng state thì phải sinh lại dữ liệu và huấn luyện lại mô hình quyết định.
+
+Kiểm thử với server giả: `python tests/test_decide.py`.
+
+## Kho văn bản pháp luật (`legal_kb.py`)
+
+`summ_agent/legal_kb.py` giống hệt `jev_decide/legal/kb.py`. Dựng kho bằng jev_decide (`scripts/legal_fetch.py` trên
+máy có mạng, `scripts/legal_build_kb.py` trên máy huấn luyện), rồi đặt `"legal_kb": "/đường/dẫn/legal_kb.sqlite"` trong
+models.json. `summarize_legal` không truyền `status` thì tình trạng hiệu lực được lấy từ kho theo số hiệu văn bản (kèm
+ngày ảnh chụp của kho), nên model không phải tự kết luận còn hay hết hiệu lực.
+
+## Kết quả cho người duyệt (`review`)
+
+Mọi kết quả `summarize*` có thêm trường `review`:
+```json
+"review": {"required": true,
+           "reasons": ["không đạt kiểm chứng: faithful, legal_facts", "văn bản pháp luật: cần chuyên viên đối chiếu ...",
+                       "model 8b chưa được huấn luyện cho văn bản pháp luật (\"legal\": true ...)"],
+           "items": [{"type": "faithful", "sentence": "...", "p_supported": 0.54},
+                     {"type": "legal_facts", "level": "loi", "kind": "nghia_vu", "detail": "...", "line": "..."},
+                     {"type": "unsupported", "item": "..."}],
+           "parts_failed": [{"part": 1, "passed": false, "failed": ["faithful"]}]}
+```
+- `required`: bản trượt kiểm chứng, hoặc là văn bản pháp luật (luôn cần người xem; không phải tư vấn pháp lý).
+- `items`: đúng những câu / lỗi cần đối chiếu, không phải đọc lại cả bản tóm tắt.
+- Văn bản pháp luật dài (chia theo chương): mỗi chương sinh tối đa `verify.max_attempts_long` lần (mặc định 1) thay vì
+  `max_attempts`; chương trượt nằm ở `parts_failed`, câu / lỗi của nó ở `items`. Dùng model `"legal": true` khi có.

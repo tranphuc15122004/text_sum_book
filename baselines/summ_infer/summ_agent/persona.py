@@ -326,7 +326,8 @@ def unsupported_items(summary: str, source: str) -> list[str]:
     nums = _num_forms(src)
     src_nums = {_norm_num(x) for x in _NUM.findall(src)}
     src_nums |= {_strip0(x) for x in _NUM.findall(src)}
-    summary = "\n".join(_LIST_MARK.sub("", ln) for ln in _nfc(summary).splitlines())
+    # bỏ ** của Markdown trước khi gỡ số thứ tự: "**1. THÔNG TIN VĂN BẢN**" không phải số liệu cần có nguồn
+    summary = "\n".join(_LIST_MARK.sub("", ln.replace("**", "")) for ln in _nfc(summary).splitlines())
     items = locked_items(summary)
     bad = [x for x in items["numbers"] if _norm_num(x) not in src_nums and _strip0(x) not in src_nums]
     bad += [x for x in items["acronyms"] if x not in src]

@@ -21,6 +21,7 @@ SYS_COLORS = {
     "anhha_acc": "#2563EB",
     "anhha_think": "#D97706",
     "summ_infer": "#059669",
+    "summ_infer_decider": "#0D9488",
     "anhha_long_sum": "#DC2626",
 }
 

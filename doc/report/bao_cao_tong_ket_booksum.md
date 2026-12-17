@@ -1,7 +1,7 @@
 # Báo Cáo Tổng Hợp Tiến Độ & Kết Quả Nghiên Cứu Đề Tài BookSum
 
 > **Mục đích tài liệu:** Báo cáo tổng hợp chi tiết bài toán, kết quả khảo sát (survey), phân tích các hệ thống tham khảo, thiết kế giải pháp và tiến độ triển khai thực tế để báo cáo quản lý định kỳ và nghiệm thu cuối đề tài.
-> **Trạng thái:** Đang triển khai & thử nghiệm *(Cập nhật đến ngày 15/12/2026)*
+> **Trạng thái:** Đang triển khai & thử nghiệm *(Cập nhật đến ngày 16/12/2026)*
 
 ---
 
@@ -254,6 +254,15 @@ Dựa trên kết quả khảo sát và phân tích dữ liệu, hệ thống Bo
 - Vá lỗi script đánh giá cho nhánh `long_sum` và chuẩn hóa bộ chấm điểm `gpt-6-luna` / `BGE-M3`.
 - Rút ra 6 insights chiến lược (Fast-Path `<16K`, kiểm chứng ngữ nghĩa ngoài từ vựng, cắt đoạn giữ ranh giới chương, tách nhánh xử lý Mode 1/3, Parallel Map-Reduce, lọc wrapper) để định hướng thiết kế hệ thống mới.
 
+### Ngày 16/12/2026
+**Đầu việc đã ghi nhận (Jira):**
+- Chuẩn hóa bộ đánh giá toàn diện (mở rộng tập dữ liệu & tiêu chí)
+- Triển khai chạy đánh giá lại các baseline trên server B200
+
+**Nội dung thực hiện & Kết quả đạt được:**
+- Chốt bộ dữ liệu và kịch bản đánh giá toàn diện trên server B200 (`VALIDATION PASSED`): **40 sách** (`SAFE: 30`, `CONTROVERSIAL: 10`, đủ 5 bucket độ dài) và **60 truy vấn** kiểm thử (`targeted`, `cross_book`, `unanswerable`) kèm các cổng nghiệm thu sản phẩm.
+- Điều chỉnh cấu hình đánh giá thống nhất trên `summ-8b` (`:8180`), xử lý các lỗi phát sinh trong quá trình chạy (`--resume` ghép probes, nhận diện thư mục `CONTROVERSIAL`, kiểm tra endpoint) và tiếp tục chạy đánh giá lại 4 baseline (`summ_infer`, `anhha_think`, `anhha_acc`, `truncate_ss`).
+
 ---
 
 ## 6. Kế hoạch Tiếp theo & Đề xuất
@@ -271,7 +280,21 @@ Dựa trên kết quả khảo sát và phân tích dữ liệu, hệ thống Bo
    - **Khung Core dùng chung & 4 chế độ (Đã hoàn thiện bản offline):** Đã xây dựng xong tầng thích ứng song song `vLLM`, bộ chỉ mục tiếng Việt `BookIndex` (cache theo hàm băm nội dung), cả 4 động cơ chế độ (`sequential`, `intro` chống lộ kết, `aspect` tổng hợp chéo chương, `query` dùng `HybridThinkMode4` trên `summ-8b` kèm cơ chế từ chối trung thực `INSUFFICIENT_EVIDENCE`) và dịch vụ REST API / hàng đợi SQLite WAL cho đơn sách và bộ sách.
    - **Nghiệm thu thực nghiệm cuốn chiếu trên GPU B200:** Lần lượt chạy đối sánh và tinh chỉnh tham số thực tế trên endpoint hợp nhất `summ-8b` cho **Mode 2 (`sequential`)** → **Mode 1 (`intro`)** → cặp **Mode 3 (`aspect`) & Mode 4 (`query`)**, sau đó chạy kiểm thử tải đồng thời và PDF/OCR trên dịch vụ REST API.
 
-### 6.2. Đề xuất & Kiến nghị
+### 6.2. Hàng đợi Công việc Đã Triển khai Sẵn (Buffer Logwork cho các ngày tới)
+
+> *Ghi chú: Các đầu việc dưới đây đã được chuẩn bị/triển khai trước về mặt mã nguồn (`38c91c0`, `19cedf3`) nhưng chưa ghi nhận vào logwork ngày 16/12 để phân bổ khai dần theo tiến độ nghiệm thu từng ngày:*
+
+- **Ngày tiếp theo — Xây dựng khung Core & Bộ chỉ mục (`src/core/`, `src/indexing/`):**
+  - Triển khai tầng thích ứng gọi `vLLM` song song (`DualProtocolVLLMClient`), cấu hình `b200_vllm.yaml` / `t4_dev.yaml` thống nhất trên `summ-8b`.
+  - Xây dựng bộ chỉ mục phân cấp tiếng Việt `BookIndex` + `BM25` có cache theo hash (`BookIndexStore`).
+- **Ngày tiếp theo — Triển khai 4 chế độ tóm tắt (`src/modes/`):**
+  - Hoàn thiện `SequentialSummarizer` (Mode 2 giữ ranh giới chương), `IntroSummarizer` (Mode 1 chống lộ kết), `AspectSummarizer` (Mode 3 Auto-Themes & Custom Aspects) và `QuerySummarizer` (Mode 4 `HybridThinkMode4` + từ chối `INSUFFICIENT_EVIDENCE` + trích dẫn `[Chương X, tr. Y]`).
+- **Ngày tiếp theo — Dịch vụ REST API & Bộ kiểm thử nghiệm thu (`src/api/`, `api_acceptance_test.py`):**
+  - Xây dựng REST API + hàng đợi SQLite WAL cho đơn sách / bộ sách, hỗ trợ PDF/OCR và bộ kiểm thử offline (`23/23` pytest, `7/7` API `--self-test`).
+- **Ngày tiếp theo — Nghiệm thu thực nghiệm trên server B200 (đợi kết quả chạy thật):**
+  - Chấm `BGE-M3` (`--phase score`) cho 4 baseline; chạy cuốn chiếu `booksum_v3` (`mode2` → `mode1` → `mode3_4`), chạy `GPT-6 Luna` (`--phase judge`), `human_audit.py` và nghiệm thu API (`--phase api`).
+
+### 6.3. Đề xuất & Kiến nghị
 
 - **Về hạ tầng tính toán:** Đảm bảo nguồn GPU phục vụ chạy song song đánh giá toàn bộ 4 chế độ trên tập `SAFE` / `CONTROVERSIAL` và kiểm thử vLLM cho hệ thống mới trên tập sách dài.
 - **Về tiêu chí nghiệm thu:** Thống nhất sớm với quản lý bộ tiêu chí chấm điểm cuối cùng cho từng mode (trọng số giữa chất lượng tóm tắt, độ chính xác trích dẫn, tỷ lệ chống lộ kết/từ chối đúng và tốc độ xử lý mỗi cuốn sách).

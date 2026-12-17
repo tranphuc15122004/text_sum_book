@@ -22,12 +22,27 @@
 #   (vocab harmony, máy offline); MoE bf16 dùng --moe-backend triton (MOE_BACKEND_20B=triton mặc định, =auto để để vLLM tự
 #   chọn: FlashInfer CUTLASS từng cho đầu ra rác). Client tự đặt reasoning_effort theo models.json (mặc định "low" như lúc train).
 #
+# System One (mô hình quyết định của jev_decide, cổng 8300, khoá "decider" trong models.json): đặt DECIDER_MODEL
+#   DECIDER_MODEL=export/jev-8b-r2 (đường dẫn tương đối tính từ JEV_DIR, hoặc tuyệt đối)
+#   JEV_DIR=/workspace/storage-shared/nlp/users/dungdx4/JEV/jev_decide (mặc định), DECIDER_GPU (mặc định = GPU),
+#   DECIDER_PORT=8300. Không phải vLLM: PyTorch dùng ~18-22 GB cho model 8B (trọng số bf16 + activation).
+#   DECIDER_MEM=0.15 (mặc định): trần bộ nhớ của System One = tỉ lệ GPU (0.15 x 180 GB = 27 GB); khác vLLM, không
+#   giữ chỗ trước, chỉ chặn không cho vượt (batch cần nhiều hơn -> lỗi riêng yêu cầu đó, không lấn sang vLLM).
+#   Chung GPU: tổng DECIDER_MEM + các MEM_* < 0.95. DECIDER_MAX_BATCH=16 (số yêu cầu gộp một lượt; văn bản rất dài
+#   mà báo hết bộ nhớ thì hạ xuống 8 hoặc 4). Bật TRƯỚC các model vLLM. Log in bộ nhớ thật sau khởi động.
+#   Log: $LOGDIR/decider.log. Không đặt DECIDER_MODEL -> không bật (summ_infer chạy bằng luật như cũ).
+#
 # Ngữ cảnh dài: model đã train YaRN (run_long_sft.sh) tự mang cấu hình trong config.json, chỉ cần nâng độ dài:
 #   MAXLEN_8B=65536 (riêng từng model; mặc định MAX_MODEL_LEN=32000). Có thể thêm --kv-cache-dtype fp8 qua cờ thêm.
 set -euo pipefail
 LOGDIR=${LOGDIR:-./serve_logs}; mkdir -p "$LOGDIR"
 GPU=${GPU:-0}
-if [ "${1:-}" = stop ]; then pkill -f "vllm serve" || true; echo "đã dừng các server vLLM"; exit 0; fi
+DECIDER_PORT=${DECIDER_PORT:-8300}
+if [ "${1:-}" = stop ]; then
+  pkill -f "vllm serve" || true
+  pkill -f "scripts/serve.py .*--port $DECIDER_PORT" || true
+  echo "đã dừng các server vLLM và System One"; exit 0
+fi
 
 spec_json() {  # spec_json <ngram | đường dẫn draft> <k> -> JSON cho --speculative-config
   local v=${1%/} k=$2
@@ -76,7 +91,29 @@ start() {  # start <tên> <đường dẫn> <cổng> <tỉ lệ bộ nhớ> <spe
   done
   echo "   sẵn sàng sau ${t}s"
 }
+start_decider() {  # System One của jev_decide (PyTorch, không phải vLLM)
+  [ -n "${DECIDER_MODEL:-}" ] || return 0
+  local jev=${JEV_DIR:-/workspace/storage-shared/nlp/users/dungdx4/JEV/jev_decide}
+  local m=$DECIDER_MODEL; [[ $m = /* ]] || m=$jev/$m
+  [ -f "$jev/scripts/serve.py" ] || { echo "   LỖI: không thấy $jev/scripts/serve.py (đặt JEV_DIR)"; exit 1; }
+  [ -f "$m/quyet_config.json" ] || { echo "   LỖI: $m không phải bản export của jev_decide (thiếu quyet_config.json)"; exit 1; }
+  if curl -s "localhost:$DECIDER_PORT/health" > /dev/null; then echo "-> System One đã chạy sẵn ở cổng $DECIDER_PORT"; return 0; fi
+  echo "-> System One: $m (cổng $DECIDER_PORT, GPU ${DECIDER_GPU:-$GPU}, trần bộ nhớ ${DECIDER_MEM:-0.15})"
+  local log; log=$(cd "$LOGDIR" && pwd)/decider.log
+  ( cd "$jev" && CUDA_VISIBLE_DEVICES=${DECIDER_GPU:-$GPU} nohup python3 scripts/serve.py --model "$m" --device cuda:0 \
+      --port "$DECIDER_PORT" --gpu_memory_fraction "${DECIDER_MEM:-0.15}" --max_batch "${DECIDER_MAX_BATCH:-16}" \
+      > "$log" 2>&1 & )
+  local t=0
+  until curl -s "localhost:$DECIDER_PORT/health" > /dev/null; do
+    sleep 5; t=$((t + 5))
+    if ! pgrep -f "scripts/serve.py .*--port $DECIDER_PORT" > /dev/null; then
+      echo "   LỖI: System One dừng khi khởi động, xem $log"; tail -5 "$log"; exit 1; fi
+    if [ $t -ge 900 ]; then echo "   quá 15 phút chưa sẵn sàng: $log"; exit 1; fi
+  done
+  echo "   sẵn sàng sau ${t}s ($(grep -o 'GPU [0-9]*: .*' "$log" | tail -1))"
+}
 K=${SPEC_K:-4}
+start_decider   # trước vLLM: vLLM giữ bộ nhớ theo tỉ lệ, System One cần chỗ riêng
 # bật model lớn trước (cần nhiều bộ nhớ liên tục nhất)
 start summ-14b      "${MODEL_14B:-}"      8114 "${MEM_14B:-0.45}"      "${SPEC_14B:-}" "${SPEC_K_14B:-$K}"
 MOE20=()
@@ -96,4 +133,5 @@ start summ-general  "${MODEL_GENERAL:-}"  8190 "${MEM_GENERAL:-0.3}"   "${SPEC_G
 start summ-4b       "${MODEL_4B:-}"       8104 "${MEM_4B:-0.2}"        "${SPEC_4B:-}"  "${SPEC_K_4B:-$K}"
 start summ-1.7b     "${MODEL_1_7B:-}"     8117 "${MEM_1_7B:-0.12}"     "${SPEC_1_7B:-}" "$K"
 start summ-0.6b     "${MODEL_0_6B:-}"     8106 "${MEM_0_6B:-0.08}"     ""              "$K"
+[ -z "${DECIDER_MODEL:-}" ] || echo "System One: curl -s localhost:$DECIDER_PORT/health"
 echo "xong. Kiểm tra: python -c \"from summ_agent.service import SummService; print(SummService('models.json').status())\""

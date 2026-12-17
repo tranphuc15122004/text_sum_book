@@ -466,3 +466,177 @@ def test_probe_auto_draft_strict_valid_offline_and_mock_llm(tmp_path: Path) -> N
     assert "mode4_query" in manifest_obj["books"][0]["roles"]
     q_tasks = run_eval._build_tasks(manifest_obj, ["query"], "tóm tắt")
     assert len(q_tasks) == 3
+
+
+def test_run_summ_infer_two_flows_with_and_without_decider(tmp_path: Path) -> None:
+    import http.server
+    import threading
+
+    summ_infer_dir = REPO_ROOT / "baselines" / "summ_infer"
+    sys.path.insert(0, str(summ_infer_dir))
+    from summ_agent.length_control import compliance, parse_length_request
+    from summ_agent.persona import unsupported_items
+    from summ_agent.verify import degenerate
+
+    sys.path.remove(str(summ_infer_dir))
+    think_utils = {
+        "compliance": compliance,
+        "parse_length_request": parse_length_request,
+        "unsupported_items": unsupported_items,
+        "degenerate": degenerate,
+    }
+
+    llm_calls = {"n": 0}
+    decider_calls = {"n": 0}
+
+    class MockLLMHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            if self.path == "/v1/models":
+                body = json.dumps({"data": [{"id": "summ-8b"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            llm_calls["n"] += 1
+            # On 1st call of decider flow (call #2), return unfaithful first then faithful
+            if llm_calls["n"] == 2:
+                text = "<think>Lập ý tóm tắt.</think>\nBộ Y tế xử phạt tất cả các cơ sở vi phạm lần đầu ngay lập tức."
+            else:
+                text = "<think>Lập ý tóm tắt.</think>\nBộ Y tế không xử phạt các cơ sở vi phạm lần đầu mà yêu cầu khắc phục trong 30 ngày."
+            resp = {
+                "id": f"cmpl-{llm_calls['n']}",
+                "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70},
+            }
+            body = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class MockDeciderHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            if self.path == "/health":
+                body = json.dumps({"status": "ok", "model": "mock-jev-8b-r2"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            decider_calls["n"] += 1
+            sent = (payload.get("state") or {}).get("câu tóm tắt", "")
+            p = 0.08 if "xử phạt tất cả" in sent else 0.96
+            body = json.dumps({"answers": {"faithful_sent": {"type": "noul", "noul": p, "confidence": 0.95}}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    llm_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockLLMHandler)
+    dec_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), MockDeciderHandler)
+    threading.Thread(target=llm_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=dec_srv.serve_forever, daemon=True).start()
+
+    try:
+        llm_url = f"http://127.0.0.1:{llm_srv.server_address[1]}"
+        dec_url = f"http://127.0.0.1:{dec_srv.server_address[1]}"
+        src_text = "Bộ Y tế không xử phạt các cơ sở vi phạm lần đầu mà yêu cầu khắc phục trong 30 ngày."
+        tasks = [
+            {
+                "split": "SAFE",
+                "mode": "generic_seq",
+                "book_id": "b_test",
+                "book_name": "b_test.txt",
+                "book_sha256": "deadbeef",
+                "probe_id": "",
+                "bucket": "<4K",
+                "in_words": 20,
+                "est_tokens": 27,
+                "text": src_text,
+                "request_text": "tóm tắt nội dung chính",
+                "toc_headings": [],
+                "target_words": None,
+                "probe_meta": None,
+                "genre": "nonfiction",
+                "page_count": 1,
+            }
+        ]
+        written: list[dict] = []
+
+        # Flow 1: summ_infer WITHOUT decider (even though mock decider is running)
+        recs_base = run_eval.run_summ_infer(
+            tasks=tasks,
+            summ_infer_dir=summ_infer_dir,
+            server=llm_url,
+            model="summ-8b",
+            config_path=None,
+            sizes=["8b"],
+            max_syl=6000,
+            no_verify=False,
+            out_dir=tmp_path,
+            think_utils=think_utils,
+            done_keys=set(),
+            record_writer=written.append,
+            use_decider=False,
+            system_prefix="summ_infer",
+        )
+        assert len(recs_base) == 1
+        assert recs_base[0]["system"] == "summ_infer:summ-8b"
+        assert recs_base[0]["decider_enabled"] is False
+        assert recs_base[0]["faithful_min"] is None
+        assert recs_base[0]["n_llm_calls"] == 1
+        assert decider_calls["n"] == 0
+
+        # Flow 2: summ_infer_decider WITH System One (call #2 is unfaithful -> retries -> call #3 passes)
+        recs_dec = run_eval.run_summ_infer(
+            tasks=tasks,
+            summ_infer_dir=summ_infer_dir,
+            server=llm_url,
+            model="summ-8b",
+            config_path=None,
+            sizes=["8b"],
+            max_syl=6000,
+            no_verify=False,
+            out_dir=tmp_path,
+            think_utils=think_utils,
+            done_keys=set(),
+            record_writer=written.append,
+            use_decider=True,
+            decider_url=dec_url,
+            decider_threshold=0.84,
+            system_prefix="summ_infer_decider",
+        )
+        assert len(recs_dec) == 1
+        assert recs_dec[0]["system"] == "summ_infer_decider:summ-8b"
+        assert recs_dec[0]["decider_enabled"] is True
+        assert recs_dec[0]["verify_passed"] is True
+        assert recs_dec[0]["faithful_min"] == 0.96
+        assert recs_dec[0]["n_llm_calls"] == 2
+        assert decider_calls["n"] >= 2
+        assert recs_base[0]["sample_uid"] != recs_dec[0]["sample_uid"]
+    finally:
+        llm_srv.shutdown()
+        dec_srv.shutdown()

@@ -12,3 +12,5 @@ textsum_anhHa.zip
 docs/
 server_artifacts
 output/
+
+baselines/summ_infer.zip

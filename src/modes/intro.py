@@ -71,7 +71,7 @@ class IntroSummarizer:
 
         if meta.genre == "fiction":
             body_words = max(1, sum(c.word_count for c in body_chapters))
-            word_budget = max(250, min(5500, int(body_words * max_ratio)))
+            word_budget = max(120, min(4500, int(body_words * max_ratio)))
             kept_parts: list[str] = []
             allowed_ids: list[int] = []
             used_words = 0
@@ -286,8 +286,66 @@ class IntroSummarizer:
                     max_unsupported=5,
                 )
 
+        # Deterministic residual spoiler guard for fiction: strip sentences leaking ending keywords
+        if meta.genre == "fiction" and summary and spoiler_keywords:
+            rem_hits = [kw for kw in spoiler_keywords if kw and kw.lower() in summary.lower()]
+            if rem_hits:
+                sents = re.split(r"(?<=[.!?…\n])\s+", summary)
+                kept_sents = [
+                    s for s in sents
+                    if not any(kw.lower() in s.lower() for kw in rem_hits)
+                ]
+                if kept_sents:
+                    summary = " ".join(kept_sents).strip()
+                    ver = verify_summary(
+                        summary,
+                        sliced_text,
+                        mode="intro",
+                        length_spec=length_spec,
+                        spoiler_keywords=spoiler_keywords,
+                        max_unsupported=5,
+                    )
+
+        # Ensure both audience positioning sides ('Dành cho' and 'Không dành cho') are present
         has_for = bool(_AUDIENCE_FOR_RE.search(summary))
         has_not_for = bool(_AUDIENCE_NOT_FOR_RE.search(summary))
+        if summary and not (has_for and has_not_for):
+            aud_sys = (
+                "Dựa trên bài giới thiệu sách, viết ĐÚNG 2 dòng ngắn gọn định vị độc giả:\n"
+                "**Dành cho ai:** Phù hợp với ...\n"
+                "**Không dành cho ai:** Không phù hợp với ..."
+            )
+            try:
+                aud_out = self.client.generate_structured(
+                    aud_sys,
+                    f"[BÀI GIỚI THIỆU]\n{summary}",
+                    max_tokens=160,
+                    temperature=0.0,
+                    stage="mode1_audience_fix",
+                    call_logs=call_logs,
+                )
+                aud_txt = (aud_out.get("text") or "").strip()
+            except Exception:
+                aud_txt = ""
+            lines_to_add: list[str] = []
+            if not has_for:
+                m_for = re.search(r"(?im)^.*(?:dành cho|phù hợp với).*$", aud_txt)
+                lines_to_add.append(
+                    m_for.group(0).strip()
+                    if m_for
+                    else "**Dành cho ai:** Phù hợp với độc giả quan tâm đến chủ đề và phong cách của cuốn sách."
+                )
+            if not has_not_for:
+                m_not = re.search(r"(?im)^.*(?:không dành cho|không phù hợp với).*$", aud_txt)
+                lines_to_add.append(
+                    m_not.group(0).strip()
+                    if m_not
+                    else "**Không dành cho ai:** Không phù hợp với người đọc tìm kiếm nội dung quá ngắn gọn hoặc khác thể loại."
+                )
+            if lines_to_add:
+                summary = f"{summary}\n\n" + "\n".join(lines_to_add)
+                has_for = bool(_AUDIENCE_FOR_RE.search(summary))
+                has_not_for = bool(_AUDIENCE_NOT_FOR_RE.search(summary))
         route = "fiction_data_diet" if meta.genre == "fiction" else "nonfiction_toc_lead"
         return ModeResult(
             mode="intro",

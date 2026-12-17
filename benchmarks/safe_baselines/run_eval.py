@@ -400,6 +400,10 @@ def run_summ_infer(
     think_utils: dict[str, Any],
     done_keys: set[str],
     record_writer: Any,
+    use_decider: bool = False,
+    decider_url: str | None = None,
+    decider_threshold: float | None = None,
+    system_prefix: str = "summ_infer",
 ) -> list[dict[str, Any]]:
     sys.path.insert(0, str(summ_infer_dir))
     from summ_agent.service import SummService
@@ -407,19 +411,39 @@ def run_summ_infer(
     records: list[dict[str, Any]] = []
     temp_cfg: Path | None = None
     try:
+        base: dict[str, Any] = {}
+        default_cfg = summ_infer_dir / "models.json"
+        if config_path and config_path.exists():
+            base = json.loads(config_path.read_text(encoding="utf-8"))
+        elif default_cfg.exists():
+            base = json.loads(default_cfg.read_text(encoding="utf-8"))
+
+        def _apply_decider(cfg_obj: dict[str, Any]) -> None:
+            if not use_decider:
+                cfg_obj["decider"] = None
+                return
+            dc = dict(cfg_obj.get("decider") or {})
+            if decider_url:
+                dc["url"] = decider_url.rstrip("/")
+            elif not dc.get("url"):
+                dc["url"] = "http://localhost:8300"
+            dc.setdefault("timeout", 10)
+            dc["faithful"] = True
+            if decider_threshold is not None:
+                dc["faithful_threshold"] = float(decider_threshold)
+            else:
+                dc.setdefault("faithful_threshold", 0.84)
+            dc.setdefault("support_k", 5)
+            cfg_obj["decider"] = dc
+
         if server:
-            base = {}
-            default_cfg = summ_infer_dir / "models.json"
-            if config_path and config_path.exists():
-                base = json.loads(config_path.read_text(encoding="utf-8"))
-            elif default_cfg.exists():
-                base = json.loads(default_cfg.read_text(encoding="utf-8"))
             cfg = {k: v for k, v in base.items() if k not in ("models", "default", "fallback")}
             cfg["models"] = {
                 "target": {"server": server.rstrip("/"), "model": model or "summ-8b", "structured": True, "legal": True}
             }
             cfg["default"] = "target"
             cfg["fallback"] = []
+            _apply_decider(cfg)
             fd, tmp_name = tempfile.mkstemp(suffix=".json")
             os.close(fd)
             temp_cfg = Path(tmp_name)
@@ -427,12 +451,27 @@ def run_summ_infer(
             svc = SummService(str(temp_cfg))
             run_sizes = ["target"]
         else:
-            cfg_file = config_path or (summ_infer_dir / "models.json")
-            svc = SummService(str(cfg_file))
+            cfg = dict(base)
+            _apply_decider(cfg)
+            fd, tmp_name = tempfile.mkstemp(suffix=".json")
+            os.close(fd)
+            temp_cfg = Path(tmp_name)
+            temp_cfg.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+            svc = SummService(str(temp_cfg))
             run_sizes = sizes
 
+        if use_decider:
+            dstat = svc.decider_status()
+            print(f"  [{system_prefix}] decider_status={dstat}", flush=True)
+            if not dstat.get("healthy"):
+                print(
+                    f"  WARN [{system_prefix}]: System One at {dstat.get('url')} is NOT healthy; "
+                    "SummService will fall back to rule-based verification!",
+                    flush=True,
+                )
+
         for sz in run_sizes:
-            sys_name = f"summ_infer:{sz}" if sz != "target" else f"summ_infer:{model or 'target'}"
+            sys_name = f"{system_prefix}:{sz}" if sz != "target" else f"{system_prefix}:{model or 'target'}"
             for task_idx, t in enumerate(tasks, 1):
                 uid = make_sample_uid(sys_name, t["split"], t["mode"], t["book_id"], t["probe_id"])
                 if uid in done_keys:
@@ -475,6 +514,7 @@ def run_summ_infer(
                         page_count=t.get("page_count"),
                     )
                     usage_agg = summarize_call_logs(call_logs)
+                    faithful_meta = v.get("faithful") or {}
                     rec = {
                         "sample_uid": uid,
                         "system": sys_name,
@@ -496,12 +536,16 @@ def run_summ_infer(
                         "long_doc_used": bool(res.get("long_doc")),
                         "verify_passed": v.get("passed"),
                         "verify_failed": v.get("failed"),
+                        "decider_enabled": bool(use_decider),
+                        "faithful_min": faithful_meta.get("min"),
+                        "faithful_mean": faithful_meta.get("mean"),
+                        "faithful_n": faithful_meta.get("n"),
                         **usage_agg,
                         **m,
                     }
                     _save_trace_and_summary(
                         out_dir, sys_name, t, summary, raw_out, rec, call_logs,
-                        extra_trace={"verification": v, "long_doc_meta": res.get("long_doc")},
+                        extra_trace={"verification": v, "long_doc_meta": res.get("long_doc"), "review": res.get("review")},
                     )
                 except Exception as e:
                     lat = round(time.perf_counter() - t0, 3)
@@ -1521,6 +1565,8 @@ def main() -> None:
     ap.add_argument("--summ-infer-sizes", default="4b,8b")
     ap.add_argument("--summ-infer-max-syl", type=int, default=6000)
     ap.add_argument("--summ-infer-no-verify", action="store_true")
+    ap.add_argument("--decider-url", default=None, help="System One URL for summ_infer_decider (default: models.json or http://localhost:8300)")
+    ap.add_argument("--decider-threshold", type=float, default=None, help="Override decider.faithful_threshold for summ_infer_decider")
     ap.add_argument("--summ-agent-server", default=None, help="OpenAI-compatible endpoint serving summ-8b-agent")
     ap.add_argument("--summ-agent-model", default="auto", help="Agent model ID or 'auto' to query /v1/models")
     ap.add_argument("--anhha-server", default=None)
@@ -1609,7 +1655,7 @@ def main() -> None:
         }
 
         requested = [s.strip() for s in args.systems.split(",") if s.strip()]
-        need_summ = any(s in requested for s in ("summ_infer", "booksum_v3")) and bool(args.summ_infer_server)
+        need_summ = any(s in requested for s in ("summ_infer", "summ_infer_decider", "booksum_v3")) and bool(args.summ_infer_server)
         need_anhha = any(s in requested for s in ("anhha_think", "anhha_acc", "anhha_long_sum", "truncate_ss")) and bool(args.anhha_server)
         need_agent = any(s in requested for s in ("summ_agent", "booksum_v3")) and bool(args.summ_agent_server)
 
@@ -1638,7 +1684,7 @@ def main() -> None:
                 stream_f.flush()
 
             if "summ_infer" in requested and (args.summ_infer_server or args.summ_infer_config):
-                print("Running summ_infer...")
+                print("Running summ_infer (without decider)...")
                 run_summ_infer(
                     tasks=tasks,
                     summ_infer_dir=summ_infer_dir,
@@ -1652,6 +1698,29 @@ def main() -> None:
                     think_utils=think_utils,
                     done_keys=done_keys,
                     record_writer=write_rec,
+                    use_decider=False,
+                    system_prefix="summ_infer",
+                )
+
+            if "summ_infer_decider" in requested and (args.summ_infer_server or args.summ_infer_config):
+                print("Running summ_infer_decider (with System One)...")
+                run_summ_infer(
+                    tasks=tasks,
+                    summ_infer_dir=summ_infer_dir,
+                    server=args.summ_infer_server,
+                    model=summ_infer_model,
+                    config_path=args.summ_infer_config,
+                    sizes=[s.strip() for s in args.summ_infer_sizes.split(",") if s.strip()],
+                    max_syl=args.summ_infer_max_syl,
+                    no_verify=args.summ_infer_no_verify,
+                    out_dir=args.out_dir,
+                    think_utils=think_utils,
+                    done_keys=done_keys,
+                    record_writer=write_rec,
+                    use_decider=True,
+                    decider_url=args.decider_url,
+                    decider_threshold=args.decider_threshold,
+                    system_prefix="summ_infer_decider",
                 )
 
             if "anhha_think" in requested and args.anhha_server:

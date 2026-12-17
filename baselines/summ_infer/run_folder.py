@@ -16,6 +16,7 @@ Chấm sách theo thước đo Book: summ_agent_rl/scripts/book_len_analyze.py -
 """
 import argparse
 import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -40,6 +41,16 @@ def main():
     ap.add_argument("--no_chunk", action="store_true",
                     help="KHÔNG chia đoạn: đưa nguyên văn bản vào model như summarize_folder.py của summ_agent_rl "
                          "(vượt --max-model-len thì báo lỗi file đó)")
+    ap.add_argument("--no_detok", action="store_true",
+                    help="giữ nguyên dạng model sinh (không gộp dấu câu 'Hiếu , người' -> 'Hiếu, người', không bỏ '_'): "
+                         "dùng khi bản tham chiếu cũng ở dạng đã tách từ (VietNews...) và chấm bằng BARTScore / so với "
+                         "đầu ra của summarize_folder.py")
+    ap.add_argument("--mbr", type=int, default=0,
+                    help="sinh N bản (1 greedy + N-1 lấy mẫu), chọn bản đồng thuận ROUGE-2 cao nhất (kind summ / sach); "
+                         "thường +0.5-1.5 ROUGE-2 với model nhỏ, chậm hơn ~N lần")
+    ap.add_argument("--workers", type=int, default=16,
+                    help="số văn bản gửi server cùng lúc (vLLM tự gom batch); 1 = tuần tự như cũ")
+    ap.add_argument("--verbose", action="store_true", help="in từng file (mặc định in mỗi 100 file)")
     ap.add_argument("--no_verify", action="store_true", help="tắt kiểm chứng + sinh lại (giống summarize_folder.py)")
     ap.add_argument("--template", default="auto", help="legal: auto | tong_quan | theo_dieu | sua_doi")
     ap.add_argument("--style", default=None)
@@ -58,11 +69,21 @@ def main():
         low = a.in_dir.lower()
         a.kind = "legal" if "legal" in low or "luat" in low else ("sach" if "book" in low or "sach" in low else "summ")
         print(f"--kind tự đoán: {a.kind}")
+    if a.no_detok and not a.server:  # tắt detokenize cho mọi model trong models.json (ghi cấu hình tạm)
+        base = json.load(open(a.config, encoding="utf-8"))
+        for m in base.get("models", {}).values():
+            m["detokenize"] = False
+        tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+        json.dump(base, tmp, ensure_ascii=False)
+        tmp.close()
+        a.config = tmp.name
     if a.server:  # cấu hình tạm: một model, giữ verify / long_doc của models.json nếu có
         base = json.load(open(a.config, encoding="utf-8")) if Path(a.config).exists() else {}
         m = {"server": a.server, "model": a.model or "summ", "structured": True, "legal": True}
         if a.reasoning_effort:
             m["reasoning_effort"] = a.reasoning_effort
+        if a.no_detok:
+            m["detokenize"] = False
         cfg = {k: v for k, v in base.items() if k not in ("models", "default", "fallback")}
         cfg.update(models={"x": m}, default="x", fallback=[])
         tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
@@ -74,44 +95,53 @@ def main():
     long_doc = False if a.no_chunk else ({"max_syllables": a.max_syl} if a.max_syl else
                                           ({"max_syllables": 6000} if a.kind == "sach" else None))
     extra = {"verify": False} if a.no_verify else {}
+    sum_extra = {**extra, **({"mbr": {"n": a.mbr}} if a.mbr > 1 else {})}
     print(f"kind={a.kind} | chia đoạn: {'tắt' if long_doc is False else (long_doc or 'mặc định models.json')}"
-          f" | kiểm chứng: {'tắt' if a.no_verify else 'bật'} | độ dài theo tham chiếu: {'có' if a.ref_dir else 'KHÔNG'}")
+          f" | kiểm chứng: {'tắt' if a.no_verify else 'bật'} | detokenize: {'tắt' if a.no_detok else 'bật'} | mbr: {a.mbr or 'tắt'} | độ dài theo tham chiếu: {'có' if a.ref_dir else 'KHÔNG'}")
     for size in a.sizes:
         od = Path(a.out_dir) if a.out_dir else Path(a.out) / (size or "default")
         od.mkdir(parents=True, exist_ok=True)
         stat, lat, devs = Counter(), [], []
         logf = (od.parent / f"{od.name}_results.jsonl") if a.out_dir else od / "results.jsonl"  # out_dir: chỉ chứa .txt
-        with open(logf, "a", encoding="utf-8") as log:
-            for f in files:
-                if (od / f.name).exists():
-                    continue
-                t = f.read_text(encoding="utf-8")
-                req, n_ref = a.request, None
-                ref = Path(a.ref_dir) / f.name if a.ref_dir else None
-                if ref and ref.exists():
-                    rl = [l for l in ref.read_text(encoding="utf-8").splitlines() if l.strip()]
-                    if len(rl) > 1:
-                        stat["tham chiếu nhiều dòng"] += 1
-                    n_ref = len((rl[:1] if a.ref_lines == "first" else rl and [" ".join(rl)] or [""])[0].split())
-                    lo, hi = max(1, round(n_ref * (1 - a.len_tol))), max(1, round(n_ref * (1 + a.len_tol)))
-                    req = f"Độ dài yêu cầu: {lo}-{hi} từ"
-                elif a.ref_dir:
-                    stat["không có tham chiếu"] += 1
+        todo = [f for f in files if not (od / f.name).exists()]
+        print(f"   {len(files) - len(todo)} file đã có (bỏ qua), {len(todo)} file cần chạy, {a.workers} luồng song song")
+
+        def one(f):
+            t = f.read_text(encoding="utf-8")
+            req, n_ref, multi = a.request, None, False
+            ref = Path(a.ref_dir) / f.name if a.ref_dir else None
+            if ref and ref.exists():
+                rl = [l for l in ref.read_text(encoding="utf-8").splitlines() if l.strip()]
+                multi = len(rl) > 1
+                n_ref = len((rl[:1] if a.ref_lines == "first" else rl and [" ".join(rl)] or [""])[0].split())
+                lo, hi = max(1, round(n_ref * (1 - a.len_tol))), max(1, round(n_ref * (1 + a.len_tol)))
+                req = f"Độ dài yêu cầu: {lo}-{hi} từ"
+            if a.kind == "sach":
+                r = svc.summarize([t], style="sach", request=req, size=size, allow_fallback=size is None,
+                                  long_doc=long_doc, **sum_extra)
+            elif a.kind == "legal":
+                r = svc.summarize_legal([t], size=size, allow_fallback=size is None, template=a.template,
+                                        long_doc=long_doc, **extra)
+            else:
+                r = svc.summarize([t], style=a.style, request=req, size=size, allow_fallback=size is None,
+                                  long_doc=long_doc, **sum_extra)
+            (od / f.name).write_text(r.get("summary", ""), encoding="utf-8")  # ghi ngay: ngắt giữa chừng không mất
+            return t, r, n_ref, multi, ref is not None and not ref.exists()
+
+        done = 0
+        with open(logf, "a", encoding="utf-8") as log, ThreadPoolExecutor(max(1, a.workers)) as ex:
+            futs = {ex.submit(one, f): f for f in todo}
+            for fu in as_completed(futs):
+                f = futs[fu]
+                done += 1
                 try:
-                    if a.kind == "sach":
-                        r = svc.summarize([t], style="sach", request=req, size=size, allow_fallback=size is None,
-                                          long_doc=long_doc, **extra)
-                    elif a.kind == "legal":
-                        r = svc.summarize_legal([t], size=size, allow_fallback=size is None, template=a.template,
-                                                long_doc=long_doc, **extra)
-                    else:
-                        r = svc.summarize([t], style=a.style, request=req, size=size, allow_fallback=size is None,
-                                          long_doc=long_doc, **extra)
+                    t, r, n_ref, multi, no_ref = fu.result()
                 except Exception as e:  # noqa: BLE001
                     stat["lỗi"] += 1
                     print(f"  {f.name}: LỖI {e}")
                     continue
-                (od / f.name).write_text(r.get("summary", ""), encoding="utf-8")
+                stat["tham chiếu nhiều dòng"] += multi
+                stat["không có tham chiếu"] += no_ref
                 v = r.get("verification") or {}
                 rec = {"file": f.name, "model": r.get("model_size"), "latency_s": r.get("latency_s"),
                        "passed": v.get("passed"), "failed": v.get("failed"), "long_doc": bool(r.get("long_doc")),
@@ -122,12 +152,14 @@ def main():
                 if a.kind == "legal" and r.get("legal"):
                     rec["bad_refs"] = len(r["legal"].get("bad_refs") or [])
                 log.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                log.flush()
                 stat["đạt" if v.get("passed") else "không đạt"] += 1
                 stat["chia đoạn"] += rec["long_doc"]
                 stat["trích dẫn sai"] += rec.get("bad_refs", 0)
                 lat.append(r.get("latency_s") or 0)
-                print(f"  [{size}] {f.name}: {rec['n_syl_in']} -> {rec['n_syl_out']} âm tiết, {rec['latency_s']}s, "
-                      f"kiểm chứng {'đạt' if v.get('passed') else v.get('failed')}")
+                if a.verbose or done % 100 == 0 or done == len(todo):
+                    print(f"  [{size}] {done}/{len(todo)} {f.name}: {rec['n_syl_in']} -> {rec['n_syl_out']} âm tiết, "
+                          f"{rec['latency_s']}s, kiểm chứng {'đạt' if v.get('passed') else v.get('failed')}", flush=True)
         print(f"== {size}: {dict(stat)}, độ trễ TB {sum(lat) / max(1, len(lat)):.1f}s -> {od}")
         if devs:  # chỉ các file chạy lần này; chấm đầy đủ bằng script chấm của bạn trên cả thư mục
             ch = [d for d, l in devs if l]

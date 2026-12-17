@@ -11,6 +11,14 @@ Tiêu chí (tên dùng trong "require"):
   not_degenerate không lặp vô nghĩa (vd ".-,-,-,-,...")
   clean        không có kế hoạch / thẻ <think> / mã câu [d0_s1] lọt vào bản tóm tắt (đã được gỡ, nhưng là dấu hiệu bản
                sinh kém -> sinh lại; artifacts.py)
+  legal_facts  (mặc định với summarize_legal; thêm vào require cho loại khác) kiểm bằng code các lỗi đổi nghĩa pháp lý
+               (legal_facts.py): số liệu, đơn vị ("ngày" thay "ngày làm việc"), ranh giới ("dưới" thay "không quá"),
+               nghĩa vụ / quyền / cấm, ngày; so với điều khoản câu đó trích. Chỉ lỗi mới chặn; cảnh báo (bỏ "tối đa",
+               bỏ ngoại lệ, bỏ trường hợp loại trừ) được ghi lại trong kết quả.
+  faithful     (cần System One, khoá "decider" trong models.json) mọi câu của bản tóm tắt được các câu nguồn hỗ trợ:
+               P(trung thực) của câu thấp nhất >= decider.faithful_threshold. Bắt được lỗi mà 'supported' không thấy:
+               đổi chủ thể, đổi quan hệ, đảo phủ định, thêm ý suy diễn. Chỉ hỏi khi các tiêu chí khác đã đạt (hoặc
+               chỉ trượt độ dài).
 """
 from __future__ import annotations
 
@@ -18,6 +26,7 @@ import re
 
 from .length_control import compliance
 from .persona import unsupported_items
+from . import decide as _decide
 
 DEFAULT_REQUIRE = {"summarize": ["nonempty", "not_degenerate", "plan", "clean", "not_truncated", "length", "supported"],
                    "extract": ["nonempty", "not_truncated"],
@@ -26,7 +35,7 @@ DEFAULT_REQUIRE = {"summarize": ["nonempty", "not_degenerate", "plan", "clean", 
                    "summarize_structured": ["nonempty", "not_degenerate", "plan", "clean", "not_truncated", "structured",
                                             "metadata", "count", "supported"],
                    "summarize_legal": ["nonempty", "not_degenerate", "plan", "clean", "not_truncated", "structured", "metadata",
-                                       "citations", "status", "supported"]}
+                                       "citations", "status", "supported", "legal_facts"]}
 
 
 def degenerate(text: str) -> bool:
@@ -55,8 +64,26 @@ def structured_ok(text: str) -> dict:
     return {"ok": ok, "headings": heads, "bullets": bullets, "separators": seps}
 
 
-def check(kind: str, res: dict, texts: list[str], require=None, max_unsupported: int = 0) -> dict:
+SOFT_FAILS = {"length"}   # trượt những tiêu chí này vẫn hỏi 'faithful'
+FAITHFUL_KINDS = ("summarize", "summarize_agent", "summarize_general", "summarize_structured", "summarize_legal")
+
+
+def _cited_texts(res: dict, texts: list[str]) -> list[str]:
+    """Câu model ghi ở 'Câu trích' (d0_s3...) -> nguyên văn, đánh số giống prompt (textutils.split_sentences)."""
+    ids = res.get("evidence_ids") or []
+    if not ids:
+        return []
+    from .textutils import split_sentences
+    text_of = {f"d{i}_s{j}": s for i, t in enumerate(texts) for j, s in enumerate(split_sentences(t))}
+    return [text_of[i] for i in ids if i in text_of]
+
+
+def check(kind: str, res: dict, texts: list[str], require=None, max_unsupported: int = 0, decide: dict | None = None) -> dict:
+    """decide: {"decider": summ_agent.decide.Decider, "threshold": 0.5, "k": 3} -> thêm tiêu chí 'faithful'
+    (mặc định bật khi có decider; bỏ bằng cách liệt kê require không có 'faithful')."""
     require = DEFAULT_REQUIRE[kind] if require is None else require
+    if decide and decide.get("decider") is not None and require is DEFAULT_REQUIRE.get(kind) and kind in FAITHFUL_KINDS:
+        require = list(require) + ["faithful"]
     summary = res.get("summary") or ""
     failed, details = [], {}
     if "nonempty" in require and not summary.strip():
@@ -118,6 +145,53 @@ def check(kind: str, res: dict, texts: list[str], require=None, max_unsupported:
         details["format"] = f
         if not f["ok"]:
             failed.append("structured")
-    # điểm để chọn bản tốt nhất khi không bản nào đạt hết: ít lỗi hơn, đúng độ dài hơn, ít chi tiết không nguồn hơn
-    rank = (-len(failed), comp, -len(details.get("unsupported", [])))
+    if "legal_facts" in require and summary:
+        from .legal_facts import check_legal_facts
+        lf = check_legal_facts(summary, "\n\n".join(texts))
+        details["legal_facts"] = lf
+        if not lf["ok"]:
+            failed.append("legal_facts")
+    fmin = 1.0
+    # chỉ hỏi System One khi bản này còn đáng xét: không trượt gì, hoặc chỉ trượt độ dài (nội dung vẫn có thể đúng; có
+    # điểm trung thực thì khi không bản nào đạt hết, bản trả về là bản ít sai nội dung nhất chứ không chỉ gần độ dài nhất)
+    if "faithful" in require and decide and decide.get("decider") is not None and summary \
+            and set(failed) <= SOFT_FAILS and kind in FAITHFUL_KINDS:
+        thr = float(decide.get("threshold", 0.5))
+        f = _decide.faithful_check(decide["decider"], summary, "\n".join(texts), _cited_texts(res, texts), thr,
+                                   int(decide.get("k", 3)))
+        if f is not None:  # System One không trả lời -> bỏ qua tiêu chí này (không chặn việc tóm tắt)
+            details["faithful"] = f
+            fmin = f["min"]
+            if f["min"] < thr:
+                failed.append("faithful")
+    # điểm để chọn bản tốt nhất khi không bản nào đạt hết: ít lỗi hơn, đúng độ dài hơn, ít chi tiết không nguồn hơn,
+    # câu kém trung thực nhất (theo System One) tốt hơn
+    lf = details.get("legal_facts") or {}
+    rank = (-len(failed), -lf.get("n_loi", 0), comp, -len(details.get("unsupported", [])), -lf.get("n_canh_bao", 0), fmin)
     return {"passed": not failed, "failed": failed, "rank": rank, **details}
+
+
+def build_review(kind: str, v: dict, notes: list[str] | None = None) -> dict:
+    """Phần dành cho người duyệt, gắn vào mọi kết quả ("review"): có cần người xem không, vì sao, và đúng những chỗ
+    cần xem (câu System One nghi, lỗi / cảnh báo pháp lý, chi tiết không có nguồn, phần nào của văn bản dài trượt).
+    Văn bản pháp luật luôn cần người duyệt (kết quả pháp lý không phải tư vấn pháp lý); loại khác chỉ khi trượt."""
+    reasons, items = list(notes or []), []
+    if not v.get("passed", True):
+        reasons.append("không đạt kiểm chứng: " + ", ".join(v.get("failed", [])))
+    if kind == "summarize_legal":
+        reasons.append("văn bản pháp luật: cần chuyên viên đối chiếu trước khi dùng")
+    f = v.get("faithful") or {}
+    for sent, p in f.get("low", []):
+        items.append({"type": "faithful", "sentence": sent, "p_supported": p})
+    lf = v.get("legal_facts") or {}
+    for i in lf.get("issues", []):
+        items.append({"type": "legal_facts", "level": i.get("level"), "kind": i.get("kind"),
+                      "detail": i.get("detail"), "line": i.get("line")})
+    if lf.get("n_canh_bao"):
+        reasons.append(f"{lf['n_canh_bao']} cảnh báo pháp lý (bỏ ngoại lệ / giới hạn) cần xem")
+    for u in v.get("unsupported", []) or []:
+        items.append({"type": "unsupported", "item": u})
+    out = {"required": bool(reasons), "reasons": reasons, "items": items}
+    if v.get("by_part"):
+        out["parts_failed"] = [b for b in v["by_part"] if not b.get("passed", True)]
+    return out

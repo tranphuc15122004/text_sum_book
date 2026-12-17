@@ -34,11 +34,38 @@ _DEFAULT_FICTION_THEMES = [
     "Thông điệp Tư tưởng & Giá trị Tác phẩm",
 ]
 _LINE_PREFIX_RE = re.compile(r"^\s*(?:[-*•+]|\d+[.)]|#+\s*)\s*")
-_CHAP_CITE_RE = re.compile(r"(\[?\b(?:chương|phần|hồi|quyển|chapter|part)\s+(\d+)\b[^\]]*\]?)", re.I)
+_CHAP_CITE_RE = re.compile(r"(\[?\b(?:chương|phần|hồi|quyển|chapter|part)\s+(\d+|[ivxlcdm]+)\b[^\]]*\]?)", re.I)
+_ROMAN_VAL = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 
 
-def _format_chunk_for_aspect(ch: IndexedChunk, include_pages: bool) -> str:
-    loc = f"Chương {ch.chapter_id}, tr. {ch.page_start}" if include_pages else f"Chương {ch.chapter_id}"
+def _parse_chap_num(token: str) -> int | None:
+    tok = (token or "").strip().lower()
+    if tok.isdigit():
+        return int(tok)
+    total, prev = 0, 0
+    for ch in reversed(tok):
+        val = _ROMAN_VAL.get(ch)
+        if val is None:
+            return None
+        total = total - val if val < prev else total + val
+        prev = val
+    return total if total > 0 else None
+
+
+def _resolve_chunk_chap_num(ch: IndexedChunk, valid_toc_nums: set[int]) -> int:
+    m = _CHAP_CITE_RE.search(ch.chapter_title or "")
+    if m:
+        parsed = _parse_chap_num(m.group(2))
+        if parsed is not None and (not valid_toc_nums or parsed in valid_toc_nums):
+            return parsed
+    if not valid_toc_nums or ch.chapter_id in valid_toc_nums:
+        return ch.chapter_id
+    return min(valid_toc_nums, key=lambda n: abs(n - ch.chapter_id))
+
+
+def _format_chunk_for_aspect(ch: IndexedChunk, include_pages: bool, chap_num: int | None = None) -> str:
+    cid = chap_num if chap_num is not None else ch.chapter_id
+    loc = f"Chương {cid}, tr. {ch.page_start}" if include_pages else f"Chương {cid}"
     return f"[{loc} — {ch.chapter_title}]\n{ch.text}"
 
 
@@ -55,8 +82,8 @@ def _ground_section_citations(
     def _repl(m: re.Match[str]) -> str:
         nonlocal removed
         full_tok, num_str = m.group(1), m.group(2)
-        num = int(num_str)
-        if num in valid_pool:
+        num = _parse_chap_num(num_str)
+        if num is not None and num in valid_pool:
             kept_chaps.add(num)
             return full_tok
         removed += 1
@@ -70,6 +97,12 @@ def _ground_section_citations(
         refs = ", ".join(f"[Chương {c}]" for c in sorted(valid_pool)[:4])
         cleaned = f"{cleaned}\n\n*Nguồn đối chiếu: {refs}*".strip()
         kept_chaps = set(sorted(valid_pool)[:4])
+    elif len(kept_chaps) == 1 and len(valid_pool) >= 2:
+        extra = [c for c in sorted(valid_pool) if c not in kept_chaps][:2]
+        if extra:
+            refs = ", ".join(f"[Chương {c}]" for c in extra)
+            cleaned = f"{cleaned}\n\n*Đối chiếu thêm: {refs}*".strip()
+            kept_chaps.update(extra)
 
     return cleaned, removed, kept_chaps
 
@@ -203,8 +236,19 @@ class AspectSummarizer:
         per_aspect_words = max(120, min(320, int(total_target / max(1, len(aspects)))))
         include_pages = not meta.estimated_page
         retriever = HybridRetriever(bm25_index, book_index.chunks, dense_scorer=self.dense_scorer)
-        valid_toc_nums = {int(h["index"]) for h in book_index.toc_headings if isinstance(h.get("index"), int)}
-        valid_toc_nums.update(ch.chapter_id for ch in body_chapters)
+        valid_toc_nums: set[int] = set()
+        if book_index.toc_headings:
+            for h in book_index.toc_headings:
+                if isinstance(h.get("index"), int):
+                    valid_toc_nums.add(h["index"])
+                m_h = _CHAP_CITE_RE.search(h.get("title", ""))
+                if m_h:
+                    parsed = _parse_chap_num(m_h.group(2))
+                    if parsed is not None:
+                        valid_toc_nums.add(parsed)
+            valid_toc_nums.update(range(1, len(book_index.toc_headings) + 1))
+        else:
+            valid_toc_nums.update(ch.chapter_id for ch in body_chapters)
 
         def synthesize_aspect(pair: tuple[int, str]) -> dict[str, Any]:
             idx, asp = pair
@@ -218,12 +262,16 @@ class AspectSummarizer:
                     "removed": 0,
                 }
 
-            allowed_chaps = {c.chapter_id for c in ev_chunks}
-            ev_text = "\n\n".join(_format_chunk_for_aspect(c, include_pages=include_pages) for c in ev_chunks)
+            chunk_cnums = [_resolve_chunk_chap_num(c, valid_toc_nums) for c in ev_chunks]
+            allowed_chaps = set(chunk_cnums)
+            ev_text = "\n\n".join(
+                _format_chunk_for_aspect(c, include_pages=include_pages, chap_num=cnum)
+                for c, cnum in zip(ev_chunks, chunk_cnums)
+            )
             req = (
-                f"Tổng hợp chuyên sâu khía cạnh '{asp}' bằng cách gom luận điểm từ các trích đoạn trên "
-                f"(không kể lại câu chuyện từ đầu đến cuối). BẮT BUỘC trích dẫn nguồn dạng [Chương X] "
-                f"sau mỗi ý chính dựa đúng vào nhãn chương được cung cấp, khoảng {per_aspect_words} từ."
+                f"Tổng hợp chuyên sâu khía cạnh '{asp}' bằng cách đối chiếu, tổng hợp luận điểm từ ÍT NHẤT 2 chương khác nhau "
+                f"trong các trích đoạn trên (không kể lại câu chuyện từ đầu đến cuối). BẮT BUỘC trích dẫn nguồn dạng [Chương X] "
+                f"sau mỗi ý chính theo đúng số chương được cung cấp, khoảng {per_aspect_words} từ."
             )
             try:
                 out = self.client.summarize_think(
@@ -237,8 +285,11 @@ class AspectSummarizer:
                     call_logs=call_logs,
                 )
             except ContextLengthError:
-                trimmed = "\n\n".join(_format_chunk_for_aspect(c, include_pages=include_pages) for c in ev_chunks[:4])
-                allowed_chaps = {c.chapter_id for c in ev_chunks[:4]}
+                trimmed = "\n\n".join(
+                    _format_chunk_for_aspect(c, include_pages=include_pages, chap_num=cnum)
+                    for c, cnum in zip(ev_chunks[:4], chunk_cnums[:4])
+                )
+                allowed_chaps = set(chunk_cnums[:4])
                 out = self.client.summarize_think(
                     [trimmed],
                     request=req,

@@ -36,6 +36,22 @@ Văn bản dài (khoá "long_doc"): {"enabled": true, "max_syllables": 4000, "ch
   Tổng độ dài vượt max_syllables (~6k token, độ dài lúc train) hoặc server báo vượt --max-model-len
   -> tóm tắt phân cấp: chia văn bản theo câu thành các đoạn ~chunk_syllables âm tiết, tóm tắt từng đoạn,
      rồi tóm tắt các bản tóm tắt đoạn (như tóm tắt đa văn bản) theo yêu cầu gốc. Áp dụng cho summarize().
+
+System One (khoá "decider", cần server mô hình quyết định của jev_decide; xem decide.py):
+  "decider": {"url": "http://localhost:8300", "api_key": null, "timeout": 10,
+              "faithful": true, "faithful_threshold": 0.5, "support_k": 3,
+              "route": true, "route_min_conf": 0.6}
+  "cascade": {"enabled": false, "order": ["1.7b", "8b", "14b"], "accept": 0.8}
+  - faithful: thêm tiêu chí 'faithful' vào kiểm chứng (từng câu tóm tắt được câu nguồn hỗ trợ); không đạt -> sinh lại
+    như các tiêu chí khác; MBR tự chỉ chọn trong các bản đạt.
+  - route: summarize_auto hỏi System One yêu cầu thuộc loại nào thay cho luật is_free_form (luật vẫn dùng khi System One
+    không trả lời hoặc chưa đủ tin cậy).
+  - cascade: summarize() không truyền size -> thử model nhỏ trước; chỉ lên model lớn hơn khi bản tóm tắt không đạt
+    kiểm chứng hoặc P(trung thực) của câu kém nhất < accept.
+  Không có "decider" hoặc url rỗng -> hành vi giống hệt bản cũ.
+
+Kho văn bản pháp luật ("legal_kb": "/data/legal_kb.sqlite", dựng bằng scripts/legal_build_kb.py của jev_decide):
+  summarize_legal không truyền status -> lấy tình trạng hiệu lực của văn bản (theo số hiệu) từ kho, kèm ngày ảnh chụp.
 """
 from __future__ import annotations
 
@@ -49,16 +65,22 @@ import socket
 import urllib.error
 
 from .client import ContextLengthError, RequestError, SummClient
+from . import decide as _decide
 
 _SERVER_ERRORS = (urllib.error.URLError, ConnectionError, TimeoutError, socket.timeout, json.JSONDecodeError)
 from .textutils import split_sentences
-from .verify import check
+from .verify import build_review, check
 from .decoding import (DEFAULT_LENGTH_TARGET, DEFAULT_MBR, mbr_pick, next_request, target_of, tolerance,
                        trim_to)
 from .length_control import count_units
 
 DEFAULT_VERIFY = {"enabled": True, "max_attempts": 3, "retry_temperature": 0.7, "max_unsupported": 0,
-                  "require": None, "grow_max_tokens": 1.5}
+                  "require": None, "grow_max_tokens": 1.5, "max_attempts_long": 1}
+# max_attempts_long: số lần sinh cho MỖI PHẦN của văn bản pháp luật dài (chia theo chương). Sinh lại cả chục phần tốn
+# nhiều phút mà phần khó vẫn hay trượt; trả bản tốt nhất kèm "review" (đúng câu / lỗi cần xem) cho người duyệt.
+DEFAULT_DECIDER = {"url": None, "api_key": None, "timeout": 10, "model": None, "faithful": True,
+                   "faithful_threshold": 0.5, "support_k": 3, "route": True, "route_min_conf": 0.6}
+DEFAULT_CASCADE = {"enabled": False, "order": ["1.7b", "8b", "14b"], "accept": 0.8}
 def _role(m: dict) -> str:
     return "agent" if m.get("agent") else ("general" if m.get("general") else "think")
 
@@ -101,6 +123,16 @@ class SummService:
         self.long_cfg = {**DEFAULT_LONG_DOC, **cfg.get("long_doc", {})}
         self.length_target_cfg = {**DEFAULT_LENGTH_TARGET, **cfg.get("length_target", {})}
         self.mbr_cfg = {**DEFAULT_MBR, **cfg.get("mbr", {}), "enabled": bool(cfg.get("mbr", {}).get("enabled", False))}
+        self.decide_cfg = {**DEFAULT_DECIDER, **(cfg.get("decider") or {})}
+        self.cascade_cfg = {**DEFAULT_CASCADE, **(cfg.get("cascade") or {})}
+        self.legal_kb = None
+        if cfg.get("legal_kb"):  # kho văn bản SQLite (jev_decide scripts/legal_build_kb.py)
+            from .legal_kb import LegalKB
+            self.legal_kb = LegalKB(cfg["legal_kb"])
+        dc = self.decide_cfg
+        self.decider = _decide.Decider(dc["url"], dc["api_key"], dc["timeout"], dc["model"]) if dc["url"] else None
+        self._dcfg = {"decider": self.decider, "threshold": dc["faithful_threshold"], "k": dc["support_k"]} \
+            if self.decider and dc["faithful"] else None
         self.health_ttl = health_ttl
         self._health: dict[str, tuple[float, bool]] = {}
         self._clients = {
@@ -128,6 +160,51 @@ class SummService:
         return {name: {"healthy": self.healthy(name), "role": _role(m), "server": m["server"]}
                 for name, m in self.models.items()}
 
+    def decider_status(self) -> dict:
+        """System One: đã cấu hình chưa, còn trả lời không (GET /health), số lần gọi / lỗi từ lúc chạy."""
+        if not self.decider:
+            return {"configured": False}
+        url = self.decider.url.rsplit("/v1/systemone", 1)[0] + "/health"
+        try:
+            with urllib.request.urlopen(url, timeout=3) as r:
+                info = json.loads(r.read().decode())
+            ok = info.get("status") == "ok"
+        except (urllib.error.URLError, OSError, ValueError):
+            ok, info = False, {}
+        return {"configured": True, "url": self.decider.url, "healthy": ok, "model": info.get("model"),
+                "faithful": bool(self._dcfg), "threshold": self.decide_cfg["faithful_threshold"],
+                "route": bool(self.decide_cfg.get("route")), "stats": dict(self.decider.stats)}
+
+    def check_summary(self, texts, summary: str, kind: str = "auto") -> dict:
+        """Kiểm một bản tóm tắt CÓ SẴN (do sản phẩm khác, người viết, hay model ngoài sinh) so với văn bản nguồn, không
+        sinh lại: System One kiểm trung thực từng câu; văn bản pháp luật thêm legal_facts. kind: auto | summarize |
+        summarize_legal (auto: văn bản có các "Điều N." -> pháp luật). Trả {"kind", "verification", "review"}."""
+        texts = [texts] if isinstance(texts, str) else [t for t in texts if t and t.strip()]
+        src = "\n\n".join(texts)
+        if kind == "auto":
+            kind = "summarize_legal" if len(_decide.articles_of(src)) >= 2 else "summarize"
+        v: dict = {"failed": [], "notes": []}
+        if self._dcfg and summary.strip():
+            f = _decide.faithful_check(self.decider, summary, src, None, self._dcfg["threshold"], self._dcfg["k"])
+            if f is None:
+                v["notes"].append("System One không trả lời: chưa kiểm trung thực")
+            else:
+                v["faithful"] = f
+                if f["min"] < self._dcfg["threshold"]:
+                    v["failed"].append("faithful")
+        elif not self._dcfg:
+            v["notes"].append("chưa cấu hình System One (decider): chưa kiểm trung thực")
+        if kind == "summarize_legal" and summary.strip():
+            from .legal_facts import check_legal_facts
+            lf = check_legal_facts(summary, src)
+            v["legal_facts"] = lf
+            if lf["n_loi"]:
+                v["failed"].append("legal_facts")
+        v["passed"] = not v["failed"] and bool(summary.strip())
+        if not summary.strip():
+            v["failed"].append("nonempty")
+        return {"kind": kind, "verification": v, "review": build_review(kind, v, list(v["notes"]))}
+
     def _order(self, size: str | None, role: str, allow_fallback: bool) -> list[str]:
         if size is None:  # mặc định của đúng loại model
             size = self.default if _role(self.models.get(self.default, {})) == role else \
@@ -152,7 +229,7 @@ class SummService:
             n = max(1, int(vcfg["max_attempts"])) if vcfg["enabled"] else 1
             for k in range(n):
                 res = getattr(client, fn_name)(texts, **kw)
-                v = check(fn_name, res, texts, vcfg["require"], vcfg["max_unsupported"])
+                v = check(fn_name, res, texts, vcfg["require"], vcfg["max_unsupported"], decide=self._dcfg)
                 history.append(v["failed"])
                 if best is None or v["rank"] > best[1]["rank"]:
                     best = (res, v)
@@ -165,7 +242,8 @@ class SummService:
         if ltcfg and ltcfg.get("enabled") and fn_name == "summarize":
             res, v = self._length_target(client, texts, kw, vcfg, ltcfg, res, v)
         res["verification"] = {"passed": v["passed"], "failed": v["failed"], "attempts": len(history),
-                               "history": history, **{k: v[k] for k in ("length_compliance", "unsupported") if k in v}}
+                               "history": history, **{k: v[k] for k in ("length_compliance", "unsupported", "faithful", "legal_facts") if k in v}}
+        res["review"] = build_review(fn_name, res["verification"])
         return res
 
     def _mbr(self, client, texts, kw, vcfg, mcfg):
@@ -176,7 +254,7 @@ class SummService:
         kws = [dict(kw, temperature=0.0)] + [dict(kw, temperature=mcfg["temperature"]) for _ in range(n - 1)]
         with ThreadPoolExecutor(max(1, min(n, int(mcfg.get("parallel", n))))) as ex:
             outs = list(ex.map(lambda k: client.summarize(texts, **k), kws))
-        checks = [check("summarize", r, texts, vcfg["require"], vcfg["max_unsupported"]) for r in outs]
+        checks = [check("summarize", r, texts, vcfg["require"], vcfg["max_unsupported"], decide=self._dcfg) for r in outs]
         ok = [i for i, c in enumerate(checks) if c["passed"]] or \
              [max(range(n), key=lambda i: checks[i]["rank"])]
         pick = ok[mbr_pick([outs[i]["summary"] for i in ok], mcfg.get("metric", "rouge2"))]
@@ -204,15 +282,15 @@ class SummService:
             asked = next_request(asked, target, trace[-1]["got"], cfg)
             r = client.summarize(texts, **{**kw, "length": f"khoảng {asked} từ", "temperature": 0.0})
             r["length_request"] = spec  # báo cáo / kiểm chứng theo yêu cầu gốc
-            c = check("summarize", r, texts, req_others, vcfg["max_unsupported"])
+            c = check("summarize", r, texts, req_others, vcfg["max_unsupported"], decide=self._dcfg)
             trace.append({"asked": asked, "got": count_units(r["summary"], "word"), "passed": c["passed"]})
             if c["passed"] and dev(r) < dev(best):
-                best, best_v = r, check("summarize", r, texts, vcfg["require"], vcfg["max_unsupported"])
+                best, best_v = r, check("summarize", r, texts, vcfg["require"], vcfg["max_unsupported"], decide=self._dcfg)
         if cfg.get("trim") and count_units(best["summary"], "word") > target + tol:
             cut = trim_to(best["summary"], target)
             if cut != best["summary"]:
                 best = {**best, "summary": cut, "trimmed": True}
-                best_v = check("summarize", best, texts, vcfg["require"], vcfg["max_unsupported"])
+                best_v = check("summarize", best, texts, vcfg["require"], vcfg["max_unsupported"], decide=self._dcfg)
         best["n_units"] = count_units(best["summary"], spec["unit"])
         best["length_target"] = {"target": target, "tol": round(tol, 1), "final": count_units(best["summary"], "word"),
                                  "rounds": trace}
@@ -269,6 +347,9 @@ class SummService:
         verify (dict ghi đè cấu hình, hoặc False để tắt kiểm chứng). long_doc: dict ghi đè / False để tắt.
         length_target: True/dict -> bám sát độ dài đích N của "khoảng N từ" (xem decoding.py).
         mbr: True/dict -> sinh n bản, chọn bản đồng thuận ROUGE. Văn bản dài: cả hai chỉ áp dụng cho bản cuối."""
+        if size is None and self.cascade_cfg.get("enabled") and kw.pop("_cascade", True):
+            return self._summarize_cascade(texts, allow_fallback, long_doc, kw)
+        kw.pop("_cascade", None)
         lcfg = self._long_cfg(size)
         if long_doc is False:
             lcfg["enabled"] = False
@@ -288,6 +369,36 @@ class SummService:
             res = self._summarize_long(texts, size, allow_fallback, lcfg, kw, reason="server báo vượt độ dài ngữ cảnh")
             res["latency_s"] = round(time.time() - t0, 3)
             return res
+
+    def _summarize_cascade(self, texts, allow_fallback, long_doc, kw) -> dict:
+        """Model nhỏ trước; lên model lớn khi chưa đạt kiểm chứng hoặc System One chưa đủ tin bản tóm tắt trung thực."""
+        order = [s for s in self.cascade_cfg["order"] if s in self.models and _role(self.models[s]) == "think"]
+        if not order:
+            raise ValueError("cascade.order không có model chế độ think nào trong models")
+        accept, trace, best = float(self.cascade_cfg["accept"]), [], None
+        for s in order:
+            try:
+                res = self.summarize(texts, size=s, allow_fallback=False, long_doc=long_doc, _cascade=False, **kw)
+            except (ContextLengthError, RequestError):
+                raise
+            except RuntimeError as e:  # server của cỡ này không trả lời -> thử cỡ tiếp theo
+                trace.append({"size": s, "error": str(e)[:200]})
+                continue
+            v = res.get("verification") or {"passed": True}
+            f = (v.get("faithful") or {}).get("min")
+            ok = v.get("passed", True) and (f is None or f >= accept)
+            trace.append({"size": s, "passed": v.get("passed", True), "faithful_min": f, "accepted": ok,
+                          "latency_s": res.get("latency_s")})
+            key = (v.get("passed", True), -1 if f is None else f)
+            if best is None or key > best[0]:
+                best = (key, res)
+            if ok:
+                break
+        if best is None:
+            raise RuntimeError(f"cascade: không model nào trả lời được ({trace})")
+        res = best[1]
+        res["cascade"] = {"order": order, "accept": accept, "trace": trace, "picked": res.get("model_size")}
+        return res
 
     @staticmethod
     def _parallel(fn, items, lcfg):
@@ -379,13 +490,19 @@ class SummService:
             final_kw["verify"] = {**(kw.get("verify") or {}), "require": ["nonempty", "plan", "not_truncated", "length"]} \
                 if kw.get("verify") is not False else False
             res = self._call(size, "think", allow_fallback, "summarize", part_texts, **final_kw)
-            # kiểm chi tiết không có nguồn so với VĂN BẢN GỐC (không phải bản tóm tắt đoạn)
+            # kiểm chi tiết không có nguồn và độ trung thực từng câu so với VĂN BẢN GỐC (không phải bản tóm tắt đoạn)
             if kw.get("verify") is not False:
-                v = check("summarize", res, texts, ["supported"], self.verify_cfg["max_unsupported"])
+                req = ["supported"] + (["faithful"] if self._dcfg else [])
+                v = check("summarize", res, texts, req, self.verify_cfg["max_unsupported"], decide=self._dcfg)
                 res["verification"]["unsupported"] = v.get("unsupported", [])
-                if not v["passed"]:
+                if "faithful" in v:
+                    res["verification"]["faithful"] = v["faithful"]
+                bad = [f for f in v["failed"] if f not in res["verification"]["failed"]]
+                if bad:
                     res["verification"]["passed"] = False
-                    res["verification"]["failed"] = res["verification"]["failed"] + ["supported"]
+                    res["verification"]["failed"] = res["verification"]["failed"] + bad
+                res["review"] = build_review("summarize", res["verification"],
+                                             ["văn bản dài: tóm tắt phân cấp, kiểm chứng so với văn bản gốc"])
         res["long_doc"] = {"reason": reason, "n_chunks": len(chunks), "partial_summaries": parts}
         return res
 
@@ -442,6 +559,12 @@ class SummService:
         from .legal import split_long
 
         long_doc = kw.pop("long_doc", None)
+        if kw.get("status") is None and self.legal_kb is not None:  # tình trạng hiệu lực lấy từ kho, không để model đoán
+            from .legal import parse_legal
+            so_hieu = parse_legal("\n\n".join(texts)).get("so_hieu")
+            st = self.legal_kb.status_text(so_hieu) if so_hieu else None
+            if st:
+                kw["status"] = st
         if size is None:
             size = next((s for s, m in self.models.items() if _role(m) == "think" and m.get("legal")), None)
         lcfg = self._long_cfg(size)
@@ -452,17 +575,61 @@ class SummService:
         text = "\n\n".join(texts)
         parts = split_long(text, lcfg["max_syllables"]) if lcfg["enabled"] else [text]
         if len(parts) == 1:
-            return self._call(size, "think", allow_fallback, "summarize_legal", [text], **kw)
+            return self._legal_review(self._call(size, "think", allow_fallback, "summarize_legal", [text], **kw))
         status = kw.get("status")
         tmpl = "sua_doi" if kw.get("template") == "sua_doi" else "theo_dieu"
+        part_kw = dict(kw)
+        if kw.get("verify") is not False:  # mỗi chương sinh ít lần hơn; phần trượt để người duyệt
+            part_kw["verify"] = {**(kw.get("verify") or {}),
+                                 "max_attempts": int(self.verify_cfg.get("max_attempts_long", 1))}
         res = self._parallel(lambda ip: self._call(size, "think", allow_fallback, "summarize_legal", [ip[1]],
-                                                    **{**kw, "template": tmpl, "status": status if ip[0] == 0 else None}),
+                                                    **{**part_kw, "template": tmpl, "status": status if ip[0] == 0 else None}),
                              list(enumerate(parts)), lcfg)
         merged = self._merge_legal([r["summary"] for r in res])
         out = dict(res[0])
         out.update(summary=merged, long_doc={"n_parts": len(parts), "partial_summaries": [r["summary"] for r in res]},
-                   verification={"passed": all(r["verification"]["passed"] for r in res),
-                                 "failed": sorted({f for r in res for f in r["verification"]["failed"]})})
+                   verification=self._merge_verifications([r["verification"] for r in res]))
+        return self._legal_review(out, n_parts=len(parts))
+
+    def _legal_review(self, res: dict, n_parts: int = 1) -> dict:
+        notes = []
+        m = self.models.get(res.get("model_size") or res.get("model") or "", {})
+        if not m.get("legal"):
+            notes.append(f"model {res.get('model_size') or res.get('model')} chưa được huấn luyện cho văn bản pháp luật "
+                         f'("legal": true trong models.json): dễ rút gọn làm mất điều kiện / phạm vi')
+        if n_parts > 1:
+            notes.append(f"văn bản dài: {n_parts} phần, mỗi phần sinh tối đa "
+                         f"{int(self.verify_cfg.get('max_attempts_long', 1))} lần")
+        res["review"] = build_review("summarize_legal", res.get("verification") or {"passed": True}, notes)
+        return res
+
+    @staticmethod
+    def _merge_verifications(vs: list[dict]) -> dict:
+        """Gộp kiểm chứng của các phần (văn bản dài chia theo chương): đạt khi mọi phần đạt; giữ chi tiết
+        faithful (câu kém nhất qua mọi phần), legal_facts (cộng lỗi / cảnh báo), unsupported; ghi lỗi theo phần."""
+        out = {"passed": all(v.get("passed", True) for v in vs),
+               "failed": sorted({f for v in vs for f in v.get("failed", [])}),
+               "by_part": [{"part": i, "passed": v.get("passed", True), "failed": v.get("failed", [])}
+                           for i, v in enumerate(vs)]}
+        fs = [v["faithful"] for v in vs if v.get("faithful")]
+        if fs:
+            n = sum(f["n"] for f in fs)
+            out["faithful"] = {"min": min(f["min"] for f in fs), "n": n,
+                               "mean": round(sum(f["mean"] * f["n"] for f in fs) / max(1, n), 4),
+                               "low": [x for f in fs for x in f.get("low", [])]}
+        lfs = [v["legal_facts"] for v in vs if v.get("legal_facts")]
+        if lfs:
+            merged = {"ok": all(x.get("ok", True) for x in lfs)}
+            for key in ("n_loi", "n_canh_bao"):
+                merged[key] = sum(x.get(key, 0) for x in lfs)
+            for key in ("loi", "canh_bao", "issues"):
+                items = [y for x in lfs for y in (x.get(key) or [])]
+                if items:
+                    merged[key] = items
+            out["legal_facts"] = merged
+        uns = [u for v in vs for u in (v.get("unsupported") or [])]
+        if uns:
+            out["unsupported"] = uns
         return out
 
     @staticmethod
@@ -596,6 +763,35 @@ class SummService:
         Kết quả có "route" và "route_reason"."""
         has_general = any(_role(m) == "general" for m in self.models.values())
         free = is_free_form(request)
+        decided = None
+        if self.decider and self.decide_cfg["route"] and kw.pop("route", True):
+            decided = _decide.route(self.decider, request, texts, float(self.decide_cfg["route_min_conf"]))
+        else:
+            kw.pop("route", None)
+        if decided and decided["confident"]:
+            r = decided["route"]
+            if r == "trich_cau":
+                res = self.extract(texts, request=request, **{k: v for k, v in kw.items() if k in ("verify", "n_sentences")})
+                res.update(route="trained_extract", route_reason="System One: trích câu quan trọng", route_decision=decided)
+                return res
+            if r == "theo_dieu" and any(m.get("legal") for m in self.models.values()):
+                legal_size = next(s for s, m in self.models.items() if m.get("legal"))
+                res = self.summarize_legal(texts, size=legal_size, template="theo_dieu", request=request,
+                                           **{k: v for k, v in kw.items() if k in ("status", "verify")})
+                res.update(route="trained_legal", route_reason="System One: văn bản pháp luật, theo từng điều",
+                           route_decision=decided)
+                return res
+            free = r == "trong_tam"
+            structured = structured or r in ("bo_cuc", "theo_dieu")
+        res = self._route_auto(texts, request, style, structured, size, free, has_general, kw)
+        if decided is not None:
+            res["route_decision"] = decided
+            res["route_source"] = "system_one" if decided["confident"] else "luật (System One chưa đủ tin cậy)"
+        else:
+            res["route_source"] = "luật"
+        return res
+
+    def _route_auto(self, texts, request, style, structured, size, free, has_general, kw) -> dict:
         trained_structured = any(_role(m) == "think" and m.get("structured") for m in self.models.values())
         if structured and not free and trained_structured:  # bố cục hành chính bằng model đã học nhiệm vụ này
             res = self.summarize_structured(texts, request=request, **{k: v for k, v in kw.items()
