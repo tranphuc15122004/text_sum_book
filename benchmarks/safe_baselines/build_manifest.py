@@ -201,11 +201,22 @@ def _load_excluded_book_ids(
     return excluded
 
 
-def _word_5grams(text: str, max_words: int = 8000) -> set[tuple[str, ...]]:
-    words = " ".join(text.lower().split()).split()[:max_words]
+def _word_5gram_sketch(text: str, max_words: int = 5000, k: int = 64) -> set[int]:
+    """Return bottom-k 64-bit hashes of word 5-grams for O(N) near-duplicate detection."""
+    import zlib
+
+    words = text.lower().split()[:max_words]
     if len(words) < 5:
         return set()
-    return {tuple(words[i : i + 5]) for i in range(len(words) - 4)}
+    # Stride by 2 to halve work while preserving overlap sensitivity; pack two 32-bit hashes into 64 bits.
+    hashes = {
+        (zlib.crc32(" ".join(words[i : i + 3]).encode("utf-8")) << 32)
+        | zlib.crc32(" ".join(words[i + 2 : i + 5]).encode("utf-8"))
+        for i in range(0, len(words) - 4, 2)
+    }
+    if len(hashes) <= k:
+        return hashes
+    return set(sorted(hashes)[:k])
 
 
 def _load_split_books(
@@ -281,23 +292,34 @@ def _load_split_books(
             continue
         by_hash[sha256_text(" ".join(text.split()))].append((p, text, "txt", None))
 
-    seen_grams: list[tuple[str, set[tuple[str, ...]]]] = []
+    sketches: list[tuple[int, set[int]]] = []
+    inv_index: dict[int, list[int]] = defaultdict(list)
     for items in by_hash.values():
         items.sort(key=lambda it: _filename_priority(it[0]))
         stats["duplicate"] += len(items) - 1
         p, text, input_fmt, page_count = items[0]
-        grams = _word_5grams(text)
-        if grams:
+        wc = len(text.split())
+        sketch = _word_5gram_sketch(text)
+        if sketch:
+            cand_hits: Counter[int] = Counter()
+            for h_val in sketch:
+                for prev_idx in inv_index.get(h_val, ()):
+                    cand_hits[prev_idx] += 1
             is_near_dup = False
-            for _prev_id, prev_g in seen_grams:
-                inter = len(grams & prev_g)
-                if inter / max(1, len(grams | prev_g)) >= 0.80:
-                    is_near_dup = True
-                    break
+            for prev_idx, shared in cand_hits.items():
+                if shared >= 16:
+                    prev_wc, prev_s = sketches[prev_idx]
+                    if min(wc, prev_wc) / max(1, max(wc, prev_wc)) >= 0.80:
+                        if len(sketch & prev_s) / max(1, len(sketch | prev_s)) >= 0.80:
+                            is_near_dup = True
+                            break
             if is_near_dup:
                 stats["near_duplicate"] += 1
                 continue
-            seen_grams.append((p.stem, grams))
+            cur_idx = len(sketches)
+            sketches.append((wc, sketch))
+            for h_val in sketch:
+                inv_index[h_val].append(cur_idx)
         prof = build_book_profile(text, p.name, split=split_name, book_path=str(p))
         prof["input_format"] = input_fmt
         prof["page_count"] = page_count
