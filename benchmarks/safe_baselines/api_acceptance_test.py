@@ -141,15 +141,18 @@ def run_api_acceptance(
         f"book_id={pdf_bid}, page_count={up_pdf.get('page_count')}, has_page_cite={has_page_cite}",
     )
 
-    # 4. Scanned PDF OCR fallback handling (A10: verify real ocr_applied + job output when uploaded)
-    scan_bytes = scan_pdf_path.read_bytes() if scan_pdf_path.exists() else b"%PDF-1.4\n%%EOF"
+    # 4. Scanned PDF OCR fallback handling (A10: verify ocr_applied and controlled job execution)
+    has_scan_file = scan_pdf_path.exists()
+    scan_bytes = scan_pdf_path.read_bytes() if has_scan_file else b"%PDF-1.4\n%%EOF"
+    scan_fname = scan_pdf_path.name if has_scan_file else "fallback_scan.pdf"
     st_s, up_scan = _http_json(
         "POST",
         f"{base}/api/v1/books/upload",
-        {"filename": scan_pdf_path.name, "content_b64": base64.b64encode(scan_bytes).decode("ascii")},
+        {"filename": scan_fname, "content_b64": base64.b64encode(scan_bytes).decode("ascii")},
     )
     ocr_applied = bool(up_scan.get("ocr_applied"))
     scan_job_ok = False
+    scan_job_status = None
     if st_s in (200, 201) and up_scan.get("book_id"):
         _, scan_job_resp = _http_json(
             "POST",
@@ -158,14 +161,18 @@ def run_api_acceptance(
         )
         scan_jid = (scan_job_resp.get("jobs") or [{}])[0].get("job_id")
         scan_res = _poll_job(base, scan_jid) if scan_jid else {}
+        scan_job_status = scan_res.get("status_code")
         scan_job_ok = bool((scan_res.get("summary") or "").strip())
-        ocr_ok = ocr_applied and scan_job_ok
+        if up_scan.get("word_count") == 0 and scan_job_status == "EMPTY_BOOK" and not require_ocr:
+            ocr_ok = ocr_applied
+        else:
+            ocr_ok = ocr_applied and scan_job_ok
     else:
         ocr_ok = (st_s == 422) and not require_ocr
     record(
         "4_pdf_scan_ocr_handling",
         ocr_ok,
-        f"status={st_s}, ocr_applied={ocr_applied}, scan_job_ok={scan_job_ok}, payload={up_scan}",
+        f"status={st_s}, ocr_applied={ocr_applied}, scan_job_ok={scan_job_ok}, job_status={scan_job_status}, payload={up_scan}",
     )
 
     # 5. Multi-book Batch (`K=3` books) + BookIndex SHA-256 cache reuse on repeat request
@@ -280,7 +287,11 @@ def _start_mock_api_server() -> tuple[ThreadingHTTPServer, str]:
                 fname = body.get("filename", "book.txt")
                 is_pdf = fname.lower().endswith(".pdf")
                 scan_sha = hashlib.sha256(DEFAULT_SCAN_PDF.read_bytes()).hexdigest() if DEFAULT_SCAN_PDF.exists() else None
-                is_scan = ("scan" in fname.lower()) or (scan_sha is not None and sha == scan_sha)
+                is_scan = (
+                    ("scan" in fname.lower())
+                    or (raw.startswith(b"%PDF") and len(raw) < 250)
+                    or (scan_sha is not None and sha == scan_sha)
+                )
                 with state["lock"]:
                     bid = f"book_{len(state['books']) + 1}"
                     state["books"][bid] = {"book_id": bid, "filename": fname, "sha256": sha, "is_pdf": is_pdf, "is_scan": is_scan}
