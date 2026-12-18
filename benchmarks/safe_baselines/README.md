@@ -42,10 +42,32 @@ python3 -B benchmarks/safe_baselines/bge_coverage.py \
   --out-dir benchmarks/safe_baselines/results/b200_full \
   --model-path /workspace/storage-shared/nlp/dungdx4/BERT/bge-m3
 
-# Bước C: Đóng gói bundle gọn nhẹ để tải về máy chấm GPT Luna
+# Bước C: Đóng gói bundle (mặc định kèm full-text <16K, BM25 claim evidence và raw_books/) + snapshot để tải về máy local
 python3 -B benchmarks/safe_baselines/export_judge_bundle.py \
-  --out-dir benchmarks/safe_baselines/results/b200_full --tar
+  --out-dir benchmarks/safe_baselines/results/booksum_eval_v2 --tar
 ```
+
+### Quy trình chuẩn Eval v2.0 (qua `run_b200_suite.sh`) & Tải dữ liệu sách về máy local
+```bash
+OUT_DIR=benchmarks/safe_baselines/results/booksum_eval_v2
+PROBES_PATH=benchmarks/safe_baselines/probes_v2.json
+
+# 1. Preflight & Tạo manifest held-out (tự động loại sách dev) + probes_v2
+OUT_DIR="$OUT_DIR" PROBES_PATH="$PROBES_PATH" bash benchmarks/safe_baselines/run_b200_suite.sh --phase preflight
+OUT_DIR="$OUT_DIR" PROBES_PATH="$PROBES_PATH" bash benchmarks/safe_baselines/run_b200_suite.sh --phase data
+
+# 2. Chạy đủ 6 hệ thống (BookSum v3.5 + 5 baseline gồm summ_infer_decider)
+OUT_DIR="$OUT_DIR" PROBES_PATH="$PROBES_PATH" bash benchmarks/safe_baselines/run_b200_suite.sh --with-decider --phase all
+
+# 3. Chấm BGE-M3 H/M/T (dùng BGE_PYTHON=/usr/bin/python3 nếu venv treo import torch) + Export judge_bundle (có raw_books/)
+BGE_PYTHON=/usr/bin/python3 OUT_DIR="$OUT_DIR" bash benchmarks/safe_baselines/run_b200_suite.sh --phase score
+
+# 4. Đóng gói snapshot hoàn chỉnh tại chỗ (trong benchmarks/safe_baselines/results/, không ghi ra /tmp)
+OUT_DIR="$OUT_DIR" bash benchmarks/safe_baselines/run_b200_suite.sh --phase snapshot
+```
+File nén cần tải từ server về máy local (`output/`):
+- **`${OUT_DIR%/}_snapshot.tar.gz`**: gói đầy đủ toàn bộ `results.jsonl`, `manifest.json`, `bge_coverage.jsonl`, `artifacts/traces/`, `artifacts/books/`, và `judge_bundle/` (bao gồm **`judge_bundle/raw_books/`** chứa 40 file sách gốc ~2–3 MB nén — giúp chạy `recompute_metrics.py`, `luna_judge.py` và `human_audit.py` ngoại tuyến 100% đầy đủ văn bản gốc).
+- Hoặc tải riêng **`${OUT_DIR%/}/judge_bundle.tar.gz`** nếu chỉ cần chấm GPT-6 Luna + trích xuất toàn văn sách `<16K` / bằng chứng BM25 / `raw_books/`.
 
 ## 2. Chấm bằng GPT Luna & Tính lại Metric Offline (không cần GPU)
 Sau khi tải và giải nén `judge_bundle.tar.gz` về máy:

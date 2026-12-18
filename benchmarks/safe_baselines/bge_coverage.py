@@ -129,8 +129,29 @@ def run_bge_coverage(out_dir: Path, model_path: str, resume: bool = True, batch_
             if bid not in book_vec_cache:
                 b_path = Path(book_paths[bid])
                 if not b_path.exists():
-                    continue
-                words = b_path.read_text(encoding="utf-8", errors="replace").split()
+                    found = None
+                    for base in (out_dir / "judge_bundle" / "raw_books", out_dir / "raw_books"):
+                        for ext in (".txt", ".pdf", ".md"):
+                            cand = base / f"{bid}{ext}"
+                            if cand.exists():
+                                found = cand
+                                break
+                        if found:
+                            break
+                    if not found:
+                        continue
+                    b_path = found
+                if b_path.suffix.lower() == ".pdf":
+                    import sys as _sys
+                    _repo = str(Path(__file__).resolve().parents[2])
+                    if _repo not in _sys.path:
+                        _sys.path.insert(0, _repo)
+                    from src.indexing.indexer import _read_pdf_pages
+                    pages, _ = _read_pdf_pages(b_path)
+                    raw_text = "\n\n".join(pg for pg in pages if pg.strip())
+                else:
+                    raw_text = b_path.read_text(encoding="utf-8", errors="replace")
+                words = raw_text.split()
                 h_txt = _section_passages(words, 0.0, 0.33)
                 m_txt = _section_passages(words, 0.33, 0.66)
                 t_txt = _section_passages(words, 0.66, 1.0)

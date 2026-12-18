@@ -1400,7 +1400,6 @@ def run_booksum_v3(
                 mode_res = intro_engine.summarize(
                     book_index,
                     target_words=tgt or 210,
-                    spoiler_keywords=meta.get("spoiler_keywords"),
                     index_cache_hit=cache_hit,
                 )
             elif mode in ("aspect", "aspect_auto", "aspect_custom"):
@@ -1433,7 +1432,7 @@ def run_booksum_v3(
                 raw_output=summary,
                 split=t["split"],
                 mode=mode,
-                toc_headings=book_index.toc_headings or t["toc_headings"],
+                toc_headings=t["toc_headings"],
                 target_words=tgt or mode_res.target_words,
                 probe_meta=meta,
                 genre=t.get("genre") or mode_res.genre,

@@ -307,7 +307,8 @@ class IntroSummarizer:
                     )
 
         # Ensure both audience positioning sides ('Dành cho' and 'Không dành cho') are present
-        has_for = bool(_AUDIENCE_FOR_RE.search(summary))
+        positive_aud = re.sub(r"không\s+(?:dành\s+cho|phù\s+hợp\s+với)", "", summary, flags=re.I)
+        has_for = bool(_AUDIENCE_FOR_RE.search(positive_aud))
         has_not_for = bool(_AUDIENCE_NOT_FOR_RE.search(summary))
         if summary and not (has_for and has_not_for):
             aud_sys = (

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Turnkey B200 deployment, rolling/full evaluation, and API acceptance runner for BookSum v3.5.
 set -euo pipefail
+export PYTHONUNBUFFERED=1
+export HF_HUB_OFFLINE="${HF_HUB_OFFLINE:-1}"
+export TRANSFORMERS_OFFLINE="${TRANSFORMERS_OFFLINE:-1}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
@@ -26,7 +29,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help)
       cat <<'EOF'
 Usage: benchmarks/safe_baselines/run_b200_suite.sh [options]
-  --phase <preflight|data|mode2|mode1|mode3_4|all|score|judge|api|full>
+  --phase <preflight|data|mode2|mode1|mode3_4|all|score|judge|snapshot|api|full>
   --no-baselines     Run only booksum_v3 (skip summ_infer / anhha_* / truncate_ss)
   --with-decider     Also include summ_infer_decider baseline (requires System One at DECIDER_URL)
   --with-judge       Also run GPT-6 Luna judge + human_audit export in 'full' phase
@@ -47,12 +50,13 @@ if [[ -z "${CONTROVERSIAL_DIR:-}" ]]; then
   fi
 fi
 PDF_DIR="${PDF_DIR:-}"
-BGE_M3_PATH="${BGE_M3_PATH:-/workspace/storage-shared/nlp/dungdx4/BERT/bge-m3}"
+BGE_M3_PATH="${BGE_M3_PATH:-/workspace/storage-shared/nlp/users/phuctd8/models/bge-m3}"
 THINK_SERVER="${THINK_SERVER:-http://localhost:8180}"
 DECIDER_URL="${DECIDER_URL:-http://localhost:8300}"
 AGENT_SERVER="${AGENT_SERVER:-}"
 OUT_DIR="${OUT_DIR:-benchmarks/safe_baselines/results/booksum_eval_v1}"
 PROBES_PATH="${PROBES_PATH:-benchmarks/safe_baselines/probes_v1.json}"
+BGE_PYTHON="${BGE_PYTHON:-python3}"
 API_PORT="${API_PORT:-8000}"
 LUNA_BACKEND="${LUNA_BACKEND:-codex}"
 LUNA_MODEL="${LUNA_MODEL:-gpt-6-luna}"
@@ -69,12 +73,24 @@ if [[ -z "$SYSTEMS" ]]; then
   fi
 fi
 
+resolve_bge_python() {
+  local cand
+  for cand in "$BGE_PYTHON" "/usr/bin/python3" "python3"; do
+    [[ -n "$cand" ]] || continue
+    if timeout 20 "$cand" -c "import torch, transformers" >/dev/null 2>&1; then
+      BGE_PYTHON="$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
 run_preflight() {
-  echo "=== [1/6] Preflight: pytest & vLLM endpoints ==="
+  echo "=== [1/6] Preflight: pytest, data, BGE-M3 & server endpoints ==="
   if [[ -d data/sample ]]; then
     PYTHONPATH=. pytest -q
   else
-    echo "INFO: data/sample not present (gitignored); running v3.5 + Eval v1.0 offline tests."
+    echo "INFO: data/sample not present (gitignored); running v3.5 + Eval offline tests."
     PYTHONPATH=. pytest -q \
       test/test_v3_core_and_indexing.py \
       test/test_v3_mode_sequential.py \
@@ -82,10 +98,34 @@ run_preflight() {
       test/test_v3_api_service.py \
       test/test_eval_harness_v1.py
   fi
+  [[ -d "$SAFE_DIR" ]] || { echo "ERROR: SAFE_DIR not found: ${SAFE_DIR}" >&2; exit 1; }
+  echo "OK: SAFE_DIR (${SAFE_DIR}) exists."
+  if [[ -n "$CONTROVERSIAL_DIR" && -d "$CONTROVERSIAL_DIR" ]]; then
+    echo "OK: CONTROVERSIAL_DIR (${CONTROVERSIAL_DIR}) exists."
+  else
+    echo "WARN: CONTROVERSIAL_DIR (${CONTROVERSIAL_DIR}) missing!"
+  fi
+  [[ -f benchmarks/safe_baselines/dev_excluded_ids.txt ]] && echo "OK: dev_excluded_ids.txt present ($(grep -cve '^#' -e '^$' benchmarks/safe_baselines/dev_excluded_ids.txt) IDs)."
   curl -sf "${THINK_SERVER%/}/v1/models" >/dev/null || {
     echo "ERROR: THINK_SERVER not reachable at ${THINK_SERVER}" >&2; exit 1;
   }
   echo "OK: THINK_SERVER (${THINK_SERVER}) is up."
+  if [[ ",${SYSTEMS}," == *",summ_infer_decider,"* ]]; then
+    curl -sf "${DECIDER_URL%/}/health" >/dev/null || {
+      echo "ERROR: System One (DECIDER_URL=${DECIDER_URL}) not reachable for summ_infer_decider." >&2; exit 1;
+    }
+    echo "OK: System One Decider (${DECIDER_URL}) is up."
+  fi
+  if [[ -d "$BGE_M3_PATH" ]]; then
+    echo "OK: BGE_M3_PATH (${BGE_M3_PATH}) exists."
+  else
+    echo "WARN: BGE_M3_PATH (${BGE_M3_PATH}) not found on disk (needed for --phase score)."
+  fi
+  if resolve_bge_python; then
+    echo "OK: BGE_PYTHON=${BGE_PYTHON} imports torch & transformers cleanly."
+  else
+    echo "WARN: Neither ${BGE_PYTHON} nor /usr/bin/python3 could import torch+transformers within 20s."
+  fi
   if [[ -n "$AGENT_SERVER" ]]; then
     if curl -sf "${AGENT_SERVER%/}/v1/models" >/dev/null; then
       echo "OK: AGENT_SERVER (${AGENT_SERVER}) is up."
@@ -150,7 +190,12 @@ run_eval_modes() {
     }
     decider_args=(--decider-url "$DECIDER_URL")
   fi
+  local manifest_args=()
+  if [[ -f "${OUT_DIR}/manifest.json" ]]; then
+    manifest_args=(--manifest "${OUT_DIR}/manifest.json")
+  fi
   python3 -B benchmarks/safe_baselines/run_eval.py \
+    "${manifest_args[@]}" \
     --safe-dir "$SAFE_DIR" \
     --controversial-dir "$CONTROVERSIAL_DIR" \
     "${pdf_args[@]}" \
@@ -163,13 +208,17 @@ run_eval_modes() {
     "${agent_args[@]}" \
     "${decider_args[@]}" \
     --bge-m3-path "$BGE_M3_PATH" \
-    --enable-thinking --max-tokens 3072 --resume \
+    --enable-thinking --max-tokens 3072 --timeout 300 --v3-max-concurrency 8 --resume \
     --out-dir "$OUT_DIR"
 }
 
 run_score() {
-  echo "=== [4/6] BGE-M3 Coverage, Release Gates & Judge Bundle ==="
-  python3 -B benchmarks/safe_baselines/bge_coverage.py \
+  echo "=== [4/6] BGE-M3 Coverage, Release Gates & Judge Bundle (with raw books) ==="
+  resolve_bge_python || {
+    echo "ERROR: Could not find a Python executable that imports torch & transformers cleanly." >&2; exit 1;
+  }
+  echo "Using BGE_PYTHON=${BGE_PYTHON}"
+  "$BGE_PYTHON" -B benchmarks/safe_baselines/bge_coverage.py \
     --out-dir "$OUT_DIR" \
     --model-path "$BGE_M3_PATH"
   python3 -B benchmarks/safe_baselines/recompute_metrics.py --out-dir "$OUT_DIR"
@@ -179,15 +228,39 @@ run_score() {
 run_judge() {
   echo "=== [5/6] GPT-6 Luna Judge & Human Audit Export ==="
   python3 -B benchmarks/safe_baselines/luna_judge.py \
-    --bundle-dir "${OUT_DIR}/judge_bundle" \
+    --bundle-dir "$OUT_DIR" \
     --backend "$LUNA_BACKEND" --model "$LUNA_MODEL" --concurrency 6
   python3 -B benchmarks/safe_baselines/recompute_metrics.py \
     --out-dir "$OUT_DIR" \
-    --luna-scores "${OUT_DIR}/judge_bundle/luna_scores.jsonl"
+    --luna-scores "${OUT_DIR}/luna_scores.jsonl"
   python3 -B benchmarks/safe_baselines/human_audit.py export \
     --bundle-dir "${OUT_DIR}/judge_bundle" \
     --out "${OUT_DIR}/human_audit_sheet.csv" \
     --key-out "${OUT_DIR}/blind_key.json"
+}
+
+run_snapshot() {
+  echo "=== Creating self-contained evaluation snapshot archive (includes judge_bundle + raw_books) ==="
+  local out_clean="${OUT_DIR%/}"
+  local snap_tar="${out_clean}_snapshot.tar.gz"
+  local parent_dir
+  local base_name
+  parent_dir="$(dirname "$out_clean")"
+  base_name="$(basename "$out_clean")"
+
+  local items=()
+  for f in results.jsonl manifest.json run_meta.json bge_coverage.jsonl luna_scores.jsonl \
+           summary_report.md summary_report.json human_audit_sheet.csv blind_key.json \
+           judge_bundle artifacts/traces artifacts/books; do
+    if [[ -e "${out_clean}/${f}" ]]; then
+      items+=("${base_name}/${f}")
+    fi
+  done
+  if [[ ${#items[@]} -eq 0 ]]; then
+    echo "ERROR: No evaluation artifacts found in ${out_clean}" >&2; exit 1;
+  fi
+  tar -czf "$snap_tar" -C "$parent_dir" "${items[@]}"
+  echo "Snapshot archive ready: ${snap_tar} ($(du -h "$snap_tar" | cut -f1))"
 }
 
 run_api_acceptance() {
@@ -217,6 +290,7 @@ case "$PHASE" in
   all)       run_eval_modes "sequential,intro,aspect_auto,aspect_custom,query" ;;
   score)     run_score ;;
   judge)     run_judge ;;
+  snapshot)  run_snapshot ;;
   api)       run_api_acceptance ;;
   full)
     run_preflight
@@ -226,6 +300,7 @@ case "$PHASE" in
     if [[ "$WITH_JUDGE" -eq 1 ]]; then
       run_judge
     fi
+    run_snapshot
     run_api_acceptance
     ;;
   *)

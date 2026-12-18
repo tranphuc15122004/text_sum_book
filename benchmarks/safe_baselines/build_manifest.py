@@ -50,13 +50,14 @@ _ANTHOLOGY_NAME_RE = re.compile(
     r"(cau-do|câu\s*đố|tuyen-tap-tho|tuyển\s*tập\s*thơ|10-van-cau-hoi|hoi-dap|bai-thuoc|bài\s*thuốc|danh-ngon|tu-dien)",
     re.I,
 )
-_DIALOGUE_LINE_RE = re.compile(r'^\s*[-–—"\“\'«]')
+_DIALOGUE_LINE_RE = re.compile(r'^\s*(?:[-–—]\s+[A-ZÀ-Ỹa-zà-ỹ]|[“"«])')
 _FICTION_CUE_RE = re.compile(
     r"\b(tiểu thuyết|truyện ngắn|nàng|chàng|hắn|lão|nhân vật|cô gái|anh chàng|thám tử|án mạng)\b",
     re.I,
 )
 _NONFICTION_CUE_RE = re.compile(
-    r"\b(nguyên tắc|chiến lược|kinh doanh|tài chính|lịch sử|khoa học|phương pháp|quản lý|kỹ năng|nghiên cứu|tâm lý|bài học)\b",
+    r"\b(nguyên tắc|chiến lược|kinh doanh|tài chính|lịch sử|khoa học|phương pháp|quản lý|kỹ năng|"
+    r"nghiên cứu|tâm lý|bài học|nguyên liệu|thực đơn|chế độ dinh dưỡng|luận đề|tài liệu tham khảo)\b",
     re.I,
 )
 _FRONT_BACK_RE = re.compile(
@@ -146,6 +147,67 @@ def _stratified_select(
     return sorted(selected, key=lambda x: x["est_tokens"])
 
 
+def _load_excluded_book_ids(
+    exclude_paths: list[Path] | None = None,
+    auto_exclude_dev: bool = True,
+) -> set[str]:
+    """Load `book_id` stems to exclude (e.g., `dev` / `filter_test` splits from 30MB survey)."""
+    import csv
+    import io
+
+    excluded: set[str] = set()
+    paths: list[Path] = list(exclude_paths or [])
+    default_txt = Path(__file__).resolve().parent / "dev_excluded_ids.txt"
+    if auto_exclude_dev and default_txt.exists() and default_txt not in paths:
+        paths.append(default_txt)
+    default_zip = REPO_ROOT / "server_artifacts" / "sample_data_30mb.zip"
+    if auto_exclude_dev and default_zip.exists() and default_zip not in paths:
+        paths.append(default_zip)
+
+    for p in paths:
+        if not p.exists():
+            continue
+        suf = p.suffix.lower()
+        if suf == ".zip":
+            with zipfile.ZipFile(p) as zf:
+                for entry in ("repo_data/dataset_manifest_30mb.csv", "repo_data/dev_subset_manifest.csv"):
+                    if entry not in zf.namelist():
+                        continue
+                    rows = csv.DictReader(io.StringIO(zf.read(entry).decode("utf-8", errors="replace")))
+                    for row in rows:
+                        sp = (row.get("split") or "").strip().lower()
+                        if "dev_subset" in entry or sp in ("dev", "filter_test"):
+                            fname = row.get("filename") or row.get("rel_path") or row.get("book_id") or ""
+                            if fname:
+                                excluded.add(Path(fname).stem)
+        elif suf == ".csv":
+            with p.open("r", encoding="utf-8-sig", newline="") as f:
+                for row in csv.DictReader(f):
+                    sp = (row.get("split") or "").strip().lower()
+                    if not sp or sp in ("dev", "filter_test"):
+                        fname = row.get("filename") or row.get("rel_path") or row.get("book_id") or ""
+                        if fname:
+                            excluded.add(Path(fname).stem)
+        elif suf == ".json":
+            obj = json.loads(p.read_text(encoding="utf-8"))
+            for b in obj.get("books", []):
+                if b.get("book_id"):
+                    excluded.add(str(b["book_id"]))
+        else:
+            for line in p.read_text(encoding="utf-8").splitlines():
+                s = line.strip()
+                if s and not s.startswith("#"):
+                    excluded.add(Path(s).stem)
+    return excluded
+
+
+def _word_5grams(text: str, max_words: int = 8000) -> set[tuple[str, ...]]:
+    words = " ".join(text.lower().split()).split()[:max_words]
+    if len(words) < 5:
+        return set()
+    return {tuple(words[i : i + 5]) for i in range(len(words) - 4)}
+
+
 def _load_split_books(
     split_name: str,
     dir_path: Path | None,
@@ -154,6 +216,7 @@ def _load_split_books(
     seed: int,
     extract_root: Path,
     include_pdf: bool = False,
+    excluded_ids: set[str] | None = None,
 ) -> list[tuple[dict[str, Any], str]]:
     files: list[Path] = []
     if dir_path and dir_path.exists():
@@ -175,8 +238,9 @@ def _load_split_books(
     profiles: list[dict[str, Any]] = []
     texts_by_id: dict[str, str] = {}
     root = dir_path if (dir_path and dir_path.exists()) else extract_root / split_name.lower()
-    stats = {"scanned": 0, "hidden": 0, "bad_encoding": 0, "too_short": 0, "duplicate": 0}
+    stats = {"scanned": 0, "hidden": 0, "excluded_dev": 0, "bad_encoding": 0, "too_short": 0, "duplicate": 0, "near_duplicate": 0}
     by_hash: dict[str, list[tuple[Path, str, str, int | None]]] = defaultdict(list)
+    excl = excluded_ids or set()
     for p in files:
         stats["scanned"] += 1
         try:
@@ -186,6 +250,9 @@ def _load_split_books(
         # `.ipynb_checkpoints/` and other hidden folders/files hold copies, never real books.
         if any(part.startswith(".") for part in rel_parts):
             stats["hidden"] += 1
+            continue
+        if p.stem in excl:
+            stats["excluded_dev"] += 1
             continue
 
         if p.suffix.lower() == ".pdf":
@@ -214,10 +281,23 @@ def _load_split_books(
             continue
         by_hash[sha256_text(" ".join(text.split()))].append((p, text, "txt", None))
 
+    seen_grams: list[tuple[str, set[tuple[str, ...]]]] = []
     for items in by_hash.values():
         items.sort(key=lambda it: _filename_priority(it[0]))
         stats["duplicate"] += len(items) - 1
         p, text, input_fmt, page_count = items[0]
+        grams = _word_5grams(text)
+        if grams:
+            is_near_dup = False
+            for _prev_id, prev_g in seen_grams:
+                inter = len(grams & prev_g)
+                if inter / max(1, len(grams | prev_g)) >= 0.80:
+                    is_near_dup = True
+                    break
+            if is_near_dup:
+                stats["near_duplicate"] += 1
+                continue
+            seen_grams.append((p.stem, grams))
         prof = build_book_profile(text, p.name, split=split_name, book_path=str(p))
         prof["input_format"] = input_fmt
         prof["page_count"] = page_count
@@ -341,12 +421,17 @@ def build_manifest(
     probes_json: Path | None = None,
     pdf_dir: Path | None = None,
     pdf_limit: int = 8,
+    exclude_manifests: list[Path] | None = None,
+    auto_exclude_dev: bool = True,
 ) -> dict[str, Any]:
     """Create `manifest.json` and cache one immutable `artifacts/books/<book_id>.json` per book."""
     out_dir.mkdir(parents=True, exist_ok=True)
     books_meta_dir = out_dir / "artifacts" / "books"
     books_meta_dir.mkdir(parents=True, exist_ok=True)
     extract_root = out_dir / "_extracted_books"
+    excluded_ids = _load_excluded_book_ids(exclude_manifests, auto_exclude_dev=auto_exclude_dev)
+    if excluded_ids:
+        print(f"[manifest] Excluding {len(excluded_ids)} dev/filter_test book IDs for held-out isolation.")
 
     all_entries: list[dict[str, Any]] = []
     splits = [
@@ -358,7 +443,10 @@ def build_manifest(
     for split_name, d_path, z_path, lim, include_pdf in splits:
         if split_name != "SAFE" and (not d_path or not d_path.exists()):
             continue
-        loaded = _load_split_books(split_name, d_path, z_path, lim, seed, extract_root, include_pdf=include_pdf)
+        loaded = _load_split_books(
+            split_name, d_path, z_path, lim, seed, extract_root,
+            include_pdf=include_pdf, excluded_ids=excluded_ids,
+        )
         if split_name == "SAFE" and not loaded:
             raise FileNotFoundError(
                 f"No SAFE books found (safe_dir={d_path}, safe_zip={z_path}). Pass --safe-dir to the real data folder."
@@ -378,7 +466,9 @@ def build_manifest(
     _tag_roles(all_entries, probes_data)
 
     manifest = {
+        "version": "booksum_manifest_v2",
         "seed": seed,
+        "excluded_dev_count": len(excluded_ids),
         "total_books": len(all_entries),
         "split_counts": dict(Counter(b["split"] for b in all_entries)),
         "bucket_counts": dict(Counter(b["bucket"] for b in all_entries)),
@@ -404,6 +494,8 @@ def main() -> None:
     ap.add_argument("--unsafe-limit", type=int, default=0)
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--probes-json", type=Path, default=None, help="Optional JSON defining Mode 1/3/4 probes")
+    ap.add_argument("--exclude-manifest", type=Path, action="append", default=[], help="CSV/JSON/TXT manifest of dev books to exclude")
+    ap.add_argument("--no-auto-exclude-dev", action="store_true", help="Disable auto-excluding dev books from sample_data_30mb.zip")
     args = ap.parse_args()
 
     manifest = build_manifest(
@@ -419,6 +511,8 @@ def main() -> None:
         probes_json=args.probes_json,
         pdf_dir=args.pdf_dir,
         pdf_limit=args.pdf_limit,
+        exclude_manifests=args.exclude_manifest,
+        auto_exclude_dev=not args.no_auto_exclude_dev,
     )
     print(f"Saved manifest with {manifest['total_books']} books to {args.out_dir / 'manifest.json'}")
     print("Splits :", manifest["split_counts"])

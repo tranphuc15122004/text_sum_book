@@ -47,10 +47,37 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]]:
     return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
 
 
+def _resolve_raw_book_path(bp: str | None, out_dir: Path | None = None, bid: str | None = None) -> Path | None:
+    if bp and Path(bp).exists():
+        return Path(bp)
+    if out_dir and bid:
+        for base in (out_dir / "judge_bundle" / "raw_books", out_dir / "raw_books", out_dir.parent / "raw_books"):
+            for ext in (".txt", ".pdf", ".md"):
+                cand = base / f"{bid}{ext}"
+                if cand.exists():
+                    return cand
+    return None
+
+
+def _read_source_text(bp: str | None, out_dir: Path | None = None, bid: str | None = None) -> str | None:
+    p = _resolve_raw_book_path(bp, out_dir=out_dir, bid=bid)
+    if p is None:
+        return None
+    if p.suffix.lower() == ".pdf":
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from src.indexing.indexer import _read_pdf_pages
+
+        pages, _ = _read_pdf_pages(p)
+        return "\n\n".join(pg for pg in pages if pg.strip()).strip()
+    return p.read_text(encoding="utf-8", errors="replace").strip()
+
+
 def recompute_and_merge(
     out_dir: Path,
     summ_infer_dir: Path = DEFAULT_SUMM_INFER_DIR,
     recompute_from_traces: bool = True,
+    luna_scores_path: Path | None = None,
 ) -> dict[str, Any]:
     results_path = out_dir / "results.jsonl"
     records = _load_jsonl(results_path)
@@ -82,12 +109,7 @@ def recompute_and_merge(
                 bid = trace.get("book_id") or rec.get("book_id")
                 prof = book_profiles.get(bid, {})
                 if bid not in source_text_cache:
-                    bp = prof.get("book_path")
-                    source_text_cache[bid] = (
-                        Path(bp).read_text(encoding="utf-8", errors="replace").strip()
-                        if bp and Path(bp).exists()
-                        else None
-                    )
+                    source_text_cache[bid] = _read_source_text(prof.get("book_path"), out_dir=out_dir, bid=bid)
                 src_text = source_text_cache[bid]
                 summary = trace.get("clean_summary", "")
                 raw_out = trace.get("raw_output", summary)
@@ -123,7 +145,15 @@ def recompute_and_merge(
                 shutil.rmtree(tmp_dir, ignore_errors=True)
 
     bge_records = _load_jsonl(out_dir / "bge_coverage.jsonl")
-    luna_records = _load_jsonl(out_dir / "luna_scores.jsonl")
+    resolved_luna = luna_scores_path
+    if resolved_luna is None:
+        if (out_dir / "luna_scores.jsonl").exists():
+            resolved_luna = out_dir / "luna_scores.jsonl"
+        elif (out_dir / "judge_bundle" / "luna_scores.jsonl").exists():
+            resolved_luna = out_dir / "judge_bundle" / "luna_scores.jsonl"
+        else:
+            resolved_luna = out_dir / "luna_scores.jsonl"
+    luna_records = _load_jsonl(resolved_luna)
 
     report = aggregate_report(records, bge_records=bge_records, luna_records=luna_records)
     (out_dir / "summary_report.json").write_text(
@@ -138,12 +168,14 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--summ-infer-dir", type=Path, default=DEFAULT_SUMM_INFER_DIR)
+    ap.add_argument("--luna-scores", type=Path, default=None, help="Path to luna_scores.jsonl (defaults to <out-dir>/luna_scores.jsonl)")
     ap.add_argument("--merge-only", action="store_true", help="Skip recomputing from traces; only merge JSONLs")
     args = ap.parse_args()
     recompute_and_merge(
         out_dir=args.out_dir,
         summ_infer_dir=args.summ_infer_dir,
         recompute_from_traces=not args.merge_only,
+        luna_scores_path=args.luna_scores,
     )
 
 

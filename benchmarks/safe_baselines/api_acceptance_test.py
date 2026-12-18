@@ -54,11 +54,38 @@ def _poll_job(base_url: str, job_id: str, timeout_s: float = 60.0) -> dict[str, 
     raise TimeoutError(f"Timed out polling job {job_id}")
 
 
+def _build_minimal_text_pdf() -> bytes:
+    """Build a valid 2-page PDF with real text streams when data/sample is absent."""
+    objects = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+    ]
+    s1 = b"BT /F1 12 Tf 72 720 Td (Chuong 1: Nguyen tac quan ly tai chinh co ban va dau tu hieu qua.) Tj ET"
+    objects.append(b"4 0 obj\n<< /Length " + str(len(s1)).encode() + b" >>\nstream\n" + s1 + b"\nendstream\nendobj\n")
+    objects.append(b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+    objects.append(b"6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 7 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n")
+    s2 = b"BT /F1 12 Tf 72 720 Td (Chuong 2: Chien luoc thuc hanh kiem thu chat luong san pham.) Tj ET"
+    objects.append(b"7 0 obj\n<< /Length " + str(len(s2)).encode() + b" >>\nstream\n" + s2 + b"\nendstream\nendobj\n")
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objects:
+        offsets.append(len(buf))
+        buf.extend(obj)
+    xref_pos = len(buf)
+    buf.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
+    for off in offsets[1:]:
+        buf.extend(f"{off:010d} 00000 n \n".encode())
+    buf.extend(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode())
+    return bytes(buf)
+
+
 def run_api_acceptance(
     base_url: str,
     text_pdf_path: Path = DEFAULT_TEXT_PDF,
     scan_pdf_path: Path = DEFAULT_SCAN_PDF,
     concurrency: int = 4,
+    require_ocr: bool = False,
 ) -> dict[str, Any]:
     """Execute all 7 product API & batch acceptance checks against `base_url`."""
     base = base_url.rstrip("/")
@@ -92,7 +119,7 @@ def run_api_acceptance(
     )
 
     # 3. PDF text-layer upload + Mode 4 page citation [Chương X, tr. Y]
-    pdf_bytes = text_pdf_path.read_bytes() if text_pdf_path.exists() else b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+    pdf_bytes = text_pdf_path.read_bytes() if text_pdf_path.exists() else _build_minimal_text_pdf()
     st_p, up_pdf = _http_json(
         "POST",
         f"{base}/api/v1/books/upload",
@@ -114,17 +141,31 @@ def run_api_acceptance(
         f"book_id={pdf_bid}, page_count={up_pdf.get('page_count')}, has_page_cite={has_page_cite}",
     )
 
-    # 4. Scanned PDF OCR fallback handling (no unhandled crash)
+    # 4. Scanned PDF OCR fallback handling (A10: verify real ocr_applied + job output when uploaded)
     scan_bytes = scan_pdf_path.read_bytes() if scan_pdf_path.exists() else b"%PDF-1.4\n%%EOF"
     st_s, up_scan = _http_json(
         "POST",
         f"{base}/api/v1/books/upload",
         {"filename": scan_pdf_path.name, "content_b64": base64.b64encode(scan_bytes).decode("ascii")},
     )
+    ocr_applied = bool(up_scan.get("ocr_applied"))
+    scan_job_ok = False
+    if st_s in (200, 201) and up_scan.get("book_id"):
+        _, scan_job_resp = _http_json(
+            "POST",
+            f"{base}/api/v1/jobs",
+            {"book_ids": [up_scan["book_id"]], "mode": "sequential"},
+        )
+        scan_jid = (scan_job_resp.get("jobs") or [{}])[0].get("job_id")
+        scan_res = _poll_job(base, scan_jid) if scan_jid else {}
+        scan_job_ok = bool((scan_res.get("summary") or "").strip())
+        ocr_ok = ocr_applied and scan_job_ok
+    else:
+        ocr_ok = (st_s == 422) and not require_ocr
     record(
         "4_pdf_scan_ocr_handling",
-        st_s in (200, 201, 422),
-        f"status={st_s}, payload={up_scan}",
+        ocr_ok,
+        f"status={st_s}, ocr_applied={ocr_applied}, scan_job_ok={scan_job_ok}, payload={up_scan}",
     )
 
     # 5. Multi-book Batch (`K=3` books) + BookIndex SHA-256 cache reuse on repeat request
@@ -238,7 +279,8 @@ def _start_mock_api_server() -> tuple[ThreadingHTTPServer, str]:
                 sha = hashlib.sha256(raw).hexdigest()
                 fname = body.get("filename", "book.txt")
                 is_pdf = fname.lower().endswith(".pdf")
-                is_scan = "scan" in fname.lower()
+                scan_sha = hashlib.sha256(DEFAULT_SCAN_PDF.read_bytes()).hexdigest() if DEFAULT_SCAN_PDF.exists() else None
+                is_scan = ("scan" in fname.lower()) or (scan_sha is not None and sha == scan_sha)
                 with state["lock"]:
                     bid = f"book_{len(state['books']) + 1}"
                     state["books"][bid] = {"book_id": bid, "filename": fname, "sha256": sha, "is_pdf": is_pdf, "is_scan": is_scan}
@@ -302,6 +344,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--base-url", default="http://127.0.0.1:8000", help="BookSum REST API base URL")
     ap.add_argument("--concurrency", type=int, default=4)
+    ap.add_argument("--require-ocr", action="store_true", help="Fail check #4 unless ocr_applied=True and scan job succeeds")
     ap.add_argument("--self-test", action="store_true", help="Run against embedded mock server offline")
     args = ap.parse_args()
 
@@ -310,7 +353,7 @@ def main() -> None:
     if args.self_test:
         srv, url = _start_mock_api_server()
     try:
-        res = run_api_acceptance(url, concurrency=args.concurrency)
+        res = run_api_acceptance(url, concurrency=args.concurrency, require_ocr=args.require_ocr)
         for c in res["checks"]:
             tag = "PASS" if c["passed"] else "FAIL"
             print(f"[{tag}] {c['check']}: {c['detail']}")

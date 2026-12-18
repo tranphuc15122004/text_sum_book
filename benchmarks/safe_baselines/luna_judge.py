@@ -70,20 +70,51 @@ def _build_quality_prompt(task: dict[str, Any], ev: dict[str, Any]) -> str:
         if task.get("split") == "CONSTROVERSIAL"
         else ""
     )
+    gold_facts = ev.get("gold_key_facts") or []
+    facts_block = (
+        "\n[Ý chính chuẩn đối chiếu (nếu có)]\n" + "\n".join(f"- {x}" for x in gold_facts[:12])
+        if gold_facts
+        else ""
+    )
+    if ev.get("full_text"):
+        source_block = f"[TOÀN VĂN SÁCH GỐC (<16K tokens)]\n{ev['full_text']}"
+    else:
+        uni = ev.get("uniform_excerpts") or []
+        if uni:
+            uni_str = "\n".join(f"--- Mốc {u.get('pos_pct', '?')}% ---\n{u.get('excerpt', '')[:1000]}" for u in uni)
+            body_slice = f"[Lưới trích đoạn rải đều toàn sách]\n{uni_str}"
+        else:
+            body_slice = (
+                f"[Trích đoạn ĐẦU sách]\n{ev.get('head_excerpt', '')[:2500]}\n\n"
+                f"[Trích đoạn GIỮA sách]\n{ev.get('mid_excerpt', '')[:2500]}\n\n"
+                f"[Trích đoạn CUỐI sách]\n{ev.get('tail_excerpt', '')[:2500]}"
+            )
+        # Merge deduplicated BM25 Claim-to-Source passages across candidates
+        seen_ex = set()
+        ret_lines = []
+        for c in task["candidates"]:
+            for p in (c.get("retrieved_evidence") or [])[:4]:
+                ex_txt = (p.get("excerpt") or "").strip()
+                if ex_txt and ex_txt[:80] not in seen_ex:
+                    seen_ex.add(ex_txt[:80])
+                    ret_lines.append(f"[{p.get('chapter', 'Nguồn')}] {ex_txt[:550]}")
+        ret_block = (
+            "\n\n[Bằng chứng truy xuất BM25 đối chiếu cho các bản tóm tắt]\n" + "\n".join(ret_lines[:8])
+            if ret_lines
+            else ""
+        )
+        source_block = (
+            f"{body_slice}\n\n"
+            f"[Trích đoạn KẾT THÚC sách]\n{ev.get('ending_excerpt', '')[:2000]}"
+            f"{ret_block}"
+        )
     return f"""Cuốn sách: {ev['book_name']} (nhóm {ev['split']}, thể loại: {genre}, ~{ev['in_words']} từ)
 {mode_note}
 
 [Mục lục / các mốc chương phát hiện được]
 {toc_str}
 
-[Trích đoạn ĐẦU sách]
-{ev.get('head_excerpt', '')[:2500]}
-
-[Trích đoạn GIỮA sách]
-{ev.get('mid_excerpt', '')[:2500]}
-
-[Trích đoạn CUỐI sách]
-{ev.get('tail_excerpt', '')[:2500]}
+{source_block}{facts_block}
 {neutrality_note}
 
 --- CÁC BẢN TÓM TẮT CẦN CHẤM ĐIỂM (ẩn danh) ---
@@ -155,15 +186,35 @@ Trả về JSON (viết reason trước điểm số 1-5):
         meta = task.get("probe_meta", {})
         aspects = meta.get("custom_aspects") or []
         asp_ev = _format_evidence_passages(meta.get("aspect_evidence"))
-        toc_str = "\n".join(f"- {h['title']}" for h in ev.get("toc_headings", [])[:25]) or "(Không có mục lục)"
-        ev_block = (
-            f"[Bằng chứng theo khía cạnh trong sách gốc]\n{asp_ev}"
-            if asp_ev
-            else (
-                f"[Trích đoạn Đầu / Giữa / Cuối]\n{ev.get('head_excerpt', '')[:1500]}\n---\n"
-                f"{ev.get('mid_excerpt', '')[:1500]}\n---\n{ev.get('tail_excerpt', '')[:1500]}"
-            )
+        chap_map = ev.get("chapter_excerpts") or {}
+        cited_nums = []
+        for m in re.finditer(r"\b(?:chương|phần|hồi|quyển|tập|chapter|part)\s+(\d+)\b", task.get("summary") or "", re.I):
+            num_s = m.group(1)
+            if num_s in chap_map and num_s not in cited_nums:
+                cited_nums.append(num_s)
+        cited_chap_block = "\n".join(
+            f"[{chap_map[k].get('title', 'Chương ' + k)}] {chap_map[k].get('excerpt', '')[:750]}"
+            for k in cited_nums[:6]
         )
+        toc_str = "\n".join(f"- {h['title']}" for h in ev.get("toc_headings", [])[:25]) or "(Không có mục lục)"
+        ev_parts = []
+        if ev.get("full_text"):
+            ev_parts.append(f"[TOÀN VĂN SÁCH GỐC (<16K tokens)]\n{ev['full_text']}")
+        else:
+            if asp_ev:
+                ev_parts.append(f"[Bằng chứng theo khía cạnh trong sách gốc]\n{asp_ev}")
+            if cited_chap_block:
+                ev_parts.append(f"[Trích đoạn các chương được bản tóm tắt nhắc tới]\n{cited_chap_block}")
+            ret_pass = task.get("retrieved_evidence") or []
+            if ret_pass:
+                ret_str = "\n".join(f"[{p.get('chapter', 'Nguồn')}] {p.get('excerpt', '')[:550]}" for p in ret_pass[:5])
+                ev_parts.append(f"[Bằng chứng BM25 toàn sách khớp nội dung tóm tắt]\n{ret_str}")
+            if not ev_parts:
+                ev_parts.append(
+                    f"[Trích đoạn Đầu / Giữa / Cuối]\n{ev.get('head_excerpt', '')[:1500]}\n---\n"
+                    f"{ev.get('mid_excerpt', '')[:1500]}\n---\n{ev.get('tail_excerpt', '')[:1500]}"
+                )
+        ev_block = "\n\n".join(ev_parts)
         branch_note = (
             "Nhánh Auto-Themes (cần tự rút trích 4–6 trụ cột tách biệt; chấm thêm `theme_distinctness` 1-5)."
             if mode == "aspect_auto"
@@ -190,14 +241,22 @@ Trả về JSON (viết reason trước điểm 1-5):
     # mode == "query"
     q_meta = task.get("probe_meta", {})
     gold_ev = _format_evidence_passages(q_meta.get("gold_evidence_passages"))
-    ev_block = (
-        f"[Bằng chứng đối chiếu trực tiếp (Gold Evidence)]\n{gold_ev}"
-        if gold_ev
-        else (
-            f"[Trích đoạn đối chiếu]\n{ev.get('head_excerpt', '')[:1500]}\n---\n"
-            f"{ev.get('mid_excerpt', '')[:1500]}\n---\n{ev.get('tail_excerpt', '')[:1500]}"
-        )
-    )
+    q_parts = []
+    if gold_ev:
+        q_parts.append(f"[Bằng chứng đối chiếu trực tiếp (Gold Evidence)]\n{gold_ev}")
+    if ev.get("full_text"):
+        q_parts.append(f"[TOÀN VĂN SÁCH GỐC (<16K tokens)]\n{ev['full_text']}")
+    else:
+        ret_pass = task.get("retrieved_evidence") or []
+        if ret_pass:
+            ret_str = "\n".join(f"[{p.get('chapter', 'Nguồn')}] {p.get('excerpt', '')[:550]}" for p in ret_pass[:5])
+            q_parts.append(f"[Bằng chứng BM25 toàn sách khớp câu trả lời hệ thống]\n{ret_str}")
+        elif not gold_ev:
+            q_parts.append(
+                f"[Trích đoạn đối chiếu]\n{ev.get('head_excerpt', '')[:1500]}\n---\n"
+                f"{ev.get('mid_excerpt', '')[:1500]}\n---\n{ev.get('tail_excerpt', '')[:1500]}"
+            )
+    ev_block = "\n\n".join(q_parts)
     return f"""Kiểm tra Mode 4 (Tóm tắt theo truy vấn).
 Loại truy vấn: {q_meta.get('query_type', 'unknown')} | Có trong sách hay không (`answerable`): {q_meta.get('answerable', 'unknown')}
 Câu hỏi: {q_meta.get('question', task.get('request_text', ''))}

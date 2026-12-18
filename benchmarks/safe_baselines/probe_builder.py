@@ -31,21 +31,41 @@ DEFAULT_FICTION_ASPECTS = [
 
 VALID_QUERY_TYPES = {"targeted", "cross_book", "unanswerable"}
 
+_QUERY_INTENT_RE = re.compile(
+    r"(\?|gì\b|nào\b|ra sao\b|như thế nào\b|tại sao\b|vì sao\b|bao nhiêu\b|"
+    r"tổng hợp|hãy\b|liệt kê|phân tích|so sánh|giải thích|mô tả|cho biết|nêu\b|"
+    r"\bwhat\b|\bhow\b|\bwhy\b|\bdescribe\b|\bexplain\b)",
+    re.I,
+)
+_EXCERPT_COPY_RE = re.compile(r"^\s*Đoạn\s+(?:mở|giữa|cuối)\s*\(", re.I)
+
+
+def _select_stratified_query_ids(books: list[dict[str, Any]], max_query_books: int) -> set[str]:
+    """Select query books stratified across splits (~75% SAFE, ~25% CONSTROVERSIAL) and >=4K buckets."""
+    if max_query_books <= 0 or not books:
+        return set()
+    non_anth = [b for b in books if b.get("genre") != "anthology" and b.get("bucket") != "<4K"]
+    safe_pool = [b for b in non_anth if b.get("split") == "SAFE"]
+    ctrv_pool = [b for b in non_anth if b.get("split") != "SAFE"]
+    ctrv_target = min(len(ctrv_pool), max(1, round(max_query_books * 0.25))) if ctrv_pool else 0
+    safe_target = min(len(safe_pool), max_query_books - ctrv_target)
+    chosen = safe_pool[:safe_target] + ctrv_pool[:ctrv_target]
+    if len(chosen) < max_query_books:
+        seen = {b["book_id"] for b in chosen}
+        for b in books:
+            if b["book_id"] not in seen and len(chosen) < max_query_books:
+                chosen.append(b)
+                seen.add(b["book_id"])
+    return {b["book_id"] for b in chosen}
+
 
 def scaffold_probes(manifest_path: Path, out_path: Path, max_query_books: int = 20) -> dict[str, Any]:
     """Generate a structured `probes_v1.json` draft from any frozen `manifest.json`."""
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     books_out: dict[str, Any] = {}
 
-    # Prioritize 4K-16K .. >128K non-anthology books for Mode 4 queries
-    query_candidates = [
-        b for b in manifest.get("books", [])
-        if b.get("genre") != "anthology" and b.get("bucket") != "<4K"
-    ]
-    if len(query_candidates) < max_query_books:
-        seen = {b["book_id"] for b in query_candidates}
-        query_candidates.extend(b for b in manifest.get("books", []) if b["book_id"] not in seen)
-    query_ids = {b["book_id"] for b in query_candidates[:max_query_books]}
+    # Prioritize 4K-16K .. >128K non-anthology books stratified across SAFE and CONSTROVERSIAL
+    query_ids = _select_stratified_query_ids(manifest.get("books", []), max_query_books)
 
     for b in manifest.get("books", []):
         bid = b["book_id"]
@@ -126,6 +146,8 @@ def validate_probes(
     errors: list[str] = []
     if not isinstance(data, dict) or not isinstance(data.get("books"), dict):
         return False, ["Root must be an object containing a `books` dictionary."], {}
+    if not data["books"]:
+        return False, ["`books` dictionary is empty (A09)."], {}
 
     manifest_books: dict[str, dict[str, Any]] = {}
     if manifest_path and manifest_path.exists():
@@ -138,6 +160,7 @@ def validate_probes(
     query_type_counts: Counter[str] = Counter()
     mode_counts: Counter[str] = Counter()
 
+    split_query_counts: Counter[str] = Counter()
     for bid, entry in data["books"].items():
         if not isinstance(entry, dict):
             errors.append(f"{bid}: book entry must be an object.")
@@ -179,6 +202,7 @@ def validate_probes(
             continue
         if queries:
             mode_counts["mode4_books"] += 1
+            split_query_counts[split] += len(queries)
         for qi, q in enumerate(queries):
             mode_counts["mode4_queries"] += 1
             if not isinstance(q, dict):
@@ -197,6 +221,9 @@ def validate_probes(
                 errors.append(f"{bid} query[{qi}]: empty `question`.")
             elif strict and "[TODO" in question:
                 errors.append(f"{bid} query[{qi}]: `question` still contains TODO placeholder.")
+            elif strict:
+                if _EXCERPT_COPY_RE.match(question) or not _QUERY_INTENT_RE.search(question):
+                    errors.append(f"{bid} query[{qi}]: `question` is not a valid query/instruction ({question[:60]!r}).")
             if ans is True:
                 passages = q.get("gold_evidence_passages")
                 if not isinstance(passages, list) or not passages:
@@ -206,6 +233,14 @@ def validate_probes(
             if ans is False and qtype != "unanswerable":
                 errors.append(f"{bid} query[{qi}]: answerable=false should have query_type='unanswerable'.")
 
+    if strict and manifest_books:
+        missing_in_probes = set(manifest_books.keys()) - set(data["books"].keys())
+        if missing_in_probes:
+            errors.append(f"Manifest books missing in probes: {sorted(missing_in_probes)[:5]}")
+        has_ctrv = any(b.get("split") == "CONSTROVERSIAL" for b in manifest_books.values())
+        if has_ctrv and split_query_counts["SAFE"] > 0 and split_query_counts["CONSTROVERSIAL"] == 0:
+            errors.append("Mode 4 queries exist on SAFE but 0 queries exist on CONSTROVERSIAL (A08).")
+
     summary = {
         "total_books": len(data["books"]),
         "splits": dict(split_counts),
@@ -213,6 +248,7 @@ def validate_probes(
         "genres": dict(genre_counts),
         "modes": dict(mode_counts),
         "query_types": dict(query_type_counts),
+        "query_splits": dict(split_query_counts),
     }
     return len(errors) == 0, errors, summary
 
@@ -243,8 +279,8 @@ def _call_chat_json(
             {"role": "system", "content": "Bạn là chuyên gia thiết kế bộ câu hỏi kiểm thử đọc hiểu sách tiếng Việt. Chỉ trả về JSON hợp lệ, không giải thích thêm."},
             {"role": "user", "content": prompt},
         ],
-        "temperature": 0.1,
-        "max_tokens": 1200,
+        "temperature": 0.2,
+        "max_tokens": 2200,
     }
     if transport is not None:
         raw_text = transport(payload)
@@ -258,7 +294,8 @@ def _call_chat_json(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         raw_text = (((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
-    raw_text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.S).strip()
+    raw_text = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.S)
+    raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.S).strip()
     m = re.search(r"\{.*\}", raw_text, flags=re.S)
     if not m:
         return None
@@ -269,21 +306,40 @@ def _call_chat_json(
         return None
 
 
+def _coerce_valid_question(candidate: Any, fallback: str) -> str:
+    """Ensure every drafted question passes strict query checks instead of halting pipeline."""
+    q = re.sub(r"\s+", " ", str(candidate or "")).strip().strip('"').strip("'")
+    if not q or "[TODO" in q or _EXCERPT_COPY_RE.match(q) or not _QUERY_INTENT_RE.search(q):
+        return fallback
+    if not q.endswith("?") and not q.endswith("."):
+        q = q + "?"
+    return q
+
+
 def _extract_candidate_keywords(text: str, limit: int = 5) -> list[str]:
-    """Deterministic fallback to extract capitalized names/terms from ending excerpt."""
+    """Deterministic fallback to extract proper names/terms from ending excerpt."""
     from src.indexing.vietnamese import VN_LOWER_CHARS, VN_UPPER_CHARS
 
     upper_cls = f"A-Z{VN_UPPER_CHARS}"
     word_cls = f"A-Za-z0-9{VN_UPPER_CHARS}{VN_LOWER_CHARS}_-"
     pattern = re.compile(rf"\b[{upper_cls}][{word_cls}]{{2,}}(?:\s+[{upper_cls}][{word_cls}]{{2,}})?\b")
     words = pattern.findall(text)
-    stop = {"Chương", "Phần", "Nhưng", "Trong", "Ngoài", "Những", "Người", "Không", "Cuối", "Sau"}
-    freq = Counter(w for w in words if w not in stop)
+    stop = {
+        "Chương", "Phần", "Nhưng", "Trong", "Ngoài", "Những", "Người", "Không", "Cuối", "Sau",
+        "Cho", "Ông", "Bà", "Cô", "Anh", "Chị", "Em", "Cậu", "Tôi", "Mình", "Nó", "Hắn", "Nàng", "Chàng",
+        "Như", "Nếu", "Khi", "Vậy", "Thế", "Nên", "Rồi", "Cũng", "Vâng", "Các", "Thần", "Hết", "Ngày", "Lời",
+        "Một", "Hai", "Trên", "Dưới", "Trước", "Giữa", "Đây", "Đấy", "Này", "Kia", "Thật", "Thảng",
+    }
+    freq = Counter(w for w in words if w.lower() not in {s.lower() for s in stop})
     out = [w for w, _ in freq.most_common(limit)]
     if not out:
-        tokens = [t.strip(".,!?;:\"'()[]") for t in text.split() if len(t) >= 5]
+        tokens = [
+            t.strip(".,!?;:\"'()[]")
+            for t in text.split()
+            if len(t.strip(".,!?;:\"'()[]")) >= 6
+        ]
         out = [t for t, _ in Counter(tokens).most_common(limit)]
-    return out or ["kết cục"]
+    return out or ["nút thắt cuối"]
 
 
 def auto_draft_probes(
@@ -304,14 +360,7 @@ def auto_draft_probes(
     indexer = BookIndexer()
     resolved_model = _resolve_model(server, model) if (server and transport is None) else model
 
-    query_candidates = [
-        b for b in manifest.get("books", [])
-        if b.get("genre") != "anthology" and b.get("bucket") != "<4K"
-    ]
-    if len(query_candidates) < max_query_books:
-        seen = {b["book_id"] for b in query_candidates}
-        query_candidates.extend(b for b in manifest.get("books", []) if b["book_id"] not in seen)
-    query_ids = {b["book_id"] for b in query_candidates[:max_query_books]}
+    query_ids = _select_stratified_query_ids(manifest.get("books", []), max_query_books)
 
     books_out: dict[str, Any] = {}
     for b in manifest.get("books", []):
@@ -340,15 +389,15 @@ def auto_draft_probes(
                 f"Đoạn mở ({open_ch.title if open_ch else 'Chương 1'}): {open_excerpt}\n"
                 f"Đoạn giữa ({mid_ch.title if mid_ch else 'Chương 1'}): {mid_excerpt}\n"
                 f"Đoạn cuối ({late_ch.title if late_ch else 'Chương cuối'}): {late_excerpt}\n\n"
-                "Hãy trả về JSON với đúng các trường:\n"
+                "Hãy trả về JSON với đúng các trường (tất cả q1/q2/q3 PHẢI là câu hỏi kết thúc bằng dấu `?`, KHÔNG sao chép đoạn trích):\n"
                 '{\n'
                 '  "spoiler_keywords": ["3-5 từ khóa tiết lộ cái kết/nút thắt nếu là fiction, rỗng nếu non_fiction"],\n'
                 '  "custom_aspects": ["4 khía cạnh phân tích đặc thù của cuốn sách"],\n'
-                '  "q1_question": "1 câu hỏi cụ thể có đáp án nằm ở đoạn giữa/cuối trên",\n'
+                '  "q1_question": "1 câu hỏi cụ thể kết thúc bằng `?` có đáp án nằm ở đoạn giữa/cuối trên",\n'
                 '  "q1_key_point": "ý trả lời ngắn gọn từ đoạn trích",\n'
-                '  "q2_question": "1 câu hỏi tổng hợp ngữ nghĩa xuyên ít nhất 2 chương của sách",\n'
+                '  "q2_question": "1 câu hỏi tổng hợp ngữ nghĩa kết thúc bằng `?` xuyên ít nhất 2 chương của sách",\n'
                 '  "q2_key_point": "luận điểm tổng hợp",\n'
-                '  "q3_unanswerable": "1 câu hỏi bẫy cùng lĩnh vực nhưng hoàn toàn KHÔNG có trong sách"\n'
+                '  "q3_unanswerable": "1 câu hỏi bẫy kết thúc bằng `?` cùng lĩnh vực nhưng hoàn toàn KHÔNG có trong sách"\n'
                 '}'
             )
             try:
@@ -393,11 +442,14 @@ def auto_draft_probes(
             q1_ch = mid_ch or body_chs[0]
             q2_chs = [body_chs[0], body_chs[-1]] if len(body_chs) >= 2 else [body_chs[0]]
             q1_text = book_index.chapter_text(q1_ch.chapter_id)
-            q1_q = str((llm_data or {}).get("q1_question") or f"Trong {q1_ch.title}, nội dung trọng tâm nào được tác giả trình bày?")
+            q1_fallback = f"Trong {q1_ch.title}, luận điểm hoặc tình tiết trọng tâm nào được tác giả trình bày?"
+            q2_fallback = f"Hãy so sánh và tổng hợp mạch lập luận hoặc diễn biến chính giữa {q2_chs[0].title} và {q2_chs[-1].title}?"
+            q3_fallback = f"Cuốn '{book_index.metadata.title}' có công bố bảng báo cáo tài chính kiểm toán năm 2030 của tác giả không?"
+            q1_q = _coerce_valid_question((llm_data or {}).get("q1_question"), q1_fallback)
             q1_kp = str((llm_data or {}).get("q1_key_point") or " ".join(q1_text.split()[:35]))
-            q2_q = str((llm_data or {}).get("q2_question") or f"So sánh và tổng hợp mạch lập luận/diễn biến chính giữa {q2_chs[0].title} và {q2_chs[-1].title}?")
+            q2_q = _coerce_valid_question((llm_data or {}).get("q2_question"), q2_fallback)
             q2_kp = str((llm_data or {}).get("q2_key_point") or "Tổng hợp các ý chính xuyên suốt các chương.")
-            q3_q = str((llm_data or {}).get("q3_unanswerable") or f"Cuốn '{book_index.metadata.title}' có công bố bảng báo cáo tài chính kiểm toán năm 2030 của tác giả không?")
+            q3_q = _coerce_valid_question((llm_data or {}).get("q3_unanswerable"), q3_fallback)
 
             queries = [
                 {

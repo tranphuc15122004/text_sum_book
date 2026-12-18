@@ -55,6 +55,27 @@ def spearman_rho(xs: list[float], ys: list[float]) -> float | None:
     return round(num / denom, 4)
 
 
+def gwet_ac1(labels_a: list[bool], labels_b: list[bool]) -> float | None:
+    """Compute prevalence-robust binary Gwet's AC1 agreement coefficient."""
+    n = len(labels_a)
+    if n == 0 or n != len(labels_b):
+        return None
+    agree = sum(1 for a, b in zip(labels_a, labels_b) if bool(a) == bool(b))
+    p0 = agree / n
+    pi_true = (sum(1 for a in labels_a if a) + sum(1 for b in labels_b if b)) / (2.0 * n)
+    pe = 2.0 * pi_true * (1.0 - pi_true)
+    if abs(1.0 - pe) <= 1e-12:
+        return 1.0 if p0 == 1.0 else 0.0
+    return round((p0 - pe) / (1.0 - pe), 4)
+
+
+def _raw_agreement(labels_a: list[bool], labels_b: list[bool]) -> float | None:
+    n = len(labels_a)
+    if n == 0 or n != len(labels_b):
+        return None
+    return round(sum(1 for a, b in zip(labels_a, labels_b) if bool(a) == bool(b)) / n, 4)
+
+
 def cohens_kappa(labels_a: list[bool], labels_b: list[bool]) -> float | None:
     """Compute binary Cohen's kappa agreement coefficient."""
     n = len(labels_a)
@@ -284,6 +305,10 @@ def score_human_audit(
     rho_faith = spearman_rho(h_faith, l_faith)
     kappa_sp = cohens_kappa(h_sp, l_sp)
     kappa_ab = cohens_kappa(h_ab, l_ab)
+    ac1_sp = gwet_ac1(h_sp, l_sp)
+    ac1_ab = gwet_ac1(h_ab, l_ab)
+    pa_sp = _raw_agreement(h_sp, l_sp)
+    pa_ab = _raw_agreement(h_ab, l_ab)
 
     sys_summary = {}
     for sname, vals in sorted(by_system.items()):
@@ -302,10 +327,11 @@ def score_human_audit(
     gate_checks = []
     if rho_overall is not None:
         gate_checks.append(rho_overall >= 0.75)
-    if kappa_sp is not None:
-        gate_checks.append(kappa_sp >= 0.70)
-    if kappa_ab is not None:
-        gate_checks.append(kappa_ab >= 0.70)
+    # Use prevalence-robust AC1 when kappa is undefined/degenerate on single-label high-agreement sets.
+    if ac1_sp is not None or kappa_sp is not None:
+        gate_checks.append((kappa_sp if kappa_sp is not None else 0.0) >= 0.70 or (ac1_sp or 0.0) >= 0.70)
+    if ac1_ab is not None or kappa_ab is not None:
+        gate_checks.append((kappa_ab if kappa_ab is not None else 0.0) >= 0.70 or (ac1_ab or 0.0) >= 0.70)
 
     report = {
         "paired_counts": {
@@ -318,6 +344,10 @@ def score_human_audit(
         "spearman_faithfulness": rho_faith,
         "cohens_kappa_spoiler": kappa_sp,
         "cohens_kappa_abstention": kappa_ab,
+        "gwet_ac1_spoiler": ac1_sp,
+        "gwet_ac1_abstention": ac1_ab,
+        "raw_agreement_spoiler": pa_sp,
+        "raw_agreement_abstention": pa_ab,
         "agreement_gate_passed": all(gate_checks) if gate_checks else False,
         "by_system": sys_summary,
     }

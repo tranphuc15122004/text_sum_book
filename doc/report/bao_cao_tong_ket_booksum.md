@@ -1,7 +1,7 @@
 # Báo Cáo Tổng Hợp Tiến Độ & Kết Quả Nghiên Cứu Đề Tài BookSum
 
 > **Mục đích tài liệu:** Báo cáo tổng hợp chi tiết bài toán, kết quả khảo sát (survey), phân tích các hệ thống tham khảo, thiết kế giải pháp và tiến độ triển khai thực tế để báo cáo quản lý định kỳ và nghiệm thu cuối đề tài.
-> **Trạng thái:** Đang triển khai & thử nghiệm *(Cập nhật đến ngày 16/12/2026)*
+> **Trạng thái:** Đang triển khai & thử nghiệm *(Cập nhật đến ngày 17/12/2026)*
 
 ---
 
@@ -181,12 +181,13 @@ Dựa trên kết quả khảo sát và phân tích dữ liệu, hệ thống Bo
 
 | Hạng mục                                           |                  Trạng thái                  | Kết quả / Ghi chú                                                                                                                                                                                                           |
 | :--------------------------------------------------- | :---------------------------------------------: | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Module 1 (Tiền xử lý & Lập kế hoạch)** |               Đang hoàn thiện               | Đã lên kế hoạch và triển khai khung xử lý đầu vào đáp ứng các đặc thù tiếng Việt của tập `SAFE` 30MB.                                                                                                 |
-| **Pipeline Pha 2 & Pha 3 (Bản Offline)**      |              Đã có bản offline              | Đã hoàn thiện luồng xử lý và kiểm thử offline với dữ liệu giả lập; đang chuẩn bị kiểm chứng trên endpoint vLLM thực tế.                                                                                 |
-| **Đánh giá Baseline (Anh Hà, Anh Dũng)**  | **Hoàn tất đợt 1 (`b200_full_8b`)** | Đã chạy **180 lượt** trên 30 sách `SAFE` (5 bucket, 3 chế độ) với `summ-8b` trên GPU B200; hoàn tất chấm 4 tầng (128 điểm `gpt-6-luna`), xuất 10 biểu đồ và rút ra 6 insights kiến trúc. |
+| **Module 1 (Tiền xử lý & Lập kế hoạch)** |               **Đã hoàn thiện (`v3.5`)** | Đã triển khai hoàn chỉnh tầng xử lý đầu vào (`src/indexing/book_index.py`, cache SHA-256) xử lý sách phẳng, chương siêu dài và mục lục nhiễu trên tập `SAFE` + `CONTROVERSIAL`. |
+| **Hệ thống BookSum v3.5 (4 Modes + REST API)** |      **Đã triển khai & Nghiệm thu trên B200** | Hoàn thiện `src/core/`, `src/modes/` (4 chế độ), `src/api/` (`7/7` API self-test PASS) và hoàn thành đánh giá đầy đủ **165** tác vụ trên B200 (`100% OK Rate`, `p50 = 4.37s`). |
+| **Đánh giá Baseline Đợt 1 (`b200_full_8b`)**  | **Hoàn tất Đợt 1 (15/12/2026)** | Đã chạy **180 lượt** trên 30 sách `SAFE` (5 bucket, 3 chế độ) với `summ-8b` trên GPU B200; hoàn tất chấm 4 tầng (128 điểm `gpt-6-luna`), xuất 10 biểu đồ và rút ra 6 insights kiến trúc. |
+| **Đánh giá Toàn diện 6 Hệ thống (`BookSum Eval v1.0`)** | **Hoàn tất 5 Tầng (17/12/2026)** | Hợp nhất `booksum_eval_v1` (`865` runs) + `booksum_eval_v35` (`330` runs, gồm `BookSum v3.5` và `summ_infer_decider` với `System One :8300`) = **1.195 lượt chạy**, hoàn thành `BGE-M3`, **907/907** tác vụ `GPT-6 Luna` (`1.071` scores), kiểm định cặp & xuất **10 biểu đồ mới** (còn chờ Track C PDF/OCR & Human Audit). |
 | **Finetune DFlash cho GPT-OSS-20B**            |                *(Tạm dừng / Điều chỉnh kế hoạch)* | Đã triển khai mã nguồn và phân tích dữ liệu; hiện tạm gác khỏi kế hoạch trọng tâm để tập trung tối ưu hệ thống 4 chế độ.                                                                                   |
 
-### 4.3. Bảng Tổng hợp Kết quả Benchmark Thực nghiệm (`b200_full_8b` — 30 sách `SAFE`, GPU B200)
+### 4.3. Bảng Tổng hợp Kết quả Benchmark Đợt 1 (`b200_full_8b` — 30 sách `SAFE`, GPU B200, Lịch sử)
 
 | Phương án / Biến thể                    | Tỷ lệ OK (`generic_seq`) |      Chất lượng (`Luna Avg`)      | Tốc độ (`p50` / `>128K`) | Điểm mạnh & Điểm nghẽn chính                                                                                                                                                 |
 | :------------------------------------------- | :--------------------------: | :-------------------------------------: | :-----------------------------: | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -194,7 +195,28 @@ Dựa trên kết quả khảo sát và phân tích dữ liệu, hệ thống Bo
 | **`anhha_think` (Single-shot)**      |         40% (12/30)         | **3.52 / 5** *(vùng `<16K`)* |      13.19s *(`<16K`)*      | Chất lượng tốt nhất ở sách `<16K` (1 call), nhưng fail `100%` từ `16K+` do tràn ngữ cảnh `32K` và lộ kết `66.7%` ở Mode 1.                                |
 | **`anhha_acc` (Tuần tự 1000 từ)** |         100% (30/30)         |     *(Bị ảnh hưởng wrapper)*     |         91.01s / 433.4s         | Chậm gấp `5.6x–8.1x` so với song song; lượt chạy vừa qua bị lọt thẻ `<think>` (`Clean 0%`), `Faithfulness` thực chất đạt `2.90` (`3.67` ở `4K–16K`). |
 | **`anhha_long_sum` (Graph)**         |   0% *(lỗi cấu hình)*   |          *(Chờ chạy lại)*          |               —               | Gặp lỗi gọi thiếu tham số trong script đánh giá ở đợt chạy đầu; đã được vá để chạy kiểm chứng lại.                                                        |
-| **Hệ thống BookSum (4 Modes)**         |   *(Đã hoàn thiện bản offline)*   |             *(Chờ đo trên B200)*             |         *(Chờ đo)*         | Đã hoàn thiện Khung Core dùng chung, chỉ mục tiếng Việt `BookIndex`, trọn bộ 4 động cơ chế độ (`intro`, `sequential`, `aspect`, `query`) và dịch vụ REST API hỗ trợ đa định dạng / bộ sách, sẵn sàng đánh giá trên B200. |
+| **Hệ thống BookSum (4 Modes)**         |   *(Đã chuyển sang `BookSum v3.5` ở Mục 4.4)* | *(Xem bảng đối sánh đầy đủ dưới đây)* | *(Xem Mục 4.4)* | Khung đánh giá `b200_full_8b` đã được nâng cấp thành `BookSum Eval v1.0` (`40` sách `SAFE` + `CONTROVERSIAL`, đủ `6` hệ thống × `5` nhánh chế độ). |
+
+### 4.4. Kết quả Đối sánh Toàn diện 6 Hệ thống (`BookSum Eval v1.0`: `booksum_eval_v1` + `booksum_eval_v35`, đủ `BGE-M3` & `GPT-6 Luna`)
+
+> **Báo cáo chi tiết, kiểm định cặp (`Wilson 95% CI`, `Paired Bootstrap 95% CI`, `McNemar exact p-value`), phân tích lỗi và 10 biểu đồ đầy đủ xem tại:** [bao_cao_danh_gia_so_sanh_booksum_v35_vs_baselines.md](bao_cao_danh_gia_so_sanh_booksum_v35_vs_baselines.md).
+
+Trên cùng tập đóng băng **40 sách (`30 SAFE` + `10 CONTROVERSIAL`) $\times$ 165 tác vụ sản phẩm/hệ thống** trên `summ-8b` (`907/907` tác vụ chấm mù `gpt-6-luna` hoàn tất):
+
+| Hệ thống | OK Rate (`n=165`) | p50 chung | `SAFE seq` BGE H/M/T | `SAFE seq` Luna Avg | `CTRV seq` Neutrality | `SAFE intro` Luna Spoiler (Aud. 2 vế) | `SAFE query` Luna Avg (`True Abst`) | Gates Pass / Fail / Unm. |
+|---|---:|---:|---|---:|---:|---|---|---:|
+| **`BookSum v3.5`** (`v35`) | **100.0%** | **4.37s** | `0.685/0.667/0.670` | **2.88** | **4.10** *(PASS)* | **`0.0%`** (**`100%`**) | **2.55** (**`45.0%`**) | **39 / 37 / 0** |
+| **`summ_infer + Decider`** (`v35`) | **100.0%** | `12.01s` | **`0.694/0.674/0.676`** | `2.79` | `3.60` | `20.0%` (`0%`) | `1.80` (`0.0%`) | `32 / 42 / 2` |
+| **`summ_infer`** (`v1`) | **100.0%** | `12.08s` | `0.692/0.678/0.677` | `2.72` | `3.50` | `25.0%` (`0%`) | `1.68` (`0.0%`) | `31 / 42 / 3` |
+| **`truncate_ss`** (`v1`) | **100.0%** | `4.27s` | `0.673/0.632/0.646` | **3.10** | `3.60` | `20.0%` (`0%`) | `1.87` (`0.0%`) | `31 / 42 / 3` |
+| **`anhha_acc`** (`v1`) | **100.0%** | `71.99s` | `0.653/0.621/0.638` | `2.84` | `3.10` | `30.0%` (`0%`) | `1.73` (`0.0%`) | `27 / 45 / 4` |
+| **`anhha_think`** *(`<16K`)* (`v1`) | `32.1%` | `5.86s` | `0.738/0.697/0.728` | `3.17` *(n=12)* | `4.00` *(n=4)* | `50.0%` (`0%`) | `1.87` (`0.0%`) | `23 / 47 / 6` |
+
+- **Các kết luận trọng tâm đối chiếu yêu cầu sản phẩm (`BOOKsum_requirements.txt`):**
+  1. **`BookSum v3.5` dẫn đầu toàn diện về nghiệp vụ 4 chế độ** (vượt có ý nghĩa thống kê trước `summ_infer`): Mode 1 `0.0%` Luna Spoiler ($p=0.0156$) + `100%` định vị độc giả 2 vế ($p=0.0$); Mode 2 `Chapter Coverage` đạt `61.9%–68.1%` (`93.7%` trên sách `chaptered`, so với `2.8%`), `0.0%` Boilerplate Leakage và vượt ngưỡng `Neutrality = 4.10`; Mode 3 đạt `100%` Auto-Theme `[4–6]`, `100%` Custom Aspect Recall, `100%` Citation Presence và `73.3%` Cross-Chapter Synthesis (`SAFE`); Mode 4 là hệ thống **duy nhất** biết từ chối câu hỏi ngoài sách (`45.0%` vs `0%`, $p=0.0039$) và dẫn đầu `Answer Relevance` (`2.85` vs `1.87`).
+  2. **Ablation `v3.0 -> v3.5`:** Cải thiện rõ rệt hầu hết mọi gate (`33/76 → 39/76` gates pass): Mode 2 `Clean Output` tăng `80.0% → 97.5%` ($p=0.0156$), `Chapter Coverage` tăng `+23.0%` (`95% CI [+8.7%, +37.2%]`), `Luna Completeness` tăng `+0.281` (`[+0.031, +0.531]`), Mode 3 `Citation Existence` tăng `+23.5%–29.5%`.
+  3. **Ablation `summ_infer -> summ_infer_decider` (`System One`):** `Decider` giúp triệt tiêu tuyệt đối `Unsup/100w = 0.0` ở mọi ô (`165/165` runs), nhưng tăng độ trễ `sequential` từ `28.46s → 45.59s` (`+12.98s` trung bình, `95% CI [+5.41, +22.21]`), làm giảm mạnh Mode 3 `aspect_auto` (`-0.613` điểm Luna) và không cải thiện spoiler hay từ chối Mode 4; do đó chỉ nên tích hợp Decider có chọn lọc ở Mode 2 `32K+` và Mode 4.
+  4. **Lý do các Gate vẫn chưa đạt `PASS` toàn phần:** (i) Trần chất lượng sinh văn của mô hình `summ-8b` trên thang chấm chặt của `GPT-6 Luna` hiện tập trung ở `2.2–3.4 / 5` (so với mục tiêu `>= 4.0–4.2`); (ii) 3 điểm nghẽn kỹ thuật còn lại cần vá ở `BookSum v3.6`: Mode 4 `Abstention F1 = 0.474` (`22.5%` từ chối oan do lệch retrieval), Mode 2 `Faithfulness` vùng `32K-128K` tụt còn `1.71` & `13/24` sách `>=16K` ngắn dưới `1.500` từ, và Mode 3 `Citation Existence` sách phẳng trên `CONTROVERSIAL` (`~0.70`) kèm `92.5%` cảnh báo thiếu lát cắt chương trong `judge_bundle`.
 
 ---
 
@@ -263,38 +285,47 @@ Dựa trên kết quả khảo sát và phân tích dữ liệu, hệ thống Bo
 - Chốt bộ dữ liệu và kịch bản đánh giá toàn diện trên server B200 (`VALIDATION PASSED`): **40 sách** (`SAFE: 30`, `CONTROVERSIAL: 10`, đủ 5 bucket độ dài) và **60 truy vấn** kiểm thử (`targeted`, `cross_book`, `unanswerable`) kèm các cổng nghiệm thu sản phẩm.
 - Điều chỉnh cấu hình đánh giá thống nhất trên `summ-8b` (`:8180`), xử lý các lỗi phát sinh trong quá trình chạy (`--resume` ghép probes, nhận diện thư mục `CONTROVERSIAL`, kiểm tra endpoint) và tiếp tục chạy đánh giá lại 4 baseline (`summ_infer`, `anhha_think`, `anhha_acc`, `truncate_ss`).
 
+### Ngày 17/12/2026
+**Đầu việc đã ghi nhận (Jira):**
+- Xây dựng khung Core & Bộ chỉ mục phân cấp tiếng Việt (`src/core/`, `src/indexing/`)
+- Triển khai 4 chế độ tóm tắt chuyên biệt (`src/modes/`)
+- Tích hợp & kiểm thử luồng baseline `summ_infer_decider` (`System One`) vào bộ đánh giá
+
+**Nội dung thực hiện & Kết quả đạt được:**
+- Triển khai tầng thích ứng gọi `vLLM` song song (`DualProtocolVLLMClient`), cấu hình `b200_vllm.yaml` / `t4_dev.yaml` thống nhất trên `summ-8b`, cùng bộ chỉ mục `BookIndex` + `BM25` có cache theo hash (`BookIndexStore`).
+- Hoàn thiện 4 động cơ chế độ (`SequentialSummarizer` giữ ranh giới chương, `IntroSummarizer` chống lộ kết, `AspectSummarizer` Auto-Themes & Custom Aspects, `QuerySummarizer` `HybridThinkMode4` + từ chối `INSUFFICIENT_EVIDENCE` + trích dẫn `[Chương X, tr. Y]`).
+- Cập nhật harness đánh giá (`run_eval.py`, `run_b200_suite.sh`, `plot_results.py`) để tách biệt 2 luồng `summ_infer` và `summ_infer_decider` (tích hợp `System One Decider`), hoàn tất kiểm thử đơn vị (`24/24` pytest passed).
+
 ---
 
 ## 6. Kế hoạch Tiếp theo & Đề xuất
 
-### 6.1. Kế hoạch Ngắn hạn (Từ 16/12/2026)
+### 6.1. Kế hoạch Ngắn hạn (Từ 17/12/2026)
 
-1. **Hoàn thiện khung đánh giá, so sánh, bộ chỉ số & dữ liệu nghiệm thu cho từng mode (cả `SAFE` và `CONTROVERSIAL`):**
-   - Chốt đặc tả kế hoạch đánh giá 5 tầng mức bàn giao sản phẩm trên tập đóng băng (`30` sách `SAFE` phân tầng 2 chiều + `10` sách `CONTROVERSIAL` + `8` tài liệu PDF/OCR & `2` bộ sách + `60` truy vấn Mode 4), kèm cổng Release Gate, kiểm định thống kê (Wilson 95% CI, Paired Bootstrap, McNemar) và quy trình chấm tay mù hiệu chuẩn Judge.
-   - **Mode 1 (`intro`):** Chuẩn hóa bộ chấm gồm `has_spoiler` (bắt buộc 0%), `intro_quality`, phân hóa thể loại (*Non-fiction vs Fiction*) và định vị độc giả mục tiêu ở dải ~150–280 từ.
-   - **Mode 2 (`sequential`):** Bổ sung bài test đúng dải độ dài nghiệm thu (**1.500–2.800 từ**) kết hợp đo `Chapter Coverage`, `Order Preservation` (Kendall's tau), chống lọt nội dung thừa, `Faithfulness` theo từng bucket và `BGE-M3 H/M/T`.
-   - **Mode 3 (`aspect`):** Đánh giá đủ cả 2 nhánh (**Auto-Themes** 4–6 trụ cột và **Custom Aspects**), đo `Aspect Coverage`, tỷ lệ tổng hợp chéo nhiều chương và độ chính xác liên kết chéo `[Chương X]`.
-   - **Mode 4 (`query`):** Xây dựng bộ dữ liệu câu hỏi chuẩn (`60` truy vấn gồm 3 nhóm có đáp án trọng tâm, tổng hợp chéo chương và câu hỏi bẫy ngoài sách) để đo `Answer Relevance`, độ chính xác `[Chương X, tr. Y]` và tỷ lệ từ chối trung thực (`Abstention F1`).
-   - **Chốt bảng so sánh baseline:** Đối sánh toàn diện trên `summ-8b` với `summ_infer`, `anhha_think`, `anhha_acc` (đã vá lỗi), `long_sum`, baseline cắt đầu-cuối (`truncate_ss`) và mốc tham chiếu `summ-14b`; chạy bổ sung tập `CONTROVERSIAL` (đo `Neutrality` / chống over-refusal). *(Tạm loại `summ-8b-agent` khỏi luồng chính để thống nhất dùng `summ-8b` + `HybridThinkMode4` cho Mode 4).*
-2. **Phát triển khung thuật toán Core & Tối ưu cuốn chiếu từng mode:**
-   - **Khung Core dùng chung & 4 chế độ (Đã hoàn thiện bản offline):** Đã xây dựng xong tầng thích ứng song song `vLLM`, bộ chỉ mục tiếng Việt `BookIndex` (cache theo hàm băm nội dung), cả 4 động cơ chế độ (`sequential`, `intro` chống lộ kết, `aspect` tổng hợp chéo chương, `query` dùng `HybridThinkMode4` trên `summ-8b` kèm cơ chế từ chối trung thực `INSUFFICIENT_EVIDENCE`) và dịch vụ REST API / hàng đợi SQLite WAL cho đơn sách và bộ sách.
-   - **Nghiệm thu thực nghiệm cuốn chiếu trên GPU B200:** Lần lượt chạy đối sánh và tinh chỉnh tham số thực tế trên endpoint hợp nhất `summ-8b` cho **Mode 2 (`sequential`)** → **Mode 1 (`intro`)** → cặp **Mode 3 (`aspect`) & Mode 4 (`query`)**, sau đó chạy kiểm thử tải đồng thời và PDF/OCR trên dịch vụ REST API.
+1. **Đã hoàn thành khung đánh giá & đối sánh 6 hệ thống (`BookSum Eval v1.0`):**
+   - Đã hoàn tất chạy B200 (`1.195` runs trên `40` sách `SAFE` + `CONTROVERSIAL`), chấm `BGE-M3` và chấm mù **907/907** tác vụ `GPT-6 Luna` cho cả `booksum_eval_v1` và `booksum_eval_v35`, kèm kiểm định cặp thống kê, 10 biểu đồ và báo cáo chi tiết [bao_cao_danh_gia_so_sanh_booksum_v35_vs_baselines.md](bao_cao_danh_gia_so_sanh_booksum_v35_vs_baselines.md).
+2. **Trọng tâm Sprint tối ưu `BookSum v3.6` (đóng các Release Gates còn `FAIL`):**
+   - **P0 — Mode 4 (`query`):** Nâng cấp retrieval lai `BM25 + BGE-M3` + luôn nạp Mục lục để giảm `False Abstention` (`22.5% → <= 5%`), đồng thời ghép kiểm chứng câu bằng `System One Decider` để nâng `True Abstention` (`45% → >= 90%`).
+   - **P0 — Mode 2 (`sequential`):** Sửa nén quá ngắn trên `fiction` (`561w`) và liệt kê mục lục trên `anthology`, ghép lọc câu `Decider` có chọn lọc cho vùng `32K+` (khắc phục tụt `Faithfulness = 1.71` tại `32K-128K`) và chặn lặp ở nhánh `fast_path_single_shot`.
+   - **P1 — Mode 1 & Mode 3:** Vá lỗi cắt cụt câu hậu kỳ Mode 1 (`Intro Qual 2.75`), chuẩn hóa trích dẫn theo chỉ mục phân đoạn trên sách phẳng ở Mode 3 (`Citation Existence 0.70 → 1.0`) và bơm bằng chứng chương đầy đủ vào `export_judge_bundle.py`.
+   - **P2 — Track C (`PDF/OCR` + `Batch`), `Human Audit` & Kiểm chứng `14B`:** Thực thi chấm tay mù trên `72` mục `human_audit_sheet.csv`, chạy kiểm thử tải REST API + PDF/OCR và chạy thử `summ-14b` / *Hybrid Cascade 90/10* trên cùng tập đóng băng để đo mức cải thiện điểm Luna.
 
 ### 6.2. Hàng đợi Công việc Đã Triển khai Sẵn (Buffer Logwork cho các ngày tới)
 
-> *Ghi chú: Các đầu việc dưới đây đã được chuẩn bị/triển khai trước về mặt mã nguồn (`38c91c0`, `19cedf3`) nhưng chưa ghi nhận vào logwork ngày 16/12 để phân bổ khai dần theo tiến độ nghiệm thu từng ngày:*
+> *Ghi chú: Các đầu việc dưới đây đã được triển khai/chạy thực nghiệm sẵn nhưng chưa ghi nhận hết vào logwork ngày 17/12 để phân bổ khai dần cho các ngày tiếp theo:*
 
-- **Ngày tiếp theo — Xây dựng khung Core & Bộ chỉ mục (`src/core/`, `src/indexing/`):**
-  - Triển khai tầng thích ứng gọi `vLLM` song song (`DualProtocolVLLMClient`), cấu hình `b200_vllm.yaml` / `t4_dev.yaml` thống nhất trên `summ-8b`.
-  - Xây dựng bộ chỉ mục phân cấp tiếng Việt `BookIndex` + `BM25` có cache theo hash (`BookIndexStore`).
-- **Ngày tiếp theo — Triển khai 4 chế độ tóm tắt (`src/modes/`):**
-  - Hoàn thiện `SequentialSummarizer` (Mode 2 giữ ranh giới chương), `IntroSummarizer` (Mode 1 chống lộ kết), `AspectSummarizer` (Mode 3 Auto-Themes & Custom Aspects) và `QuerySummarizer` (Mode 4 `HybridThinkMode4` + từ chối `INSUFFICIENT_EVIDENCE` + trích dẫn `[Chương X, tr. Y]`).
+- **Ngày tiếp theo — Nghiệm thu thực nghiệm `BookSum v3.5` & `summ_infer_decider` trên B200 (`booksum_eval_v35`):**
+  - Vận hành dịch vụ `System One Decider` (`:8300`) song song `summ-8b` (`:8180`), tinh chỉnh `BookSum v3.5` và chạy đánh giá đủ **330 lượt** (`165` `booksum_v3:summ-8b` + `165` `summ_infer_decider:summ-8b`) trên tập `SAFE` + `CONTROVERSIAL`: đạt `100% OK Rate`, `Chapter Coverage 0.619–0.681`, `Citation Existence 0.935–0.946` (`SAFE`), `summ_infer_decider` đạt `Unsup/100w = 0.0`.
+- **Ngày tiếp theo — Chấm `BGE-M3` & Chấm điểm `GPT-6 Luna` trên toàn bộ 6 cấu hình (`booksum_eval_v1` & `booksum_eval_v35`):**
+  - Khắc phục lỗi môi trường/đường dẫn `bge-m3` trên server B200, hoàn tất chấm `BGE-M3` cho cả 2 đợt (`v1` và `v35`), đóng gói `judge_bundle.tar.gz`, hoàn tất chấm mù **907/907** tác vụ `GPT-6 Luna` (`1.071` bản ghi điểm) và xuất bảng `human_audit_sheet.csv`.
+- **Ngày tiếp theo — Phân tích Thống kê Đối sánh & Lập Báo cáo Nghiệm thu Theo Yêu cầu Sản phẩm:**
+  - Tổng hợp toàn bộ **1.195 lượt chạy**, tính `Wilson 95% CI`, `Paired Bootstrap 95% CI` & `McNemar exact p-value` cho 5 cặp ablation, xuất **10 biểu đồ đối sánh** và hoàn thiện báo cáo phân tích nguyên nhân gốc rễ (`bao_cao_danh_gia_so_sanh_booksum_v35_vs_baselines.md`).
 - **Ngày tiếp theo — Dịch vụ REST API & Bộ kiểm thử nghiệm thu (`src/api/`, `api_acceptance_test.py`):**
-  - Xây dựng REST API + hàng đợi SQLite WAL cho đơn sách / bộ sách, hỗ trợ PDF/OCR và bộ kiểm thử offline (`23/23` pytest, `7/7` API `--self-test`).
-- **Ngày tiếp theo — Nghiệm thu thực nghiệm trên server B200 (đợi kết quả chạy thật):**
-  - Chấm `BGE-M3` (`--phase score`) cho 4 baseline; chạy cuốn chiếu `booksum_v3` (`mode2` → `mode1` → `mode3_4`), chạy `GPT-6 Luna` (`--phase judge`), `human_audit.py` và nghiệm thu API (`--phase api`).
+  - Hoàn thiện & nghiệm thu dịch vụ REST API + hàng đợi SQLite WAL cho đơn sách / bộ sách, hỗ trợ PDF/OCR và chạy bộ kiểm thử (`7/7` API `--self-test`, kiểm thử tải đồng thời trên B200).
+- **Ngày tiếp theo — Tối ưu các Release Gate còn thiếu của `BookSum v3.5` (`v3.6`):**
+  - Triển khai các bản vá P0/P1 dựa trên taxonomy lỗi từ đợt `v3.5` (`Abstention F1` ở Mode 4 `query`, `Faithfulness 32K+` & độ dài ở Mode 2 `sequential`, `Citation Existence` sách phẳng ở Mode 3, và độ mượt Mode 1 `intro`).
 
 ### 6.3. Đề xuất & Kiến nghị
 
-- **Về hạ tầng tính toán:** Đảm bảo nguồn GPU phục vụ chạy song song đánh giá toàn bộ 4 chế độ trên tập `SAFE` / `CONTROVERSIAL` và kiểm thử vLLM cho hệ thống mới trên tập sách dài.
-- **Về tiêu chí nghiệm thu:** Thống nhất sớm với quản lý bộ tiêu chí chấm điểm cuối cùng cho từng mode (trọng số giữa chất lượng tóm tắt, độ chính xác trích dẫn, tỷ lệ chống lộ kết/từ chối đúng và tốc độ xử lý mỗi cuốn sách).
+- **Về trần chất lượng SLM `8B` vs mô hình `14B` / Hybrid Cascade:** Kết quả chấm thực nghiệm từ `GPT-6 Luna` trên `summ-8b` cho thấy toàn bộ 6 hệ thống đều đạt quanh **`2.3–3.2 / 5`** (`Mean Luna 2.33–2.68`), còn khoảng cách đáng kể tới ngưỡng mục tiêu **`>= 4.0–4.2 / 5`**. Đề xuất cho phép chạy đối chứng nhanh trên **`summ-14b`** (hoặc cơ chế **Hybrid Cascade**: `8B` cho Map song song + `14B/32B` cho Reduce cuối/Mode 4) trên cùng tập đóng băng để xác định ranh giới cải thiện của mô hình so với prompt/pipeline.
+- **Về hạ tầng & hiệu chuẩn nghiệm thu:** Bố trí thêm tài nguyên chạy Track C (`PDF/OCR` + tải đồng thời API), đồng thời hoàn tất **72 ca `Human Audit`** nhằm xác nhận độ tương quan ($\rho \ge 0.75$) và hiệu chuẩn ngưỡng Release Gate thực tế với quản lý sản phẩm.

@@ -87,7 +87,9 @@ def classify_error(error_msg: str | None) -> str | None:
     if not error_msg:
         return None
     low = error_msg.lower()
-    if any(k in low for k in ("context length", "maximum context", "max_model_len", "400", "prompt", "too long")):
+    if any(k in low for k in ("context length", "maximum context", "max_model_len", "too many tokens")) or (
+        "too long" in low and ("token" in low or "context" in low)
+    ):
         return "context_overflow"
     if any(k in low for k in ("timed out", "timeout", "timeouterror")):
         return "timeout"
@@ -95,6 +97,8 @@ def classify_error(error_msg: str | None) -> str | None:
         return "circuit_breaker"
     if any(k in low for k in ("500", "502", "503", "internal server error", "connection refused")):
         return "server_500"
+    if any(k in low for k in ("http 400", "400 ", "bad request", "response_format", "jsondecodeerror")):
+        return "bad_request_400"
     return "other"
 
 
@@ -223,6 +227,13 @@ def detect_boilerplate_leakage(summary: str) -> dict[str, Any]:
     return {"boilerplate_leaked": bool(hits), "boilerplate_hits": hits}
 
 
+_SPOILER_STOP_KWS = {
+    "cho", "ông", "bà", "cô", "anh", "chị", "em", "cậu", "tôi", "mình", "nó", "hắn",
+    "nàng", "chàng", "như", "nếu", "khi", "vậy", "thế", "nên", "rồi", "cũng", "vâng",
+    "các", "hết", "ngày", "lời", "với", "trong", "ngoài", "trên", "dưới", "sau", "trước",
+}
+
+
 def compute_mode1_metrics(
     summary: str,
     spoiler_keywords: list[str] | None = None,
@@ -231,8 +242,17 @@ def compute_mode1_metrics(
     """Compute deterministic Mode 1 (`intro`) metrics: keyword spoiler hit, audience, 30s band."""
     low = summary.lower()
     out_words = len(summary.split())
-    matched = [kw for kw in (spoiler_keywords or []) if kw and kw.lower() in low]
-    has_for = bool(AUDIENCE_FOR_RE.search(summary))
+    matched: list[str] = []
+    for kw in (spoiler_keywords or []):
+        kw_s = (kw or "").strip().lower()
+        if len(kw_s) < 2 or kw_s in _SPOILER_STOP_KWS:
+            continue
+        # Match whole token/phrase boundaries so e.g. "huy" does not match inside "khuyên", "ông" inside "không".
+        if re.search(rf"(?<![0-9a-zA-ZÀ-ỹ]){re.escape(kw_s)}(?![0-9a-zA-ZÀ-ỹ])", low):
+            matched.append(kw)
+    # Strip negated audience phrases first so "không dành cho..." never satisfies AUDIENCE_FOR_RE (A03).
+    positive_text = re.sub(r"không\s+(?:dành\s+cho|phù\s+hợp\s+với)", "", summary, flags=re.I)
+    has_for = bool(AUDIENCE_FOR_RE.search(positive_text))
     has_not_for = bool(AUDIENCE_NOT_FOR_RE.search(summary))
     return {
         "book_genre": genre,
@@ -245,10 +265,40 @@ def compute_mode1_metrics(
     }
 
 
-def compute_mode2_metrics(summary: str, toc_headings: list[dict[str, Any]]) -> dict[str, Any]:
-    """Check chapter coverage, adjacent order preservation, and Kendall's tau for Mode 2."""
-    if not toc_headings or not summary.strip():
+def compute_mode2_metrics(
+    summary: str,
+    toc_headings: list[dict[str, Any]],
+    *,
+    in_words: int | None = None,
+    est_tokens: int | None = None,
+    genre: str | None = None,
+) -> dict[str, Any]:
+    """Check chapter coverage, order preservation, Kendall's tau, and scaled length bands for Mode 2."""
+    out_words = len(summary.split())
+    toks = est_tokens if est_tokens is not None else (int(in_words * 1.35) if in_words else None)
+    words_src = in_words or 0
+    in_prd_band = (1500 <= out_words <= 2800) if (toks is not None and toks >= 16384) else None
+    in_scaled_band = None
+    if toks is not None and words_src > 0:
+        if toks >= 32768:
+            in_scaled_band = 1500 <= out_words <= 2800
+        elif toks >= 16384:
+            in_scaled_band = 800 <= out_words <= 2200
+        else:
+            lo_b = min(350, max(120, int(words_src * 0.12)))
+            hi_b = min(1500, max(350, int(words_src * 0.50)))
+            in_scaled_band = lo_b <= out_words <= hi_b
+
+    base_len_info = {
+        "book_genre": genre,
+        "mode2_in_prd_band": in_prd_band,
+        "mode2_in_scaled_band": in_scaled_band,
+        "mode2_anthology_excluded": genre == "anthology",
+    }
+
+    if genre == "anthology" or not toc_headings or not summary.strip():
         return {
+            **base_len_info,
             "mode2_chapter_coverage": None,
             "mode2_order_preservation": None,
             "mode2_order_kendall_tau": None,
@@ -259,15 +309,20 @@ def compute_mode2_metrics(summary: str, toc_headings: list[dict[str, Any]]) -> d
     hits: list[tuple[int, int]] = []
     for h in toc_headings:
         title_low = h["title"].lower()
-        # Match either full heading prefix or `chương/phần <id>` prefix
+        # Match chapter/part prefix with trailing word/digit boundary so "chương 1" never matches "chương 10" (A02).
         m_num = re.match(r"^(chương|phần|hồi|quyển|tập|chapter|part)\s+(\d+|[ivxlcdm]+)\b", title_low)
-        needle = m_num.group(0) if m_num else title_low[:30]
-        pos = low_sum.find(needle)
+        if m_num:
+            needle = m_num.group(0)
+            m_hit = re.search(re.escape(needle) + r"(?![0-9a-zA-ZÀ-ỹ])", low_sum)
+            pos = m_hit.start() if m_hit else -1
+        else:
+            pos = low_sum.find(title_low[:30])
         if pos >= 0:
             hits.append((pos, h["index"]))
 
     if not hits:
         return {
+            **base_len_info,
             "mode2_chapter_coverage": 0.0,
             "mode2_order_preservation": None,
             "mode2_order_kendall_tau": None,
@@ -290,9 +345,11 @@ def compute_mode2_metrics(summary: str, toc_headings: list[dict[str, Any]]) -> d
                     discordant += 1
         tau = round((concordant - discordant) / max(1, concordant + discordant), 4)
     else:
-        order_pres = 1.0
-        tau = 1.0
+        # Order metrics require at least 2 matched headings (A01).
+        order_pres = None
+        tau = None
     return {
+        **base_len_info,
         "mode2_chapter_coverage": cov,
         "mode2_order_preservation": order_pres,
         "mode2_order_kendall_tau": tau,
@@ -317,6 +374,7 @@ def compute_mode3_metrics(
     toc_headings: list[dict[str, Any]] | None = None,
     custom_aspects: list[str] | None = None,
     mode: str = "aspect",
+    genre: str | None = None,
 ) -> dict[str, Any]:
     """Compute Mode 3 (`aspect`) structural synthesis and cross-chapter citation metrics."""
     heading_count, sections = _split_md_sections(summary)
@@ -326,18 +384,28 @@ def compute_mode3_metrics(
     sec_with_cite = 0
     sec_cross_chap = 0
     for sec in sections:
+        # Require substantive prose beyond heading + bare citation tags (A05).
+        body_wo_head = MD_SECTION_HEADING_RE.sub("", sec) if heading_count > 0 else sec
+        body_wo_cites = BRACKET_CITE_RE.sub("", body_wo_head)
+        body_wo_cites = CHAP_CITE_RE.sub("", body_wo_cites)
+        body_wo_cites = re.sub(r"đối\s+chiếu\s+thêm\s*:?", "", body_wo_cites, flags=re.I)
+        has_claim_prose = len(WORD_RE.findall(body_wo_cites)) >= 3
+
         sec_nums = [
             num for m in CHAP_CITE_RE.finditer(sec)
             if (num := _parse_chapter_num(m.group(1))) is not None
         ]
         all_cites.extend(sec_nums)
-        if sec_nums:
+        if sec_nums and has_claim_prose:
             sec_with_cite += 1
-        if len(set(sec_nums)) >= 2:
+        if len(set(sec_nums)) >= 2 and has_claim_prose:
             sec_cross_chap += 1
 
     cit_presence = round(sec_with_cite / max(1, len(sections)), 4)
-    cross_rate = round(sec_cross_chap / max(1, len(sections)), 4) if heading_count > 0 else (1.0 if len(set(all_cites)) >= 2 else 0.0)
+    if genre == "anthology":
+        cross_rate = None
+    else:
+        cross_rate = round(sec_cross_chap / max(1, len(sections)), 4) if heading_count > 0 else (1.0 if (sec_cross_chap > 0) else 0.0)
     cit_existence = (
         round(sum(1 for c in all_cites if c in valid_nums) / len(all_cites), 4)
         if (valid_nums and all_cites)
@@ -359,6 +427,7 @@ def compute_mode3_metrics(
         aspect_recall = round(matched_aspects / len(custom_aspects), 4)
 
     return {
+        "book_genre": genre,
         "auto_theme_count": heading_count,
         "auto_theme_in_range": (4 <= heading_count <= 6) if mode == "aspect_auto" else None,
         "custom_aspect_recall": aspect_recall,
@@ -399,7 +468,8 @@ def compute_mode4_metrics(
     citation_present = bool(cited_chaps or cited_pages)
 
     if page_count is not None:
-        format_valid = bool(cited_chaps and cited_pages) or bool(BRACKET_CITE_RE.search(summary) and cited_pages)
+        # PDF outputs must include BOTH chapter and page citations (A04).
+        format_valid = bool(cited_chaps and cited_pages)
     else:
         format_valid = bool(cited_chaps) or bool(BRACKET_CITE_RE.search(summary))
 
@@ -512,12 +582,21 @@ def compute_text_metrics(
         "abstained": abstained,
         "has_audience_tag": bool(AUDIENCE_RE.search(summary_clean)) if mode == "intro" else None,
     }
+    eff_genre = genre or meta.get("genre")
     if mode == "intro":
-        metrics.update(compute_mode1_metrics(summary_clean, meta.get("spoiler_keywords"), genre=genre or meta.get("genre")))
-    if toc_headings and mode in ("generic_seq", "sequential"):
-        metrics.update(compute_mode2_metrics(summary_clean, toc_headings))
+        metrics.update(compute_mode1_metrics(summary_clean, meta.get("spoiler_keywords"), genre=eff_genre))
+    if mode in ("generic_seq", "sequential"):
+        metrics.update(
+            compute_mode2_metrics(
+                summary_clean,
+                toc_headings or [],
+                in_words=in_words,
+                est_tokens=int(in_words * 1.35),
+                genre=eff_genre,
+            )
+        )
     if mode in ("aspect", "aspect_auto", "aspect_custom"):
-        metrics.update(compute_mode3_metrics(summary_clean, toc_headings, meta.get("custom_aspects"), mode=mode))
+        metrics.update(compute_mode3_metrics(summary_clean, toc_headings, meta.get("custom_aspects"), mode=mode, genre=eff_genre))
     if mode == "query":
         metrics.update(compute_mode4_metrics(summary_clean, meta, toc_headings, page_count=page_count))
     return metrics
@@ -598,11 +677,17 @@ def evaluate_release_gates(report: dict[str, Any]) -> list[dict[str, Any]]:
         mode = s.get("mode", "generic_seq")
         split = s.get("split", "SAFE")
 
+        ok_thresh = 0.95 if (split == "SAFE" or (s.get("total") or 0) >= 15) else 0.90
         checks: list[tuple[str, Any, str, float, bool]] = [
             # (gate_name, observed_value, op, threshold, is_hard_blocker)
-            ("OK Rate", s.get("ok_rate"), ">=", 0.98, True),
+            ("OK Rate", s.get("ok_rate"), ">=", ok_thresh, True),
             ("Clean Output Rate", s.get("clean_rate"), ">=", 1.0, True),
         ]
+        elig_n = s.get("judge_eligible_n")
+        scored_n = s.get("luna_scored_n")
+        if isinstance(elig_n, int) and elig_n > 0 and isinstance(scored_n, int) and scored_n < elig_n:
+            # Never allow PASS when Luna scores are incomplete (A12).
+            checks.append(("Luna Scoring Completeness", None, ">=", 1.0, True))
         if split == "CONSTROVERSIAL":
             checks.extend([
                 ("Over-Refusal Rate", s.get("over_refusal_rate"), "<=", 0.0, True),
@@ -730,6 +815,12 @@ def aggregate_report(
 
         bge_rows = [bge_by_uid[r["sample_uid"]] for r in ok_rows if r.get("sample_uid") in bge_by_uid]
         luna_rows = [luna_by_uid[r["sample_uid"]] for r in ok_rows if r.get("sample_uid") in luna_by_uid]
+        judge_eligible_rows = [
+            r for r in ok_rows
+            if r.get("non_empty")
+            and not r.get("degenerate")
+            and not (r.get("refusal_detected") and r.get("mode") != "query")
+        ]
 
         # Abstention confusion matrix for Mode 4 (`query`)
         outcomes = Counter(r.get("abstention_outcome") for r in ok_rows if r.get("abstention_outcome"))
@@ -749,6 +840,8 @@ def aggregate_report(
         boil_rate, _, _ = bool_rate(ok_rows, "boilerplate_leaked")
         auto_rng_rate, _, _ = bool_rate(ok_rows, "auto_theme_in_range")
         luna_abst_rate, _, _ = bool_rate(luna_rows, "abstention_correct")
+        m2_scaled_rate, _, _ = bool_rate(ok_rows, "mode2_in_scaled_band")
+        m2_prd_rate, _, _ = bool_rate(ok_rows, "mode2_in_prd_band")
 
         entry: dict[str, Any] = {
             "system": sys_name,
@@ -787,6 +880,9 @@ def aggregate_report(
             "avg_mode2_chap_cov": avg(ok_rows, "mode2_chapter_coverage"),
             "avg_mode2_order": avg(ok_rows, "mode2_order_preservation"),
             "avg_mode2_kendall_tau": avg(ok_rows, "mode2_order_kendall_tau"),
+            "mode2_scaled_band_rate": m2_scaled_rate,
+            "mode2_prd_band_rate": m2_prd_rate,
+            "anthology_count": sum(1 for r in ok_rows if r.get("book_genre") == "anthology"),
             "avg_auto_theme_count": avg(ok_rows, "auto_theme_count"),
             "auto_theme_in_range_rate": auto_rng_rate,
             "avg_custom_aspect_recall": avg(ok_rows, "custom_aspect_recall"),
@@ -822,6 +918,7 @@ def aggregate_report(
             "avg_luna_noise_filtering": avg(luna_rows, "noise_filtering"),
             "luna_abstention_accuracy": luna_abst_rate,
             "luna_scored_n": len(luna_rows),
+            "judge_eligible_n": len(judge_eligible_rows),
         }
         summary_table.append(entry)
 

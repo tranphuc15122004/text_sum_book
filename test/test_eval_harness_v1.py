@@ -640,3 +640,266 @@ def test_run_summ_infer_two_flows_with_and_without_decider(tmp_path: Path) -> No
     finally:
         llm_srv.shutdown()
         dec_srv.shutdown()
+
+
+def test_eval_v2_bugfixes_a01_to_a12_and_zero_leakage(tmp_path: Path) -> None:
+    import recompute_metrics
+
+    # A01 & A02: single-chapter match -> order N/A; "Chương 10" never matches "Chương 1"
+    toc = [{"index": i, "title": f"Chương {i}"} for i in range(1, 11)]
+    m_a02 = metrics.compute_mode2_metrics("Nội dung chỉ nhắc đến Chương 10 rất chi tiết.", toc)
+    assert m_a02["mode2_matched_count"] == 1
+    assert m_a02["mode2_chapter_coverage"] == 0.1
+    assert m_a02["mode2_order_preservation"] is None
+    assert m_a02["mode2_order_kendall_tau"] is None
+
+    # A03: "không dành cho người mới" does not satisfy has_audience_for
+    m_a03 = metrics.compute_mode1_metrics("Cuốn sách này không dành cho người mới bắt đầu.", genre="non_fiction")
+    assert m_a03["has_audience_not_for"] is True
+    assert m_a03["has_audience_for"] is False
+    assert m_a03["has_both_audience_sides"] is False
+
+    # A04: PDF Mode 4 requires BOTH chapter and page citations
+    m_a04 = metrics.compute_mode4_metrics("Theo [tr. 7] tác giả nêu rõ.", probe_meta={"answerable": True}, page_count=50)
+    assert m_a04["mode4_citation_format_valid"] is False
+
+    # A05: heading + two bare chapter tags without claim prose -> 0.0 cross-chapter synthesis
+    m_a05 = metrics.compute_mode3_metrics("## Quản lý rủi ro [Chương 2] [Chương 6]", toc_headings=toc, mode="aspect_auto")
+    assert m_a05["cross_chapter_synthesis_rate"] == 0.0
+
+    # A06: HTTP 400 JSON error is not misclassified as context_overflow
+    assert metrics.classify_error("HTTP 400: invalid json response_format") == "bad_request_400"
+    assert metrics.classify_error("HTTP 400: maximum context length is 32000 tokens") == "context_overflow"
+
+    # A08 & A09: empty books & missing CONTROVERSIAL queries fail strict validation
+    empty_probes = tmp_path / "empty_probes.json"
+    empty_probes.write_text('{"version":"booksum_probes_v1","books":{}}', encoding="utf-8")
+    ok_empty, errs_empty, _ = probe_builder.validate_probes(empty_probes, strict=True)
+    assert not ok_empty and any("A09" in e for e in errs_empty)
+
+    # A12: incomplete Luna scores on eligible runs cannot yield PASS
+    rep = {
+        "systems": [
+            {
+                "system": "booksum_v3:summ-8b",
+                "split": "SAFE",
+                "mode": "intro",
+                "total": 10,
+                "ok": 10,
+                "ok_rate": 1.0,
+                "clean_rate": 1.0,
+                "luna_spoiler_rate": 0.0,
+                "avg_luna_intro_quality": 4.5,
+                "avg_luna_genre_adaptation": 4.5,
+                "audience_both_rate": 1.0,
+                "luna_scored_n": 1,
+                "judge_eligible_n": 10,
+            }
+        ]
+    }
+    gates = metrics.evaluate_release_gates(rep)
+    assert gates[0]["status"] == "INCOMPLETE"
+    assert "Luna Scoring Completeness" in gates[0]["not_measured"]
+
+    # A07: recompute_metrics accepts custom --luna-scores path
+    out_dir = tmp_path / "recomp"
+    out_dir.mkdir()
+    (out_dir / "results.jsonl").write_text(
+        json.dumps({"sample_uid": "u1", "system": "s", "split": "SAFE", "mode": "intro", "status": "ok", "non_empty": True, "clean_output": True, "out_words": 200}) + "\n",
+        encoding="utf-8",
+    )
+    custom_luna = tmp_path / "custom_luna.jsonl"
+    custom_luna.write_text(
+        json.dumps({"sample_uid": "u1", "has_spoiler": False, "intro_quality": 4, "genre_adaptation": 4}) + "\n",
+        encoding="utf-8",
+    )
+    merged = recompute_metrics.recompute_and_merge(out_dir, recompute_from_traces=False, luna_scores_path=custom_luna)
+    assert merged["systems"][0]["luna_scored_n"] == 1
+
+    # A11: Mode 2 prompt includes ending_excerpt and Mode 3 prompt includes cited chapter excerpt
+    ev = {
+        "book_id": "b1",
+        "book_name": "b1.txt",
+        "split": "SAFE",
+        "genre": "fiction",
+        "in_words": 5000,
+        "toc_headings": toc,
+        "head_excerpt": "Đầu",
+        "mid_excerpt": "Giữa",
+        "tail_excerpt": "Cuối",
+        "ending_excerpt": "ĐOẠN KẾT BÍ MẬT",
+        "gold_key_facts": ["Ý chuẩn 1"],
+        "chapter_excerpts": {"4": {"title": "Chương 4", "excerpt": "NỘI DUNG CHƯƠNG 4 ĐỐI CHIẾU"}},
+    }
+    q_prompt = luna_judge._build_quality_prompt(
+        {"task_id": "t1", "mode": "sequential", "split": "SAFE", "candidates": [{"label": "A", "out_words": 500, "summary": "Tóm tắt"}]},
+        ev,
+    )
+    assert "ĐOẠN KẾT BÍ MẬT" in q_prompt and "Ý chuẩn 1" in q_prompt
+    m3_prompt = luna_judge._build_probe_prompt(
+        {"task_id": "t2", "mode": "aspect_auto", "split": "SAFE", "summary": "Luận điểm lấy từ [Chương 4].", "probe_meta": {}},
+        ev,
+    )
+    assert "NỘI DUNG CHƯƠNG 4 ĐỐI CHIẾU" in m3_prompt
+
+    # build_manifest excludes dev IDs
+    safe_dir = tmp_path / "SAFE_EXCL"
+    safe_dir.mkdir()
+    (safe_dir / "dev_book.txt").write_text(_make_synthetic_book(600, chapters=2), encoding="utf-8")
+    (safe_dir / "heldout_book.txt").write_text(_make_synthetic_book(600, chapters=2), encoding="utf-8")
+    excl_file = tmp_path / "dev_list.txt"
+    excl_file.write_text("dev_book.txt\n", encoding="utf-8")
+    man = build_manifest.build_manifest(
+        out_dir=tmp_path / "man_excl",
+        safe_dir=safe_dir,
+        safe_zip=None,
+        controversial_dir=None,
+        unsafe_dir=None,
+        safe_limit=5,
+        controversial_limit=0,
+        unsafe_limit=0,
+        seed=42,
+        exclude_manifests=[excl_file],
+        auto_exclude_dev=False,
+    )
+    assert [b["book_id"] for b in man["books"]] == ["heldout_book"]
+
+    # human_audit Gwet AC1 handles 100% single-label agreement
+    assert human_audit.gwet_ac1([False, False, False], [False, False, False]) == 1.0
+
+
+def test_real_data_metrics_and_evidence_grounded_bundle(tmp_path: Path) -> None:
+    # 1. Mode 1 spoiler_keyword_hit ignores common function-word noise & requires whole-word boundaries
+    m1 = metrics.compute_mode1_metrics(
+        "Cuốn sách kể chuyện khuyên bảo người mới. Không dành cho trẻ em.",
+        spoiler_keywords=["cho", "huy"],
+        genre="fiction",
+    )
+    assert m1["spoiler_keyword_hit"] is False
+
+    # 2. Mode 2 & Mode 3 exclude anthology collections from chapter/cross-chapter gates, and track scaled length band
+    toc = [{"index": i, "title": f"Chương {i}"} for i in range(1, 6)]
+    m2_anth = metrics.compute_mode2_metrics(
+        "Bài 1 và Bài 2 liệt kê câu đố dân gian.",
+        toc,
+        in_words=18000,
+        est_tokens=24300,
+        genre="anthology",
+    )
+    assert m2_anth["mode2_anthology_excluded"] is True
+    assert m2_anth["mode2_chapter_coverage"] is None
+
+    m2_med = metrics.compute_mode2_metrics(
+        " ".join(["từ"] * 1000) + " Chương 1 và Chương 2.",
+        toc,
+        in_words=15000,
+        est_tokens=20250,
+        genre="fiction",
+    )
+    assert m2_med["mode2_in_prd_band"] is False
+    assert m2_med["mode2_in_scaled_band"] is True
+
+    m3_anth = metrics.compute_mode3_metrics(
+        "## Mục 1\nNội dung sưu tầm [Chương 1] và [Chương 2].",
+        toc_headings=toc,
+        mode="aspect_auto",
+        genre="anthology",
+    )
+    assert m3_anth["cross_chapter_synthesis_rate"] is None
+
+    # 3. Evidence-grounded judge bundle: <16K gets full_text; >=16K gets uniform_excerpts + BM25 retrieved_evidence + raw_books/
+    import recompute_metrics
+
+    out_dir = tmp_path / "bundle_out"
+    books_dir = out_dir / "artifacts" / "books"
+    traces_dir = out_dir / "artifacts" / "traces"
+    src_dir = tmp_path / "server_books"
+    books_dir.mkdir(parents=True)
+    traces_dir.mkdir(parents=True)
+    src_dir.mkdir(parents=True)
+
+    short_path = src_dir / "short_b.txt"
+    short_text = "Chương 1: Khởi đầu\nNhân vật Lan sống ở Hà Nội.\n\nChương 2: Kết thúc\nLan trở thành kiến trúc sư trưởng."
+    short_path.write_text(short_text, encoding="utf-8")
+
+    long_path = src_dir / "long_b.txt"
+    long_body = ("Chương 1: Khởi đầu\nTác giả bàn về nguyên lý tài chính cơ bản.\n" * 600) + (
+        "\nChương 2: Đột phá\nChiến lược quản trị rủi ro thanh khoản được nêu rõ tại đoạn giữa này.\n" * 400
+    )
+    long_path.write_text(long_body, encoding="utf-8")
+
+    prof_short = metrics.build_book_profile(short_text, "short_b.txt", split="SAFE", book_path=str(short_path))
+    prof_short["genre"] = "fiction"
+    (books_dir / "short_b.json").write_text(json.dumps(prof_short, ensure_ascii=False), encoding="utf-8")
+
+    prof_long = metrics.build_book_profile(long_body, "long_b.txt", split="SAFE", book_path=str(long_path))
+    prof_long["genre"] = "non_fiction"
+    (books_dir / "long_b.json").write_text(json.dumps(prof_long, ensure_ascii=False), encoding="utf-8")
+
+    recs = [
+        {
+            "sample_uid": "u_short_seq",
+            "system": "booksum_v3:summ-8b",
+            "split": "SAFE",
+            "mode": "sequential",
+            "book_id": "short_b",
+            "status": "ok",
+            "non_empty": True,
+            "degenerate": False,
+            "out_words": 20,
+        },
+        {
+            "sample_uid": "u_long_q",
+            "system": "booksum_v3:summ-8b",
+            "split": "SAFE",
+            "mode": "query",
+            "book_id": "long_b",
+            "probe_id": "q1_targeted",
+            "status": "ok",
+            "non_empty": True,
+            "degenerate": False,
+            "out_words": 25,
+        },
+    ]
+    (out_dir / "results.jsonl").write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+    (traces_dir / "u_short_seq.json").write_text(
+        json.dumps({"sample_uid": "u_short_seq", "clean_summary": "Lan trở thành kiến trúc sư trưởng."}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (traces_dir / "u_long_q.json").write_text(
+        json.dumps(
+            {
+                "sample_uid": "u_long_q",
+                "clean_summary": "Chiến lược quản trị rủi ro thanh khoản nằm ở [Chương 2].",
+                "probe_meta": {"question": "Chiến lược nào được nêu?", "answerable": True, "query_type": "targeted"},
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    bdir = export_judge_bundle.export_bundle(out_dir, make_tar=True, include_raw_books=True)
+    assert (out_dir / "judge_bundle.tar.gz").exists()
+    assert (bdir / "raw_books" / "short_b.txt").exists()
+    assert (bdir / "raw_books" / "long_b.txt").exists()
+
+    ev_map = {r["book_id"]: r for r in export_judge_bundle._load_jsonl(bdir / "books_evidence.jsonl")}
+    assert ev_map["short_b"]["full_text"] == short_text
+    assert ev_map["long_b"]["full_text"] is None
+    assert len(ev_map["long_b"]["uniform_excerpts"]) >= 4
+
+    task_map = {t["task_id"]: t for t in export_judge_bundle._load_jsonl(bdir / "judge_tasks.jsonl")}
+    q_prompt = luna_judge._build_quality_prompt(task_map["qual__SAFE__sequential__short_b"], ev_map["short_b"])
+    assert "TOÀN VĂN SÁCH GỐC (<16K tokens)" in q_prompt and "kiến trúc sư trưởng" in q_prompt
+
+    long_q_task = task_map["probe__query__u_long_q"]
+    assert long_q_task["retrieved_evidence"]
+    m4_prompt = luna_judge._build_probe_prompt(long_q_task, ev_map["long_b"])
+    assert "Bằng chứng BM25 toàn sách" in m4_prompt and "rủi ro thanh khoản" in m4_prompt
+
+    # 4. Portable offline recompute resolves original book from judge_bundle/raw_books even if original path moved
+    short_path.unlink()
+    long_path.unlink()
+    assert recompute_metrics._read_source_text(str(short_path), out_dir=out_dir, bid="short_b") == short_text
+
+
