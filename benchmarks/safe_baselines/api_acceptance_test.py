@@ -164,9 +164,9 @@ def run_api_acceptance(
         scan_job_status = scan_res.get("status_code")
         scan_job_ok = bool((scan_res.get("summary") or "").strip())
         if up_scan.get("word_count") == 0 and scan_job_status == "EMPTY_BOOK" and not require_ocr:
-            ocr_ok = ocr_applied
+            ocr_ok = True
         else:
-            ocr_ok = ocr_applied and scan_job_ok
+            ocr_ok = ocr_applied and scan_job_ok and (not require_ocr or (up_scan.get("word_count") or 0) > 0)
     else:
         ocr_ok = (st_s == 422) and not require_ocr
     record(
@@ -356,6 +356,8 @@ def main() -> None:
     ap.add_argument("--base-url", default="http://127.0.0.1:8000", help="BookSum REST API base URL")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--require-ocr", action="store_true", help="Fail check #4 unless ocr_applied=True and scan job succeeds")
+    ap.add_argument("--text-pdf", type=Path, default=DEFAULT_TEXT_PDF)
+    ap.add_argument("--scan-pdf", type=Path, default=DEFAULT_SCAN_PDF)
     ap.add_argument("--self-test", action="store_true", help="Run against embedded mock server offline")
     args = ap.parse_args()
 
@@ -364,7 +366,10 @@ def main() -> None:
     if args.self_test:
         srv, url = _start_mock_api_server()
     try:
-        res = run_api_acceptance(url, concurrency=args.concurrency, require_ocr=args.require_ocr)
+        if args.require_ocr and not args.scan_pdf.is_file():
+            ap.error("--require-ocr requires an existing scanned PDF")
+        res = run_api_acceptance(url, text_pdf_path=args.text_pdf, scan_pdf_path=args.scan_pdf,
+                                 concurrency=args.concurrency, require_ocr=args.require_ocr)
         for c in res["checks"]:
             tag = "PASS" if c["passed"] else "FAIL"
             print(f"[{tag}] {c['check']}: {c['detail']}")

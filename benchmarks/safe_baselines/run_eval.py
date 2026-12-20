@@ -171,6 +171,8 @@ def _save_trace_and_summary(
     extra_trace: dict[str, Any] | None = None,
 ) -> None:
     uid = record["sample_uid"]
+    if record.get("status") == "ok" and not summary.strip():
+        record.update(status="error", error="Empty summary returned", error_type="empty_output")
     if record.get("status") == "ok":
         sum_dir = out_dir / "summaries" / sanitize_slug(sys_name) / task["split"] / task["mode"]
         sum_dir.mkdir(parents=True, exist_ok=True)
@@ -261,7 +263,7 @@ def _read_book_text(book_path: Path) -> str:
 
         pages, _backend = _read_pdf_pages(book_path)
         return "\n\n".join(p for p in pages if p.strip()).strip()
-    return book_path.read_text(encoding="utf-8", errors="replace").strip()
+    return book_path.read_bytes().decode("utf-8-sig", errors="replace").strip()
 
 
 def _build_tasks(manifest: dict[str, Any], modes: list[str], default_request: str) -> list[dict[str, Any]]:
@@ -464,11 +466,7 @@ def run_summ_infer(
             dstat = svc.decider_status()
             print(f"  [{system_prefix}] decider_status={dstat}", flush=True)
             if not dstat.get("healthy"):
-                print(
-                    f"  WARN [{system_prefix}]: System One at {dstat.get('url')} is NOT healthy; "
-                    "SummService will fall back to rule-based verification!",
-                    flush=True,
-                )
+                raise RuntimeError(f"System One at {dstat.get('url')} is not healthy")
 
         for sz in run_sizes:
             sys_name = f"{system_prefix}:{sz}" if sz != "target" else f"{system_prefix}:{model or 'target'}"
@@ -1512,6 +1510,19 @@ def run_booksum_v3(
 def _load_existing_records(results_path: Path, skip_errors: bool = False) -> tuple[dict[str, dict[str, Any]], set[str]]:
     if not results_path.exists():
         return {}, set()
+    # A terminated write may leave a partial final JSONL record. Remove only
+    # that trailing fragment before appending resumed results.
+    with results_path.open('rb+') as stream:
+        data = stream.read()
+        if data and not data.endswith(b'\n'):
+            last_line_start = data.rfind(b'\n') + 1
+            try:
+                json.loads(data[last_line_start:])
+            except (ValueError, UnicodeDecodeError):
+                stream.truncate(last_line_start)
+            else:
+                stream.seek(0, 2)
+                stream.write(b'\n')
     by_uid: dict[str, dict[str, Any]] = {}
     for line in results_path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -1524,10 +1535,26 @@ def _load_existing_records(results_path: Path, skip_errors: bool = False) -> tup
         )
         r["sample_uid"] = uid
         by_uid[uid] = r
-    done = {
-        uid for uid, r in by_uid.items()
-        if r.get("status") in ("ok", "skipped") or (skip_errors and r.get("status") == "error")
-    }
+    done = set()
+    for uid, record in by_uid.items():
+        status = record.get('status')
+        if status == 'ok' and record.get('non_empty') is not False:
+            # Current-format records must retain a readable, non-empty trace.
+            # Older records can lack the non_empty field and remain resumable.
+            if 'non_empty' in record:
+                trace = results_path.parent / 'artifacts' / 'traces' / f'{uid}.json'
+                try:
+                    saved_summary = json.loads(trace.read_text(encoding='utf-8')).get('clean_summary')
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(saved_summary, str) or not saved_summary.strip():
+                    continue
+            done.add(uid)
+        elif (status == 'skipped' and record.get('error_type') != 'missing_deps') or (skip_errors and status == 'error'):
+            done.add(uid)
+        elif (status == 'error' and record.get('error_type') == 'context_overflow'
+              and record.get('system', '').startswith('anhha_think:')):
+            done.add(uid)
     return by_uid, done
 
 
@@ -1589,19 +1616,26 @@ def main() -> None:
         "git_head": _git_head(),
         "args": {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()},
     }
-    (args.out_dir / "run_meta.json").write_text(json.dumps(run_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    meta_path = args.out_dir / "run_meta.json"
+    meta_tmp = meta_path.with_suffix('.json.tmp')
+    meta_tmp.write_text(json.dumps(run_meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    meta_tmp.replace(meta_path)
 
     manifest_path = args.manifest or (args.out_dir / "manifest.json")
     if args.manifest and args.manifest.exists():
         manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
         if args.probes_json and args.probes_json.exists():
             _tag_roles(manifest["books"], json.loads(args.probes_json.read_text(encoding="utf-8")))
-        (args.out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        manifest_tmp = args.out_dir / "manifest.json.tmp"
+        manifest_tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        manifest_tmp.replace(args.out_dir / "manifest.json")
     elif args.resume and (args.out_dir / "manifest.json").exists():
         manifest = json.loads((args.out_dir / "manifest.json").read_text(encoding="utf-8"))
         if args.probes_json and args.probes_json.exists():
             _tag_roles(manifest["books"], json.loads(args.probes_json.read_text(encoding="utf-8")))
-            (args.out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            manifest_tmp = args.out_dir / "manifest.json.tmp"
+            manifest_tmp.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            manifest_tmp.replace(args.out_dir / "manifest.json")
     else:
         manifest = build_manifest(
             out_dir=args.out_dir,
@@ -1831,9 +1865,11 @@ def main() -> None:
 
         # Deduplicate results.jsonl so resumed runs keep only the latest record per sample_uid.
         final_records = list(existing_by_uid.values())
-        with results_path.open("w", encoding="utf-8") as f:
+        temp_results_path = results_path.with_suffix('.jsonl.tmp')
+        with temp_results_path.open("w", encoding="utf-8") as f:
             for r in final_records:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        temp_results_path.replace(results_path)
 
         report = aggregate_report(final_records)
         (args.out_dir / "summary_report.json").write_text(

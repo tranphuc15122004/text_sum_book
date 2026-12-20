@@ -30,6 +30,7 @@ class BookSumV3Config:
     verify_conclusion: bool = True
 
     bge_model_path: str | None = None
+    ocr_executable: str | None = None
     index_cache_dir: Path = field(default_factory=lambda: Path("data/book_index"))
 
     @classmethod

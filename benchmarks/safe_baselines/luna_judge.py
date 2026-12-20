@@ -468,6 +468,19 @@ def _expand_score_rows(task: dict[str, Any], judge_out: dict[str, Any], judge_mo
     return rows
 
 
+def _valid_score_row(row: dict[str, Any]) -> bool:
+    if row.get('task_type') == 'multi_cand_quality':
+        fields = ('completeness', 'faithfulness', 'readability', 'conciseness', 'vi_naturalness', 'genre_fidelity')
+    elif row.get('mode') == 'intro':
+        fields = ('intro_quality', 'faithfulness')
+    elif row.get('mode') in ('aspect', 'aspect_auto', 'aspect_custom'):
+        fields = ('aspect_coverage_score', 'citation_accuracy_score', 'faithfulness')
+    else:
+        fields = ('answer_relevance', 'faithfulness')
+    return all(not isinstance(row.get(field), bool) and isinstance(row.get(field), (int, float))
+               and 1 <= row[field] <= 5 for field in fields)
+
+
 def run_luna_judge(
     target_dir: Path,
     base_url: str,
@@ -487,10 +500,40 @@ def run_luna_judge(
         raise FileNotFoundError(f"No judge_tasks.jsonl found in {bundle_dir}")
 
     scores_path = target_dir / "luna_scores.jsonl"
+    if resume and scores_path.exists():
+        with scores_path.open('rb+') as stream:
+            data = stream.read()
+            if data and not data.endswith(b'\n'):
+                last_line_start = data.rfind(b'\n') + 1
+                try:
+                    json.loads(data[last_line_start:])
+                except (ValueError, UnicodeDecodeError):
+                    stream.truncate(last_line_start)
+                else:
+                    stream.seek(0, 2)
+                    stream.write(b'\n')
     existing_rows = _load_jsonl(scores_path) if resume else []
-    done_tasks = {r["task_id"] for r in existing_rows if r.get("task_id")}
+    def expected_uids(task: dict[str, Any]) -> set[str]:
+        if task["task_type"] == "multi_cand_quality":
+            return {candidate["sample_uid"] for candidate in task["candidates"]}
+        return {task["sample_uid"]}
+
+    rows_by_task: dict[str, list[dict[str, Any]]] = {}
+    for row in existing_rows:
+        rows_by_task.setdefault(row.get("task_id", ""), []).append(row)
+    done_tasks = {
+        task["task_id"] for task in tasks
+        if len(rows_by_task.get(task["task_id"], [])) == len(expected_uids(task))
+        and {row.get("sample_uid") for row in rows_by_task.get(task["task_id"], [])} == expected_uids(task)
+        and all(_valid_score_row(row) for row in rows_by_task.get(task["task_id"], []))
+    }
     pending = [t for t in tasks if t["task_id"] not in done_tasks]
     print(f"Judge tasks: {len(tasks)} total | {len(done_tasks)} done | {len(pending)} pending (mock={mock})")
+    # Discard partial task rows before retrying so a crash cannot duplicate candidates.
+    retained = [row for row in existing_rows if row.get("task_id") in done_tasks]
+    tmp_scores = scores_path.with_suffix('.tmp')
+    tmp_scores.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n' for row in retained), encoding='utf-8')
+    tmp_scores.replace(scores_path)
 
     def eval_one(task: dict[str, Any]) -> list[dict[str, Any]]:
         if mock:
@@ -503,14 +546,18 @@ def run_luna_judge(
                     res = _call_codex_judge(codex_bin, model, prompt, timeout=timeout)
                 else:
                     res = _call_openai_judge(base_url, api_key, model, prompt, timeout=timeout)
-                return _expand_score_rows(task, res, judge_model=model)
+                result = _expand_score_rows(task, res, judge_model=model)
+                if not result or not all(_valid_score_row(row) for row in result):
+                    raise RuntimeError('Judge returned missing or invalid scores')
+                return result
             except (urllib.error.HTTPError, urllib.error.URLError, json.JSONDecodeError, KeyError, TimeoutError, subprocess.SubprocessError, RuntimeError) as e:
                 if attempt == 2:
                     raise RuntimeError(f"Task {task['task_id']} failed after 3 attempts: {e}") from e
                 time.sleep(2 ** attempt)
         return []
 
-    mode = "a" if resume and scores_path.exists() else "w"
+    mode = "a"
+    failures = []
     if pending:
         with scores_path.open(mode, encoding="utf-8") as f:
             with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
@@ -524,6 +571,10 @@ def run_luna_judge(
                         f.flush()
                     except Exception as e:
                         print(f"[ERROR] {t['task_id']}: {e}")
+                        failures.append(t['task_id'])
+
+    if failures:
+        raise RuntimeError(f"{len(failures)} judge tasks failed: {failures[:5]}")
 
     # Merge into report inside target_dir (works both on judge_bundle/ standalone and full OUT_DIR)
     results_path = target_dir / "results.jsonl"

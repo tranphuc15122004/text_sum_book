@@ -47,27 +47,33 @@ python3 -B benchmarks/safe_baselines/export_judge_bundle.py \
   --out-dir benchmarks/safe_baselines/results/booksum_eval_v2 --tar
 ```
 
-### Quy trình chuẩn Eval v2.0 (qua `run_b200_suite.sh`) & Tải dữ liệu sách về máy local
+### Eval v2 trên B200 với các API đang phục vụ
+
+Runner sử dụng `THINK_SERVER`, `DECIDER_URL` và `BOOKSUM_API_URL` có sẵn. Chỉ định PDF text-layer và PDF scan thật để kiểm thử API và OCR. Đặt `OUT_DIR` riêng cho từng lần chạy. Mặc định có sáu hệ thống và tập 30 SAFE + 10 CONTROVERSIAL.
+
+BookSum API cần được cấu hình với OCR adapter, chẳng hạn đặt `ocr_executable: marker_single` trong YAML trước khi người vận hành khởi động API. Runner kiểm thử API hiện có và không quản lý vòng đời dịch vụ.
+
 ```bash
-OUT_DIR=benchmarks/safe_baselines/results/booksum_eval_v2
-PROBES_PATH=benchmarks/safe_baselines/probes_v2.json
-
-# 1. Preflight & Tạo manifest held-out (tự động loại sách dev) + probes_v2
-OUT_DIR="$OUT_DIR" PROBES_PATH="$PROBES_PATH" bash benchmarks/safe_baselines/run_b200_suite.sh --phase preflight
-OUT_DIR="$OUT_DIR" PROBES_PATH="$PROBES_PATH" bash benchmarks/safe_baselines/run_b200_suite.sh --phase data
-
-# 2. Chạy đủ 6 hệ thống (BookSum v3.5 + 5 baseline gồm summ_infer_decider)
-OUT_DIR="$OUT_DIR" PROBES_PATH="$PROBES_PATH" bash benchmarks/safe_baselines/run_b200_suite.sh --with-decider --phase all
-
-# 3. Chấm BGE-M3 H/M/T (dùng BGE_PYTHON=/usr/bin/python3 nếu venv treo import torch) + Export judge_bundle (có raw_books/)
-BGE_PYTHON=/usr/bin/python3 OUT_DIR="$OUT_DIR" bash benchmarks/safe_baselines/run_b200_suite.sh --phase score
-
-# 4. Đóng gói snapshot hoàn chỉnh tại chỗ (trong benchmarks/safe_baselines/results/, không ghi ra /tmp)
-OUT_DIR="$OUT_DIR" bash benchmarks/safe_baselines/run_b200_suite.sh --phase snapshot
+export OUT_DIR=benchmarks/safe_baselines/results/booksum_eval_v2
+export THINK_SERVER=http://localhost:8180
+export DECIDER_URL=http://localhost:8300
+export BOOKSUM_API_URL=http://localhost:8000
+export EXPECTED_MODEL=summ-8b
+export BGE_M3_PATH=/path/to/bge-m3
+export TEXT_PDF=/path/to/text-layer.pdf
+export SCAN_PDF=/path/to/scan.pdf
+bash benchmarks/safe_baselines/run_b200_suite.sh --phase full
 ```
-File nén cần tải từ server về máy local (`output/`):
-- **`${OUT_DIR%/}_snapshot.tar.gz`**: gói đầy đủ toàn bộ `results.jsonl`, `manifest.json`, `bge_coverage.jsonl`, `artifacts/traces/`, `artifacts/books/`, và `judge_bundle/` (bao gồm **`judge_bundle/raw_books/`** chứa 40 file sách gốc ~2–3 MB nén — giúp chạy `recompute_metrics.py`, `luna_judge.py` và `human_audit.py` ngoại tuyến 100% đầy đủ văn bản gốc).
-- Hoặc tải riêng **`${OUT_DIR%/}/judge_bundle.tar.gz`** nếu chỉ cần chấm GPT-6 Luna + trích xuất toàn văn sách `<16K` / bằng chứng BM25 / `raw_books/`.
+
+Sau khi chạy xong, tải `${OUT_DIR}_snapshot.tar.gz` và `${OUT_DIR}_snapshot.tar.gz.sha256` về máy cá nhân. Kiểm tra checksum tại thư mục tải, giải nén và chạy Luna qua `judge_local.sh`. Có thể dùng `LUNA_BACKEND=openai` và `OPENAI_API_KEY`, hoặc `LUNA_MOCK=1` để kiểm tra luồng offline.
+
+```bash
+sha256sum -c booksum_eval_v2_snapshot.tar.gz.sha256
+tar -xzf booksum_eval_v2_snapshot.tar.gz
+OUT_DIR=/path/to/booksum_eval_v2 KIND=production bash benchmarks/safe_baselines/judge_local.sh
+```
+
+Để smoke-test, dùng `--profile smoke` và `OUT_DIR` riêng. Chạy lại cùng lệnh để tiếp tục các mẫu lỗi hoặc thiếu. Các kết quả chỉ được đóng gói sau khi kiểm tra inference, BGE, judge bundle và 7 ca API.
 
 ## 2. Chấm bằng GPT Luna & Tính lại Metric Offline (không cần GPU)
 Sau khi tải và giải nén `judge_bundle.tar.gz` về máy:

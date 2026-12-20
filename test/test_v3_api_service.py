@@ -159,3 +159,79 @@ def test_api_server_cli_help_and_b200_yaml() -> None:
     assert cfg.agent_model is None
     proc = subprocess.run([sys.executable, "-m", "src.api.server", "--help"], capture_output=True, text=True, check=True)
     assert "--config" in proc.stdout and "--backend" in proc.stdout
+
+
+def test_api_acceptance_requires_real_ocr_adapter(tmp_path: Path) -> None:
+    """A scanned PDF must be processed by an OCR adapter when OCR is required."""
+    text_pdf = tmp_path / 'text.pdf'
+    text_pdf.write_bytes(_build_minimal_pdf(['Chuong 1 Noi dung chinh duoc de cap tai trang 1 voi nhieu thong tin cua cuon sach.']))
+    scan_pdf = tmp_path / 'scan.pdf'
+    scan_pdf.write_bytes(_build_minimal_pdf(['', '']))
+
+    class FakeOCR:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def extract_markdown(self, path: Path) -> list[str]:
+            self.calls += 1
+            return ['Chương 1: Nội dung gốc được nhận dạng từ trang quét.'] * 2
+
+    adapter = FakeOCR()
+    cfg = BookSumV3Config(max_concurrency=4, index_cache_dir=tmp_path / 'index', verify_conclusion=False)
+    service = BookSumAPIService(cfg, db_path=tmp_path / 'books.db', storage_dir=tmp_path / 'uploads',
+                                client=DualProtocolVLLMClient(cfg, transport=_mock_transport), ocr_adapter=adapter)
+    server, url = create_stdlib_http_server(service)
+    try:
+        result = api_acceptance_test.run_api_acceptance(url, text_pdf_path=text_pdf, scan_pdf_path=scan_pdf,
+                                                        require_ocr=True)
+        assert result['passed'], result['checks']
+        assert adapter.calls == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        service.close()
+
+
+def test_scan_without_ocr_does_not_claim_ocr_was_applied(tmp_path: Path) -> None:
+    cfg = BookSumV3Config(index_cache_dir=tmp_path / 'index')
+    service = BookSumAPIService(cfg, db_path=tmp_path / 'books.db', storage_dir=tmp_path / 'uploads')
+    try:
+        result = service.upload_book('scan.pdf', _build_minimal_pdf(['', '']))
+        assert result['input_format'] == 'pdf_scan'
+        assert result['ocr_applied'] is False
+        assert result['word_count'] == 0
+    finally:
+        service.close()
+
+
+def test_configured_ocr_adapter_errors_are_not_replaced_by_placeholder(tmp_path: Path) -> None:
+    class FailingOCR:
+        def extract_markdown(self, path: Path) -> list[str]:
+            raise RuntimeError('OCR failed')
+
+    cfg = BookSumV3Config(index_cache_dir=tmp_path / 'index')
+    service = BookSumAPIService(cfg, db_path=tmp_path / 'books.db', storage_dir=tmp_path / 'uploads', ocr_adapter=FailingOCR())
+    try:
+        import pytest
+        with pytest.raises(RuntimeError, match='OCR failed'):
+            service.upload_book('scan.pdf', _build_minimal_pdf(['', '']))
+    finally:
+        service.close()
+
+
+def test_server_configuration_connects_marker_adapter(tmp_path: Path) -> None:
+    marker = tmp_path / 'marker_single'
+    marker.write_text('''#!/usr/bin/env python3
+import pathlib, sys
+out = pathlib.Path(sys.argv[sys.argv.index('--output_dir') + 1])
+(out / 'result.md').write_text('{0}' + '-' * 40 + '\\nChương 1: Nội dung từ bản quét.\\n', encoding='utf-8')
+''', encoding='utf-8')
+    marker.chmod(0o755)
+    cfg = BookSumV3Config(index_cache_dir=tmp_path / 'index', ocr_executable=str(marker))
+    service = BookSumAPIService(cfg, db_path=tmp_path / 'books.db', storage_dir=tmp_path / 'uploads')
+    try:
+        result = service.upload_book('scan.pdf', _build_minimal_pdf(['']))
+        assert result['ocr_applied'] is True
+        assert result['word_count'] > 0
+    finally:
+        service.close()

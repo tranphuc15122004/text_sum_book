@@ -77,6 +77,9 @@ class BookSumAPIService:
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self.store = store or BookIndexStore(config.index_cache_dir)
         self.client = client or DualProtocolVLLMClient(config)
+        if ocr_adapter is None and config.ocr_executable:
+            from src.phase1_process.ingestion import MarkerCLIAdapter
+            ocr_adapter = MarkerCLIAdapter(executable=config.ocr_executable)
         self.indexer = BookIndexer(chunk_max_words=config.chunk_max_words, ocr_adapter=ocr_adapter)
         self.dense_scorer = dense_scorer
         self.executor = ThreadPoolExecutor(max_workers=max(2, config.max_concurrency))
@@ -103,7 +106,7 @@ class BookSumAPIService:
                 "word_count": existing["word_count"],
                 "genre": existing["genre"],
                 "index_cache_hit": True,
-                "ocr_applied": bool(existing["ocr_applied"]),
+                "ocr_applied": bool(existing["ocr_applied"] and existing["word_count"] > 0),
             }
 
         book_id = f"book_{uuid.uuid4().hex[:10]}"
@@ -120,7 +123,7 @@ class BookSumAPIService:
                 indexer=self.indexer,
             )
         except RuntimeError:
-            if suffix != ".pdf":
+            if suffix != ".pdf" or self.indexer.ocr_adapter is not None:
                 raise
             book_index = _fallback_parse_pdf_bytes(raw_bytes, safe_name, self.indexer, book_id, book_title)
             entry_dir = self.store._entry_dir(book_index.metadata.content_sha256)
@@ -142,7 +145,7 @@ class BookSumAPIService:
                 _shutil.copy2(src_dir / "bm25.json", alias_dir / "bm25.json")
 
         meta = book_index.metadata
-        ocr_applied = meta.input_format == "pdf_scan"
+        ocr_applied = meta.input_format == "pdf_scan" and self.indexer.ocr_adapter is not None and meta.total_words > 0
         rec = self.db.upsert_book(
             book_id=book_id,
             sha256=sha,
