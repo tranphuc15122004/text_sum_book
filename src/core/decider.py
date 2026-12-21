@@ -225,72 +225,133 @@ class BookSumDecider:
         summary: str,
         *,
         section_sources: dict[int, str] | None = None,
+        chapter_titles: dict[int, str] | None = None,
         default_source: str = "",
         threshold: float = 0.5,
         k: int = 3,
-        max_sentences: int = 40,
+        max_sentences: int = 120,
     ) -> dict[str, Any] | None:
-        """Check sentence-level faithfulness, scoping each `## Chương N` section to its source chapter."""
+        """Check sentence-level faithfulness across Head/Mid/Tail, mapping headings by printed number + title."""
         if not self.enabled or not (summary or "").strip():
             return None
 
         src_sent_cache: dict[int | None, list[str]] = {}
+        # Build lookup from printed chapter number (`Chương N`) and normalized title -> real chapter_id
+        printed_to_cid: dict[int, int] = {}
+        norm_title_to_cid: dict[str, int] = {}
+        if chapter_titles:
+            for cid, title in chapter_titles.items():
+                t_norm = re.sub(r"\s+", " ", _nfc(title).strip().lower())
+                if t_norm:
+                    norm_title_to_cid[t_norm] = cid
+                m_t = _HEAD_NUM_RE.search(title or "")
+                if m_t:
+                    printed_to_cid[int(m_t.group(1))] = cid
 
-        def _get_pool(chap_num: int | None) -> list[str]:
-            if chap_num in src_sent_cache:
-                return src_sent_cache[chap_num]
-            raw = (section_sources or {}).get(chap_num, "") if chap_num is not None else default_source
+        def _resolve_heading_cid(heading_text: str) -> int | None:
+            if not section_sources:
+                return None
+            h_norm = re.sub(r"\s+", " ", _nfc(heading_text).strip().lower())
+            if h_norm in norm_title_to_cid:
+                return norm_title_to_cid[h_norm]
+            for t_norm, cid in norm_title_to_cid.items():
+                if len(t_norm) >= 6 and (t_norm in h_norm or h_norm in t_norm):
+                    return cid
+            m_num = _HEAD_NUM_RE.search(heading_text)
+            if m_num:
+                num = int(m_num.group(1))
+                if num in printed_to_cid:
+                    return printed_to_cid[num]
+                if not chapter_titles and num in section_sources:
+                    return num
+            return None
+
+        def _get_pool(chap_id: int | None) -> list[str]:
+            if chap_id in src_sent_cache:
+                return src_sent_cache[chap_id]
+            raw = (section_sources or {}).get(chap_id, "") if chap_id is not None else default_source
             sents = split_check_sentences(unwrap_lines(raw)) if raw else []
-            src_sent_cache[chap_num] = sents
+            src_sent_cache[chap_id] = sents
             return sents
 
         default_pool = _get_pool(None)
-        cur_chap: int | None = None
-        jobs: list[tuple[str, str, list[str]]] = []
+        cur_cid: int | None = None
+        all_jobs: list[tuple[str, str, list[str], int | None]] = []
+        unmatched: list[dict[str, Any]] = []
 
         for line in _nfc(summary).splitlines():
             mh = _MD_HEAD_RE.match(line)
             if mh:
-                m_num = _HEAD_NUM_RE.search(mh.group(1))
-                cur_chap = int(m_num.group(1)) if m_num else None
+                cur_cid = _resolve_heading_cid(mh.group(1))
                 continue
             for raw_sent in split_check_sentences(line):
                 if len(_toks(raw_sent)) < 4:
                     continue
                 claim = strip_inline_citations(raw_sent)
-                pool = _get_pool(cur_chap) if (cur_chap is not None and section_sources) else default_pool
+                pool = _get_pool(cur_cid) if (cur_cid is not None and section_sources) else default_pool
                 if not pool:
                     pool = default_pool
                 sup = support_sentences(claim, pool, k=k)
-                if cur_chap is not None and not sup and default_pool:
+                if cur_cid is not None and not sup and default_pool:
                     sup = support_sentences(claim, default_pool, k=k)
                 if not sup:
+                    unmatched.append({"sentence": raw_sent, "claim": claim, "chapter_id": cur_cid})
                     continue
-                jobs.append((raw_sent, claim, sup))
-                if len(jobs) >= max_sentences:
-                    break
-            if len(jobs) >= max_sentences:
-                break
+                all_jobs.append((raw_sent, claim, sup, cur_cid))
 
-        if not jobs:
+        if not all_jobs:
+            if unmatched:
+                return {
+                    "min": 0.0,
+                    "mean": 0.0,
+                    "n": 0,
+                    "n_errors": 0,
+                    "low": [],
+                    "unmatched": unmatched[:20],
+                }
             return None
 
+        # Stratified Head / Middle / Tail sampling if summary exceeds max_sentences
+        if len(all_jobs) > max_sentences and max_sentences > 0:
+            step = len(all_jobs) / max_sentences
+            picked_idxs = sorted({min(len(all_jobs) - 1, int(i * step)) for i in range(max_sentences)})
+            if (len(all_jobs) - 1) not in picked_idxs:
+                picked_idxs[-1] = len(all_jobs) - 1
+            jobs = [all_jobs[i] for i in picked_idxs]
+        else:
+            jobs = all_jobs
+
         q = {"faithful_sent": FAITHFUL_SENT_QUESTION}
-        req_items = [({"câu nguồn": [_nfc(s) for s in sup], "câu tóm tắt": _nfc(claim)}, q) for _, claim, sup in jobs]
+        req_items = [({"câu nguồn": [_nfc(s) for s in sup], "câu tóm tắt": _nfc(claim)}, q) for _, claim, sup, _ in jobs]
         answers = self.ask_many(req_items)
         probs: list[float] = []
         low: list[dict[str, Any]] = []
-        for (raw_sent, claim, _), ans in zip(jobs, answers):
+        n_errors = 0
+        for (raw_sent, claim, sup, cid), ans in zip(jobs, answers):
             if not ans or "faithful_sent" not in ans:
-                return None
+                n_errors += 1
+                continue
             p = float((ans["faithful_sent"] or {}).get("noul", 0.0))
             probs.append(p)
             if p < threshold:
-                low.append({"sentence": raw_sent, "claim": claim, "p_true": round(p, 4)})
+                low.append(
+                    {
+                        "sentence": raw_sent,
+                        "claim": claim,
+                        "p_true": round(p, 4),
+                        "chapter_id": cid,
+                        "support": sup,
+                    }
+                )
+
+        if not probs or (n_errors / max(1, len(jobs))) > 0.30:
+            return None
 
         return {
             "min": round(min(probs), 4),
             "mean": round(sum(probs) / len(probs), 4),
             "n": len(probs),
+            "n_errors": n_errors,
             "low": low,
+            "unmatched": unmatched[:20],
         }

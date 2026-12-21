@@ -18,7 +18,15 @@ from typing import Any
 from src.core.config import BookSumV3Config
 from src.core.decider import BookSumDecider
 from src.core.think_protocol import estimate_tagged_tokens, parse_length_request, strip_artifacts
-from src.core.verifier import BOILERPLATE_PATTERNS, calibrate_length_target, call_with_retry, verify_conclusion_binary, verify_summary
+from src.core.verifier import (
+    BOILERPLATE_PATTERNS,
+    calibrate_length_target,
+    call_with_retry,
+    is_degenerate,
+    trim_to_complete_sentence,
+    verify_conclusion_binary,
+    verify_summary,
+)
 from src.core.vllm_adapter import ContextLengthError, DualProtocolVLLMClient
 from src.indexing.models import BookIndex, IndexedChapter
 from src.indexing.store import BookIndexStore
@@ -55,14 +63,27 @@ def _format_chapter_block(ch: IndexedChapter, body_text: str) -> str:
 
 
 def _strip_boilerplate(text: str) -> str:
-    """Remove residual front/back-matter boilerplate lines/sentences from Mode 2 output."""
+    """Remove residual front/back-matter boilerplate lines/sentences without deleting narrative prose."""
     if not text:
         return ""
     kept_lines: list[str] = []
     for ln in text.splitlines():
-        if any(pat.search(ln) for _, pat in BOILERPLATE_PATTERNS):
+        hits = [lbl for lbl, pat in BOILERPLATE_PATTERNS if pat.search(ln)]
+        if not hits:
+            kept_lines.append(ln)
+            continue
+        # Only strip lines containing publisher/thanks keywords when they look like true front/back boilerplate
+        strong_hit = any(lbl in ("tải ebook", "isbn", "bản quyền") for lbl in hits)
+        if strong_hit or len(ln.split()) <= 18:
             sents = re.split(r"(?<=[.!?…])\s+", ln)
-            clean_sents = [s for s in sents if not any(pat.search(s) for _, pat in BOILERPLATE_PATTERNS)]
+            clean_sents = [
+                s for s in sents
+                if not any(
+                    (lbl in ("tải ebook", "isbn", "bản quyền") or len(s.split()) <= 16)
+                    and pat.search(s)
+                    for lbl, pat in BOILERPLATE_PATTERNS
+                )
+            ]
             if clean_sents:
                 kept_lines.append(" ".join(clean_sents))
         else:
@@ -212,13 +233,17 @@ class SequentialSummarizer:
             )
 
         body_words = sum(c.word_count for c in body_chapters)
+        custom_spec = parse_length_request(custom_request) if custom_request else None
         if target_words is not None:
             resolved_target = target_words
             length_hint = (
                 custom_request
-                if (custom_request and parse_length_request(custom_request))
+                if custom_spec
                 else f"khoảng {resolved_target} từ"
             )
+        elif custom_spec:
+            resolved_target = int(custom_spec.get("value") or round((custom_spec["min"] + custom_spec["max"]) / 2))
+            length_hint = custom_request or f"khoảng {resolved_target} từ"
         elif meta.est_tokens >= 16_384:
             resolved_target = 2150
             length_hint = "khoảng 1800 đến 2500 từ"
@@ -239,7 +264,7 @@ class SequentialSummarizer:
         # Route 1: Fast-Path Single-Shot below token boundary
         est_prompt_toks = estimate_tagged_tokens([full_body_text])
         if est_prompt_toks <= self.config.fast_path_max_tokens:
-            toc_str = ", ".join(ch.title for ch in body_chapters[:40])
+            toc_str = ", ".join(ch.title for ch in body_chapters[:80])
             req_text = (
                 f"{genre_note} "
                 f"Trình bày ĐẦY ĐỦ TẤT CẢ các phần/chương sau bằng tiêu đề Markdown `## <Tên chương>` theo ĐÚNG trình tự, "
@@ -256,9 +281,16 @@ class SequentialSummarizer:
                     retry_on_length=(resolved_target >= 400),
                 )
                 fp_failed = set(res.get("verification_failed") or [])
-                if "not_degenerate" in fp_failed or "not_truncated" in fp_failed or not (res.get("summary") or "").strip():
-                    # Regression fix (`ngay-ca-buffett`): never emit a degenerate/truncated fast-path output;
-                    # fall back seamlessly to Route 2 (`chapter_aware_pyramid`).
+                fp_len_comp = float(res.get("length_compliance", 1.0))
+                severe_length_collapse = (resolved_target >= 400 and fp_len_comp < 0.55)
+                if (
+                    "not_degenerate" in fp_failed
+                    or "not_truncated" in fp_failed
+                    or "clean" in fp_failed
+                    or severe_length_collapse
+                    or not (res.get("summary") or "").strip()
+                ):
+                    # Never emit a degenerate/truncated/collapsed fast-path output; fall back to pyramid.
                     final_summary = ""
                 else:
                     final_summary = res["summary"]
@@ -270,14 +302,14 @@ class SequentialSummarizer:
         # Route 2: Chapter-Aware Parallel Pyramid + Proportional Group Reduce + Tail Anchor
         if not final_summary:
             route = "chapter_aware_pyramid"
-            model_key = f"{self.config.think_model}|m2"
+            model_key = f"{self.config.think_model}|m2|{self.config.cache_version}"
             cached_l1 = self.store.load_l1_cache(meta.content_sha256, model_key) if self.store else {}
             notes_by_cid: dict[int, str] = {}
             missing_chapters: list[IndexedChapter] = []
             for ch in body_chapters:
                 ck = f"ch_{ch.chapter_id}"
                 clean_cached = _strip_boilerplate(strip_artifacts(cached_l1.get(ck, "")))
-                if clean_cached.strip():
+                if clean_cached.strip() and not is_degenerate(clean_cached):
                     notes_by_cid[ch.chapter_id] = clean_cached
                 else:
                     missing_chapters.append(ch)
@@ -289,14 +321,14 @@ class SequentialSummarizer:
             )
 
             def _chapter_target_words(ch: IndexedChapter) -> int:
-                # Regression fix (v3.6 Bug B): drop the old hard 420-word cap that crushed
-                # single/few-chapter 50K-150K token books into ~420-450 words!
+                # Proportional budget without the old 120w floor that bloated 40-chapter books to 4800w+.
                 if n_chaps == 1:
                     return resolved_target
                 if n_chaps <= 8:
                     weight = ch.word_count / max(1, body_words)
                     return max(180, min(resolved_target, int(resolved_target * weight * 1.30)))
-                return max(120, min(420, int(resolved_target / n_chaps * 1.35)))
+                floor_w = max(45, min(120, int(resolved_target * 0.85 / n_chaps)))
+                return max(floor_w, min(420, int(resolved_target / n_chaps * 1.25)))
 
             def _hierarchical_reduce_notes(
                 title: str,
@@ -317,10 +349,10 @@ class SequentialSummarizer:
                     )
                     return _strip_boilerplate(strip_artifacts(out.get("summary") or ""))
 
-                # Reduce in groups of 3-4 so we never dump 26-58 chunk notes into 1 single call.
+                # Reduce in groups of 3-4, then merge once into cohesive prose (never nest `## Phần` inside a chapter).
                 grp_size = 4 if len(notes) >= 12 else 3
                 groups = [notes[i : i + grp_size] for i in range(0, len(notes), grp_size)]
-                grp_w = max(180, min(550, int(target_w / max(1, len(groups)) * 1.25)))
+                grp_w = max(140, min(420, int(target_w / max(1, len(groups)) * 1.25)))
                 reduced_groups = self.client.map_parallel(
                     lambda pair: self._summarize_with_split(
                         f"[{title} - Nhóm {pair[0] + 1}/{len(groups)}]\n" + "\n\n".join(pair[1]),
@@ -331,11 +363,12 @@ class SequentialSummarizer:
                     ),
                     list(enumerate(groups)),
                 )
-                return "\n\n".join(
-                    f"## Phần {gi + 1}\n{_strip_boilerplate(strip_artifacts(g.get('summary') or ''))}"
-                    for gi, g in enumerate(reduced_groups)
+                grp_texts = [
+                    _strip_boilerplate(strip_artifacts(g.get("summary") or ""))
+                    for g in reduced_groups
                     if (g.get("summary") or "").strip()
-                )
+                ]
+                return _hierarchical_reduce_notes(title, grp_texts, target_w, f"{stage_prefix}_m")
 
             def map_one_chapter(ch: IndexedChapter) -> tuple[int, str]:
                 ch_target = _chapter_target_words(ch)
@@ -413,7 +446,8 @@ class SequentialSummarizer:
                 new_cache: dict[str, str] = {}
                 for cid, note in mapped:
                     notes_by_cid[cid] = note
-                    new_cache[f"ch_{cid}"] = note
+                    if note.strip() and not is_degenerate(note):
+                        new_cache[f"ch_{cid}"] = note
                 if self.store and new_cache:
                     self.store.save_l1_cache(meta.content_sha256, model_key, new_cache)
 
@@ -459,7 +493,10 @@ class SequentialSummarizer:
                         stage=f"mode2_l2_r{l2_round}_g{g_idx + 1}",
                         call_logs=call_logs,
                     )
-                    return g_items[0][0], g_label, out["summary"]
+                    l2_txt = _strip_boilerplate(strip_artifacts(out.get("summary") or ""))
+                    if not l2_txt or is_degenerate(l2_txt):
+                        l2_txt = g_body
+                    return g_items[0][0], g_label, l2_txt
 
                 non_tail = self.client.map_parallel(reduce_group, list(enumerate(groups)))
 
@@ -523,7 +560,7 @@ class SequentialSummarizer:
                 last_artifacts = synth_res.get("artifacts") or []
                 last_truncated = bool(synth_res.get("truncated"))
 
-            # Optional Binary Conclusion Check against final body chapter
+            # Optional Binary Conclusion Check against the TRUE end of the final body chapter
             if self.config.verify_conclusion and final_summary and tail_item:
                 tail_source = book_index.chapter_text(body_chapters[-1].chapter_id)
                 supported, explanation = verify_conclusion_binary(
@@ -532,55 +569,86 @@ class SequentialSummarizer:
                     tail_source,
                     call_logs=call_logs,
                 )
-                if not supported:
+                if supported is False:
+                    old_words = len(final_summary.split())
+                    old_heads = len(re.findall(r"(?m)^##\s+", final_summary))
                     fix_req = (
                         f"Chỉnh lại đoạn kết của bản tóm tắt sao cho trung thực tuyệt đối với [CHƯƠNG CUỐI], "
                         f"giữ nguyên cấu trúc các chương trước. Độ dài giữ khoảng {resolved_target} từ."
                     )
                     fixed = self._summarize_with_split(
-                        f"[BẢN TÓM TẮT HIỆN TẠI]\n{final_summary}\n\n[CHƯƠNG CUỐI: {body_chapters[-1].title}]\n{tail_source[:3500]}",
+                        f"[BẢN TÓM TẮT HIỆN TẠI]\n{final_summary}\n\n[CHƯƠNG CUỐI: {body_chapters[-1].title}]\n{tail_source[-3500:]}",
                         request=fix_req,
                         length_text=f"khoảng {resolved_target} từ",
                         stage="mode2_conclusion_align",
                         call_logs=call_logs,
                     )
-                    if fixed.get("summary"):
-                        final_summary = fixed["summary"]
+                    cand_fixed = _strip_boilerplate(strip_artifacts(fixed.get("summary") or ""))
+                    new_heads = len(re.findall(r"(?m)^##\s+", cand_fixed))
+                    if (
+                        cand_fixed
+                        and not is_degenerate(cand_fixed)
+                        and len(cand_fixed.split()) >= int(0.75 * max(1, old_words))
+                        and (old_heads <= 1 or new_heads >= max(1, old_heads - 1))
+                    ):
+                        final_summary = cand_fixed
                         last_artifacts = fixed.get("artifacts") or last_artifacts
 
-        final_summary = _strip_boilerplate(strip_artifacts(final_summary))
+        final_summary = trim_to_complete_sentence(_strip_boilerplate(strip_artifacts(final_summary)))
         decider_meta: dict[str, Any] | None = None
         if (
             self.decider is not None
             and self.decider.enabled
+            and self.config.decider_mode != "off"
             and final_summary
             and meta.est_tokens >= self.config.decider_mode2_min_tokens
         ):
-            # Selective System One check: ONLY 1 batched pass on >=32K books (0ms on <32K).
+            # Selective System One check: 1 batched H/M/T pass on >=32K books (0ms on <32K).
             chap_sources = {ch.chapter_id: book_index.chapter_text(ch.chapter_id) for ch in body_chapters}
+            chap_titles = {ch.chapter_id: ch.title for ch in body_chapters}
             d_check = self.decider.faithful_check_scoped(
                 final_summary,
                 section_sources=chap_sources,
-                default_source=full_body_text[:12000],
+                chapter_titles=chap_titles,
+                default_source=full_body_text[-12000:],
                 threshold=self.config.decider_faithful_threshold,
+                max_sentences=self.config.decider_max_sentences,
             )
             if d_check is not None:
-                decider_meta = {"min": d_check["min"], "mean": d_check["mean"], "n": d_check["n"], "n_low": len(d_check["low"]), "revised": False}
+                decider_meta = {
+                    "min": d_check["min"],
+                    "mean": d_check["mean"],
+                    "n": d_check["n"],
+                    "n_errors": d_check.get("n_errors", 0),
+                    "n_low": len(d_check["low"]),
+                    "n_unmatched": len(d_check.get("unmatched") or []),
+                    "revised": False,
+                }
                 if d_check["low"]:
-                    flagged = "\n".join(f"- {x['sentence']} (p={x['p_true']})" for x in d_check["low"][:6])
+                    flagged_lines = []
+                    for x in d_check["low"][:6]:
+                        sup_txt = " | ".join(x.get("support") or [])[:450]
+                        flagged_lines.append(
+                            f"- CÂU: {x['sentence']} (p={x['p_true']})\n  NGUỒN GỐC: {sup_txt}"
+                        )
+                    flagged = "\n".join(flagged_lines)
                     fix_req = (
-                        "Rà soát và sửa lại CHỈ các câu dưới đây cho trung thực tuyệt đối với văn bản gốc, "
+                        "Rà soát và sửa lại CHỈ các câu dưới đây cho trung thực tuyệt đối với NGUỒN GỐC đi kèm, "
                         "bỏ chi tiết suy diễn/không có nguồn, giữ nguyên cấu trúc Markdown và độ dài các phần khác."
                     )
                     rev = self._summarize_with_split(
-                        f"[BẢN TÓM TẮT HIỆN TẠI]\n{final_summary}\n\n[CÂU CẦN KIỂM TRA]\n{flagged}",
+                        f"[BẢN TÓM TẮT HIỆN TẠI]\n{final_summary}\n\n[CÂU CẦN KIỂM TRA & NGUỒN GỐC]\n{flagged}",
                         request=fix_req,
                         length_text=f"khoảng {len(final_summary.split())} từ",
                         stage="mode2_decider_fix",
                         call_logs=call_logs,
                     )
-                    cand_txt = _strip_boilerplate(strip_artifacts(rev.get("summary") or ""))
-                    if cand_txt and len(cand_txt.split()) >= int(0.75 * len(final_summary.split())):
+                    cand_txt = trim_to_complete_sentence(_strip_boilerplate(strip_artifacts(rev.get("summary") or "")))
+                    if (
+                        cand_txt
+                        and not is_degenerate(cand_txt)
+                        and len(cand_txt.split()) >= int(0.75 * len(final_summary.split()))
+                    ):
                         final_summary = cand_txt
                         decider_meta["revised"] = True
 

@@ -15,6 +15,10 @@ _CHAPTER_LINE_RE = re.compile(
     r"(?im)^\s*(?:(chương|phần|hồi|quyển|tập|chapter|part)\s+"
     r"(\d+|[ivxlcdm]+|một|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)\b([^\n]{0,90}))"
 )
+_PROSE_AFTER_PART_RE = re.compile(
+    r"^(?:\s+(?:của|trong|này|đó|nói|giải|cho|là|đã|sẽ|đang|được|có|không|nêu|trình|bàn|kể)\b)",
+    re.I,
+)
 _NUMBERED_LINE_RE = re.compile(r"(?m)^\s*(?:(\d{1,3}|[IVXLCDM]{1,5})\.\s+([^\n]{4,80}))$")
 _MATTER_HEADING_RE = re.compile(
     r"(?im)^\s*(mục lục|table of contents|lời nói đầu|lời tựa|lời cảm ơn|lời giới thiệu|"
@@ -49,12 +53,16 @@ def _infer_genre(text: str, title: str = "") -> str:
         numbered_q = sum(1 for ln in lines[:120] if re.match(r"^(?:câu\s+)?\d+[.:)]", ln, re.I))
         if short_lines / min(len(lines), 120) >= 0.72 and numbered_q >= 8:
             return "anthology"
+    opening = f"{title}\n{text[:600]}".lower()
+    opening_fic_bonus = 6 if re.search(r"\b(tiểu thuyết|truyện ngắn|tiểu thuyết về|cuốn truyện|hồi ký)\b", opening) else 0
     sample = text[:50000]
+    sample_words = max(1, len(sample.split()))
+    scale = 1000.0 / sample_words
     sample_lines = [ln for ln in sample.splitlines() if ln.strip()]
-    dial = sum(1 for ln in sample_lines if _DIALOGUE_LINE_RE.match(ln))
-    fic_score = len(_FICTION_CUE_RE.findall(sample)) + (8 if (dial / max(1, len(sample_lines))) >= 0.14 else 0)
-    nonfic_score = len(_NONFICTION_CUE_RE.findall(sample))
-    return "fiction" if fic_score > nonfic_score else "non_fiction"
+    dial_ratio = sum(1 for ln in sample_lines if _DIALOGUE_LINE_RE.match(ln)) / max(1, len(sample_lines))
+    fic_hits = len(_FICTION_CUE_RE.findall(sample)) * scale + opening_fic_bonus + (8.0 if dial_ratio >= 0.14 else 0.0)
+    nonfic_hits = len(_NONFICTION_CUE_RE.findall(sample)) * scale
+    return "fiction" if fic_hits > nonfic_hits else "non_fiction"
 
 
 def _classify_role(title: str, raw_body: str = "") -> str:
@@ -70,8 +78,8 @@ def _classify_role(title: str, raw_body: str = "") -> str:
     return "body"
 
 
-def _read_pdf_pages(path: Path, ocr_adapter: Any = None) -> tuple[list[str], str]:
-    """Lazily read PDF pages via PyMuPDF (with margin crop) or `pypdf` fallback."""
+def _read_pdf_pages(path: Path, ocr_adapter: Any = None, *, min_page_chars: int = 30) -> tuple[list[str], str]:
+    """Lazily read PDF pages via PyMuPDF (with margin crop) or `pypdf` fallback, with per-page OCR detection."""
     page_texts: list[str] = []
     try:
         import fitz  # type: ignore
@@ -103,11 +111,21 @@ def _read_pdf_pages(path: Path, ocr_adapter: Any = None) -> tuple[list[str], str
                 f"Cannot read PDF {path.name}: neither `PyMuPDF` (fitz) nor `pypdf` is installed."
             ) from exc
 
-    avg_chars = sum(len(p) for p in page_texts) / max(1, len(page_texts))
-    if avg_chars < 30 and ocr_adapter is not None:
-        page_texts = ocr_adapter.extract_markdown(path)
-        return page_texts, "pdf_scan"
-    return page_texts, ("pdf_text" if avg_chars >= 30 else "pdf_scan")
+    n_pages = max(1, len(page_texts))
+    avg_chars = sum(len(p) for p in page_texts) / n_pages
+    blank_pages = sum(1 for p in page_texts if len(p.strip()) < min_page_chars)
+    is_scan_or_mixed = avg_chars < min_page_chars or (n_pages >= 2 and (blank_pages / n_pages) >= 0.25)
+    if is_scan_or_mixed and ocr_adapter is not None:
+        ocr_pages = ocr_adapter.extract_markdown(path)
+        if avg_chars < min_page_chars:
+            return ocr_pages, "pdf_scan"
+        # Mixed PDF: keep extracted text-layer pages, replace only empty/scanned pages
+        merged = [
+            (ocr_pages[i] if (i < len(ocr_pages) and len(pg.strip()) < min_page_chars) else pg)
+            for i, pg in enumerate(page_texts)
+        ]
+        return merged, "pdf_scan"
+    return page_texts, ("pdf_text" if avg_chars >= min_page_chars else "pdf_scan")
 
 
 class BookIndexer:
@@ -118,10 +136,12 @@ class BookIndexer:
         chunk_max_words: int = 2200,
         virtual_words_per_page: int = 320,
         ocr_adapter: Any = None,
+        ocr_per_page_min_chars: int = 30,
     ) -> None:
         self.chunk_max_words = max(400, chunk_max_words)
         self.virtual_words_per_page = max(150, virtual_words_per_page)
         self.ocr_adapter = ocr_adapter
+        self.ocr_per_page_min_chars = max(5, int(ocr_per_page_min_chars))
 
     def index_file(self, file_path: str | Path, *, title: str | None = None) -> BookIndex:
         path = Path(file_path)
@@ -132,7 +152,11 @@ class BookIndexer:
         suffix = path.suffix.lower()
 
         if suffix == ".pdf":
-            pages, fmt = _read_pdf_pages(path, ocr_adapter=self.ocr_adapter)
+            pages, fmt = _read_pdf_pages(
+                path,
+                ocr_adapter=self.ocr_adapter,
+                min_page_chars=self.ocr_per_page_min_chars,
+            )
             joined = "\n\n".join(pages)
             return self.index_text(
                 joined,
@@ -173,6 +197,10 @@ class BookIndexer:
             )
 
         for m in _CHAPTER_LINE_RE.finditer(norm_text):
+            tail = m.group(3) or ""
+            # Skip ordinary prose sentences beginning with e.g. `Phần hai của cuốn sách...`
+            if tail and not tail.lstrip().startswith((":", "-", "–", "—", ".")) and _PROSE_AFTER_PART_RE.match(tail):
+                continue
             prefix = f"{m.group(1)} {m.group(2)}"
             add_cand(m.start(), m.end(), m.group(0), prefix, explicit=True)
 
@@ -182,7 +210,7 @@ class BookIndexer:
         # Standalone numbered lines (`1. Title`) only accepted if median span >= 180 words (blocks quiz/QA lists).
         if len([c for c in candidates if _classify_role(c["title"]) == "body"]) < 3:
             num_hits = list(_NUMBERED_LINE_RE.finditer(norm_text))
-            if 3 <= len(num_hits) <= 80:
+            if 3 <= len(num_hits) <= 300:
                 spans = [
                     len(norm_text[num_hits[i].end() : (num_hits[i + 1].start() if i + 1 < len(num_hits) else n_len)].split())
                     for i in range(len(num_hits))
@@ -377,25 +405,25 @@ class BookIndexer:
         page_texts: list[str] | None = None,
     ) -> BookIndex:
         content_sha = hashlib.sha256((text or "").encode("utf-8", errors="replace")).hexdigest()
-        norm_text = normalize_vietnamese_text(text)
-        book_title = title or book_id.replace("-", " ").replace("_", " ").strip()
-        genre = _infer_genre(norm_text, book_title)
-
-        # Build char -> page resolver
+        # Normalize per-page before joining so PDF page character spans never drift.
         page_spans: list[tuple[int, int, int]] = []
         if page_texts:
+            norm_pages = [normalize_vietnamese_text(pg) for pg in page_texts]
             cursor = 0
-            for idx, pg in enumerate(page_texts, 1):
-                clean_pg = normalize_vietnamese_text(pg)
+            for idx, clean_pg in enumerate(norm_pages, 1):
                 end_pos = cursor + len(clean_pg)
                 page_spans.append((cursor, end_pos, idx))
                 cursor = end_pos + 2
+            norm_text = "\n\n".join(norm_pages).strip()
             estimated_page = False
             page_count = max(1, len(page_texts))
         else:
+            norm_text = normalize_vietnamese_text(text)
             estimated_page = True
             total_w = max(1, len(norm_text.split()))
             page_count = max(1, math.ceil(total_w / self.virtual_words_per_page))
+        book_title = title or book_id.replace("-", " ").replace("_", " ").strip()
+        genre = _infer_genre(norm_text, book_title)
 
         total_chars = max(1, len(norm_text))
 

@@ -115,8 +115,8 @@ def test_mode1_fiction_data_dieting_and_spoiler_rewriter(tmp_path: Path) -> None
     # Secret ending marker must NEVER reach any generator prompt (physical Data-Dieting proof)
     assert all("SECRET_KILLER_CH10" not in p for p in generator_prompts)
     assert all("quản gia Hoàng" not in p for p in generator_prompts)
-    # Binary Spoiler Audit fired YES -> automatic stricter 15% rewrite occurred
-    assert audit_calls["n"] == 1
+    # Binary Spoiler Audit fired YES -> automatic stricter 15% rewrite + post-rewrite re-audit (v3.7)
+    assert audit_calls["n"] == 2
     assert res.metadata["spoiler_rewritten"] is True
     assert res.metadata["has_audience_for"] is True and res.metadata["has_audience_not_for"] is True
     assert res.verification["passed"] is True

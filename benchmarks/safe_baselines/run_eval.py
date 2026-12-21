@@ -1328,11 +1328,17 @@ def run_booksum_v3(
     agent_server: str | None = None,
     agent_model: str | None = None,
     bge_model_path: str | None = None,
+    decider_url: str | None = None,
+    dense_mode: str = "rescue",
+    decider_mode: str = "selective",
+    entity_guard_mode: str = "strict_exact",
+    ocr_executable: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Run BookSum v3.5 across all 4 product modes (`intro`, `sequential`, `aspect`, `query`) with traces."""
+    """Run BookSum v3.7 across all 4 product modes (`intro`, `sequential`, `aspect`, `query`) with traces."""
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
     from src.core.config import BookSumV3Config
+    from src.core.runtime_factory import build_runtime_components
     from src.core.vllm_adapter import DualProtocolVLLMClient
     from src.indexing.indexer import BookIndexer
     from src.indexing.store import BookIndexStore
@@ -1356,15 +1362,25 @@ def run_booksum_v3(
         index_cache_dir=out_dir / "v3_index_cache",
         verify_conclusion=verify_conclusion,
         bge_model_path=bge_model_path,
+        decider_url=decider_url,
+        ocr_executable=ocr_executable,
+        dense_mode=dense_mode,  # type: ignore[arg-type]
+        decider_mode=decider_mode,  # type: ignore[arg-type]
+        entity_guard_mode=entity_guard_mode,  # type: ignore[arg-type]
     )
+    comps = build_runtime_components(cfg)
     client = DualProtocolVLLMClient(cfg, transport=transport)
     store = BookIndexStore(cfg.index_cache_dir)
-    indexer = BookIndexer(chunk_max_words=cfg.chunk_max_words)
+    indexer = BookIndexer(
+        chunk_max_words=cfg.chunk_max_words,
+        ocr_adapter=comps.ocr_adapter,
+        ocr_per_page_min_chars=cfg.ocr_per_page_min_chars,
+    )
 
-    seq_engine = SequentialSummarizer(client, cfg, store=store)
+    seq_engine = SequentialSummarizer(client, cfg, store=store, decider=comps.decider)
     intro_engine = IntroSummarizer(client, cfg, store=store)
-    aspect_engine = AspectSummarizer(client, cfg, store=store)
-    query_engine = QuerySummarizer(client, cfg, store=store)
+    aspect_engine = AspectSummarizer(client, cfg, store=store, dense_scorer=comps.dense_scorer)
+    query_engine = QuerySummarizer(client, cfg, store=store, dense_scorer=comps.dense_scorer, decider=comps.decider)
 
     records: list[dict[str, Any]] = []
     for task_idx, t in enumerate(tasks, 1):
@@ -1591,8 +1607,12 @@ def main() -> None:
     ap.add_argument("--summ-infer-sizes", default="4b,8b")
     ap.add_argument("--summ-infer-max-syl", type=int, default=6000)
     ap.add_argument("--summ-infer-no-verify", action="store_true")
-    ap.add_argument("--decider-url", default=None, help="System One URL for summ_infer_decider (default: models.json or http://localhost:8300)")
+    ap.add_argument("--decider-url", default=None, help="System One URL for summ_infer_decider and booksum_v3 (default: models.json or http://localhost:8300)")
     ap.add_argument("--decider-threshold", type=float, default=None, help="Override decider.faithful_threshold for summ_infer_decider")
+    ap.add_argument("--v3-dense-mode", choices=["off", "rescue", "rrf"], default="rescue", help="Dense retrieval mode for booksum_v3")
+    ap.add_argument("--v3-decider-mode", choices=["off", "selective"], default="selective", help="System One mode for booksum_v3")
+    ap.add_argument("--v3-entity-guard-mode", choices=["off", "hint_only", "strict_exact"], default="strict_exact", help="Mode 4 entity guard mode")
+    ap.add_argument("--v3-ocr-executable", default=None, help="Optional OCR executable (e.g. marker_single) for booksum_v3")
     ap.add_argument("--summ-agent-server", default=None, help="OpenAI-compatible endpoint serving summ-8b-agent")
     ap.add_argument("--summ-agent-model", default="auto", help="Agent model ID or 'auto' to query /v1/models")
     ap.add_argument("--anhha-server", default=None)
@@ -1843,6 +1863,11 @@ def main() -> None:
                     agent_server=args.summ_agent_server,
                     agent_model=summ_agent_model,
                     bge_model_path=args.bge_m3_path,
+                    decider_url=args.decider_url,
+                    dense_mode=args.v3_dense_mode,
+                    decider_mode=args.v3_decider_mode,
+                    entity_guard_mode=args.v3_entity_guard_mode,
+                    ocr_executable=args.v3_ocr_executable,
                 )
 
             if "truncate_ss" in requested and args.anhha_server:

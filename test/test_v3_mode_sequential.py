@@ -106,7 +106,10 @@ def test_mode2_pyramid_cache_overflow_tail_anchor_and_binary_verify(tmp_path: Pa
                 for i in range(1, 5)
             )
         else:
-            body = " ".join(["Tóm tắt chương bảo toàn luận điểm chính và ví dụ trọng tâm."] * 14)
+            body = " ".join(
+                f"Tóm tắt chương phần {k} bảo toàn luận điểm chính về chiến lược và ví dụ trọng tâm số {k}."
+                for k in range(1, 15)
+            )
         return {
             "choices": [
                 {

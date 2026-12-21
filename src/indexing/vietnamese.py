@@ -24,12 +24,20 @@ _HEADING_LINE_RE = re.compile(
     r"^\s*(?:chương|phần|hồi|quyển|tập|chapter|part|mục lục|lời nói đầu|lời cảm ơn|lời bạt|phụ lục)\b",
     re.I,
 )
-_SEARCH_TOKEN_RE = re.compile(r"[0-9a-zà-ỹđ]+", re.I)
 _EBOOK_WATERMARK_RE = re.compile(
     r"(?i)(?:https?://)?(?:www\.)?(?:dtv-ebook|sachvui|tve-4u|isach|thuviensach)\.(?:com|org|net|vn|info)(?:/\S*)?"
 )
 _EBOOK_LINE_RE = re.compile(
     r"(?im)^\s*(?:nguồn\s*:\s*(?:https?://|www\.)\S+|tải\s+ebook\s+.*|chia\s+sẻ\s+ebook\s+.*|ebook\s+miễn\s+phí\s*)\s*$"
+)
+_VI_STOPWORDS = frozenset(
+    {
+        "và", "là", "của", "có", "trong", "cho", "với", "những", "các", "một",
+        "này", "đó", "được", "không", "cũng", "nhưng", "như", "khi", "từ", "về",
+        "để", "đến", "thì", "mà", "bị", "vào", "ra", "lên", "xuống", "rất",
+        "đã", "đang", "sẽ", "lại", "nên", "vì", "hay", "hoặc", "nhiều", "ít",
+        "mình", "ta", "nó", "họ", "nếu", "chỉ", "hơn", "nhất", "theo", "tại",
+    }
 )
 
 
@@ -40,15 +48,18 @@ def strip_vi_accents(text: str) -> str:
     return s.replace("đ", "d").replace("Đ", "D")
 
 
-def tokenize_vi_search(text: str) -> list[str]:
+def tokenize_vi_search(text: str, *, drop_stopwords: bool = True) -> list[str]:
     """Produce unigrams + syllable bigrams + accent-folded tokens for Vietnamese BM25."""
     low = unicodedata.normalize("NFC", text or "").lower()
     words = re.findall(r"[0-9" + VN_LOWER_CHARS + r"]+", low)
     if not words:
         return []
-    feats = list(words)
+    use_sw = drop_stopwords and len(words) >= 4
+    feats = [w for w in words if (not use_sw or w not in _VI_STOPWORDS)]
+    if not feats:
+        feats = list(words)
     feats.extend(f"{words[i]}_{words[i + 1]}" for i in range(len(words) - 1))
-    folded = [strip_vi_accents(w) for w in words]
+    folded = [strip_vi_accents(w) for w in words if (not use_sw or w not in _VI_STOPWORDS)]
     feats.extend(f"ascii:{fw}" for fw in folded if fw)
     return feats
 
@@ -104,8 +115,9 @@ def normalize_vietnamese_text(raw: str) -> str:
     text = _EBOOK_WATERMARK_RE.sub(" ", text)
 
     # Separate glued headings such as `Mục lụcKhông Đời Nào!` or `kết thúc.Chương 2`
+    # Never split `Mục lục:` or `Mục lục,` punctuation.
     text = _GLUED_HEADING_RE.sub(r"\n\1", text)
-    text = re.sub(r"(?<=Mục lục)(?=[^\s\n])", "\n", text)
+    text = re.sub(rf"(?<=Mục lục)(?=[{VN_UPPER_CHARS}{VN_LOWER_CHARS}0-9])", "\n", text)
     # Restore space after sentence-end punctuation when glued before uppercase word (avoid decimals)
     text = _GLUED_PUNCT_RE.sub(
         lambda m: f"{m.group(1)} {m.group(2)}" if m.group(2) in VN_UPPER_CHARS else m.group(0),

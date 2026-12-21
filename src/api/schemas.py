@@ -1,4 +1,4 @@
-"""Pydantic v2 request and response contracts for BookSum v3.5 REST API."""
+"""Pydantic v2 request and response contracts for BookSum v3.7 REST API."""
 from __future__ import annotations
 
 from typing import Any, Literal
@@ -34,6 +34,7 @@ class CreateJobsRequest(BaseModel):
     target_words: int | None = None
     spoiler_keywords: list[str] | None = None
     use_agent: bool | None = None
+    use_agent: bool | None = None
 
 
 class JobRef(BaseModel):
@@ -56,6 +57,7 @@ class JobStatusResponse(BaseModel):
     index_cache_hit: bool = False
     summary: str = ""
     citations: list[dict[str, Any]] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
     route: str = ""
     error: str | None = None
 
@@ -76,3 +78,4 @@ class SummarizeRequest(BaseModel):
     custom_aspects: list[str] | None = None
     target_words: int | None = None
     spoiler_keywords: list[str] | None = None
+    use_agent: bool | None = None

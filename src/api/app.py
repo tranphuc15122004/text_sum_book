@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ from src.api.schemas import (
     UploadBookRequest,
     UploadBookResponse,
 )
-from src.api.worker import BookSumAPIService
+from src.api.worker import BookSumAPIService, PayloadTooLargeError, UnsupportedDocumentError
 from src.core.config import BookSumV3Config
 
 
@@ -31,21 +32,33 @@ def create_fastapi_app(
         db_path=cfg.index_cache_dir / "booksum_api.db",
         storage_dir=cfg.index_cache_dir / "uploads",
     )
-    app = FastAPI(title="BookSum v3.5 API", version="3.5.0")
+    app = FastAPI(title="BookSum v3.7 API", version="3.7.0")
+
+    def _decode_bytes(content_b64: str | None, content: str | None) -> bytes:
+        if content_b64 is not None:
+            try:
+                return base64.b64decode(content_b64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid base64 payload: {exc}") from exc
+        if content is not None:
+            return content.encode("utf-8")
+        raise HTTPException(status_code=400, detail="Missing content_b64 or content")
 
     @app.get("/health")
     def health() -> dict[str, str]:
-        return {"status": "ok", "service": "booksum-v3"}
+        return {"status": "ok", "service": "booksum-v3", "version": "3.7.0"}
 
     @app.post("/api/v1/books/upload", response_model=UploadBookResponse, status_code=201)
     def upload_book(req: UploadBookRequest) -> dict[str, Any]:
-        if req.content_b64 is not None:
-            raw = base64.b64decode(req.content_b64)
-        elif req.content is not None:
-            raw = req.content.encode("utf-8")
-        else:
-            raise HTTPException(status_code=400, detail="Missing content_b64 or content")
-        return svc.upload_book(req.filename, raw, title=req.title)
+        raw = _decode_bytes(req.content_b64, req.content)
+        try:
+            return svc.upload_book(req.filename, raw, title=req.title)
+        except PayloadTooLargeError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except UnsupportedDocumentError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/v1/jobs", response_model=CreateJobsResponse, status_code=202)
     def create_jobs(req: CreateJobsRequest) -> dict[str, Any]:
@@ -81,16 +94,26 @@ def create_fastapi_app(
 
     @app.post("/api/v1/summarize")
     def summarize_sync(req: SummarizeRequest) -> dict[str, Any]:
-        raw = base64.b64decode(req.content_b64) if req.content_b64 is not None else (req.content or "").encode("utf-8")
-        return svc.summarize_sync(
-            filename=req.filename,
-            raw_bytes=raw,
-            title=req.title,
-            mode=req.mode,
-            query=req.query,
-            custom_aspects=req.custom_aspects,
-            target_words=req.target_words,
-            spoiler_keywords=req.spoiler_keywords,
-        )
+        raw = _decode_bytes(req.content_b64, req.content)
+        try:
+            return svc.summarize_sync(
+                filename=req.filename,
+                raw_bytes=raw,
+                title=req.title,
+                mode=req.mode,
+                query=req.query,
+                custom_aspects=req.custom_aspects,
+                target_words=req.target_words,
+                spoiler_keywords=req.spoiler_keywords,
+                use_agent=req.use_agent,
+            )
+        except PayloadTooLargeError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except UnsupportedDocumentError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return app

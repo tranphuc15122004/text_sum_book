@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import threading
 import time
@@ -9,6 +10,8 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, TypeVar
+
+from src.indexing.vietnamese import strip_vi_accents
 
 from src.core.config import BookSumV3Config
 from src.core.think_protocol import (
@@ -154,8 +157,12 @@ class _LocalEpisode:
             if did not in self.docs:
                 self.n_errors += 1
                 return f"Lỗi: không có văn bản {did}"
-            start = max(0, int(args.get("start", 0)))
-            count = min(20, max(1, int(args.get("count", 10))))
+            try:
+                start = max(0, int(args.get("start", 0) or 0))
+                count = min(20, max(1, int(args.get("count", 10) or 10)))
+            except (TypeError, ValueError):
+                self.n_errors += 1
+                return "Lỗi: start và count phải là số nguyên."
             sents = self.docs[did]["sentences"][start : start + count]
             lines = []
             for s in sents:
@@ -168,15 +175,18 @@ class _LocalEpisode:
             return "\n".join(lines) if lines else "(Hết câu hoặc hết ngân sách đọc)"
 
         if name == "search":
-            q = str(args.get("query", "")).lower().split()
+            q_raw = strip_vi_accents(str(args.get("query", ""))).lower().split()
             target_did = args.get("doc_id")
-            top_k = min(10, max(1, int(args.get("top_k", 5))))
+            try:
+                top_k = min(10, max(1, int(args.get("top_k", 5) or 5)))
+            except (TypeError, ValueError):
+                top_k = 5
             scored: list[tuple[int, str, str]] = []
             for sid, (did, _, txt) in self.sent.items():
                 if target_did and did != target_did:
                     continue
-                low = txt.lower()
-                hits = sum(1 for tok in q if tok in low)
+                low = strip_vi_accents(txt).lower()
+                hits = sum(1 for tok in q_raw if tok and tok in low)
                 if hits > 0:
                     scored.append((hits, sid, txt))
             scored.sort(key=lambda x: -x[0])
@@ -251,7 +261,9 @@ class DualProtocolVLLMClient:
         call_logs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         temp = self.config.temperature if temperature is None else temperature
-        mtoks = self.config.max_output_tokens if max_tokens is None else max_tokens
+        raw_mtoks = self.config.max_output_tokens if max_tokens is None else max_tokens
+        est_prompt_toks = int(sum(len(str(m.get("content", "")).split()) for m in messages) * 1.38 + 200)
+        mtoks = min(raw_mtoks, max(128, int(self.config.max_model_len) - est_prompt_toks - 128))
         think_flag = self.config.enable_thinking if enable_thinking is None else enable_thinking
         target_url = self._completions_url(server or self.config.think_server)
         target_model = model or self.config.think_model
@@ -266,33 +278,47 @@ class DualProtocolVLLMClient:
         }
         if temp == 0:
             payload["top_p"] = 1.0
-            payload["top_k"] = -1
+            if self.config.send_vllm_top_k:
+                payload["top_k"] = -1
         if tools:
             payload["tools"] = tools
 
         t0 = time.perf_counter()
+        max_retries = max(0, int(self.config.http_max_retries))
+        backoff_base = max(0.05, float(self.config.http_backoff_base_s))
+        retryable_codes = {429, 500, 502, 503, 504}
+        resp: dict[str, Any] = {}
         self._sem.acquire()
         try:
             if self.transport is not None:
                 resp = self.transport(payload, target_url)
             else:
-                req = urllib.request.Request(
-                    target_url,
-                    data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.config.api_key}"},
-                    method="POST",
-                )
-                try:
-                    with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as r:
-                        resp = json.loads(r.read().decode("utf-8"))
-                except urllib.error.HTTPError as e:
-                    detail = e.read().decode("utf-8", errors="replace")[:500]
-                    low = detail.lower()
-                    if e.code == 400 and any(k in low for k in ("context length", "maximum context", "max_model_len", "too long", "longer than")):
-                        raise ContextLengthError(f"Context length exceeded ({target_model}): {detail}") from e
-                    if 400 <= e.code < 500:
-                        raise RequestError(f"HTTP {e.code}: {detail}") from e
-                    raise
+                encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.config.api_key}"}
+                for attempt in range(max_retries + 1):
+                    req = urllib.request.Request(target_url, data=encoded, headers=headers, method="POST")
+                    try:
+                        with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as r:
+                            resp = json.loads(r.read().decode("utf-8"))
+                        break
+                    except urllib.error.HTTPError as e:
+                        detail = e.read().decode("utf-8", errors="replace")[:500]
+                        low = detail.lower()
+                        if e.code == 400 and any(k in low for k in ("context length", "maximum context", "max_model_len", "too long", "longer than")):
+                            raise ContextLengthError(f"Context length exceeded ({target_model}): {detail}") from e
+                        if e.code in retryable_codes and attempt < max_retries:
+                            delay = backoff_base * (2 ** attempt) + random.uniform(0.0, 0.25)
+                            time.sleep(delay)
+                            continue
+                        if 400 <= e.code < 500:
+                            raise RequestError(f"HTTP {e.code}: {detail}") from e
+                        raise
+                    except (urllib.error.URLError, ConnectionResetError, TimeoutError, OSError):
+                        if attempt < max_retries:
+                            delay = backoff_base * (2 ** attempt) + random.uniform(0.0, 0.25)
+                            time.sleep(delay)
+                            continue
+                        raise
         finally:
             self._sem.release()
 
@@ -303,6 +329,8 @@ class DualProtocolVLLMClient:
         content = clean_special(msg.get("content") or "")
         raw = f"<think>\n{rc}\n</think>\n\n{content}" if rc else content
         usage = resp.get("usage") or {}
+        thinking_chars = len(rc) if rc else 0
+        answer_chars = len(content)
 
         if call_logs is not None:
             with self._log_lock:
@@ -314,6 +342,8 @@ class DualProtocolVLLMClient:
                         "prompt_tokens": usage.get("prompt_tokens"),
                         "completion_tokens": usage.get("completion_tokens"),
                         "total_tokens": usage.get("total_tokens"),
+                        "thinking_chars": thinking_chars,
+                        "answer_chars": answer_chars,
                         "finish_reason": choice.get("finish_reason"),
                         "truncated": choice.get("finish_reason") == "length",
                         "prompt_chars": sum(len(str(m.get("content", ""))) for m in messages),
@@ -362,6 +392,8 @@ class DualProtocolVLLMClient:
         parsed = parse_think_output(out["raw"])
         summary = clean_special(parsed["summary"])
         arts = find_artifacts(summary)
+        if parsed.get("has_unclosed_think"):
+            arts = list(dict.fromkeys(arts + ["unclosed_think"]))
         if arts:
             summary = strip_artifacts(summary)
         if self.config.detokenize:
@@ -373,7 +405,7 @@ class DualProtocolVLLMClient:
             "length_plan": parsed["length_plan"],
             "evidence_ids": parsed["evidence_ids"],
             "has_plan": parsed["has_think"],
-            "truncated": out["truncated"],
+            "truncated": bool(out["truncated"] or parsed.get("has_unclosed_think")),
             "length_request": spec,
             "raw": out["raw"],
             "usage": out["usage"],
@@ -405,8 +437,13 @@ class DualProtocolVLLMClient:
             call_logs=call_logs,
         )
         text = out["content"]
+        if not text and out["raw"] and "</think>" in out["raw"]:
+            text = out["raw"].split("</think>", 1)[1]
         if "</think>" in text:
             text = text.split("</think>", 1)[1]
+        elif "<think>" in text.lower():
+            parsed = parse_think_output(text)
+            text = parsed["summary"]
         text = clean_special(text)
         text = strip_artifacts(text)
         if self.config.detokenize:
@@ -464,25 +501,23 @@ class DualProtocolVLLMClient:
                 msgs.append({"role": "assistant", "content": content})
                 break
 
-            c = calls[0]
-            fn_obj = c.get("function") or {}
-            fname = fn_obj.get("name", "")
-            raw_args = fn_obj.get("arguments") or "{}"
-            args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args, ensure_ascii=False)
-            cid = c.get("id") or f"call_{turn + 1}"
-            msgs.append(
-                {
-                    "role": "assistant",
-                    "content": content,
-                    "tool_calls": [{"id": cid, "type": "function", "function": {"name": fname, "arguments": args_str}}],
-                }
-            )
-            try:
-                args = json.loads(args_str) if isinstance(args_str, str) else args_str
-            except json.JSONDecodeError:
-                args = {}
-            tool_out = ep.call(fname, args if isinstance(args, dict) else {})
-            msgs.append({"role": "tool", "content": tool_out, "tool_call_id": cid})
+            tool_msgs: list[dict[str, Any]] = []
+            assistant_calls: list[dict[str, Any]] = []
+            for ci, c in enumerate(calls):
+                fn_obj = c.get("function") or {}
+                fname = fn_obj.get("name", "")
+                raw_args = fn_obj.get("arguments") or "{}"
+                args_str = raw_args if isinstance(raw_args, str) else json.dumps(raw_args, ensure_ascii=False)
+                cid = c.get("id") or f"call_{turn + 1}_{ci + 1}"
+                assistant_calls.append({"id": cid, "type": "function", "function": {"name": fname, "arguments": args_str}})
+                try:
+                    args = json.loads(args_str) if isinstance(args_str, str) else args_str
+                except json.JSONDecodeError:
+                    args = {}
+                tool_out = ep.call(fname, args if isinstance(args, dict) else {})
+                tool_msgs.append({"role": "tool", "content": tool_out, "tool_call_id": cid})
+            msgs.append({"role": "assistant", "content": content, "tool_calls": assistant_calls})
+            msgs.extend(tool_msgs)
             if ep.submitted:
                 break
 

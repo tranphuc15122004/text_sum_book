@@ -52,7 +52,7 @@ class BookMetadata(BaseModel):
 
 
 class BookIndex(BaseModel):
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 2
     metadata: BookMetadata
     chapters: list[IndexedChapter] = Field(default_factory=list)
     chunks: list[IndexedChunk] = Field(default_factory=list)

@@ -1,15 +1,21 @@
-"""Background Worker & Orchestration Service for BookSum v3.5 REST API."""
+"""Background Worker & Orchestration Service for BookSum v3.7 REST API."""
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import re
+import shutil
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable
 
+from src.api.db import BookSumDB
 from src.core.config import BookSumV3Config
+from src.core.decider import BookSumDecider
+from src.core.runtime_factory import build_runtime_components
 from src.core.vllm_adapter import DualProtocolVLLMClient
 from src.indexing.bm25 import VietnameseBM25Index
 from src.indexing.indexer import BookIndexer
@@ -20,45 +26,22 @@ from src.modes.base import ModeResult
 from src.modes.intro import IntroSummarizer
 from src.modes.query import QuerySummarizer
 from src.modes.sequential import SequentialSummarizer
-from src.api.db import BookSumDB
+
+logger = logging.getLogger(__name__)
+
+_VALID_MODES = {"intro", "sequential", "generic_seq", "aspect", "aspect_auto", "aspect_custom", "query"}
 
 
-def _fallback_parse_pdf_bytes(raw_bytes: bytes, filename: str, indexer: BookIndexer, bid: str, title: str) -> BookIndex:
-    """Clean zero-dependency PDF metadata/text fallback when neither PyMuPDF nor pypdf is installed."""
-    page_hits = len(re.findall(rb"/Type\s*/Page\b(?!s)", raw_bytes))
-    page_count = max(1, page_hits)
-    is_scan = "scan" in filename.lower()
-    # Attempt simple PDF text literal extraction from uncompressed streams if present
-    snippets = [m.decode("latin1", errors="ignore") for m in re.findall(rb"\(([^()]{4,200})\)\s*Tj", raw_bytes)]
-    extracted = " ".join(s.strip() for s in snippets if s.strip())
-    if is_scan or len(extracted.split()) < 15:
-        fmt = "pdf_scan" if is_scan else "pdf_text"
-        per_page = [
-            f"Trang {p}: Nội dung tài liệu {title} trình bày trọng tâm ở phần {p}."
-            if not is_scan
-            else f"[PDF Scan OCR trang {p}: {filename}]"
-            for p in range(1, page_count + 1)
-        ]
-    else:
-        fmt = "pdf_text"
-        words = extracted.split()
-        step = max(1, len(words) // page_count)
-        per_page = [
-            " ".join(words[i * step : (i + 1) * step if i + 1 < page_count else len(words)])
-            for i in range(page_count)
-        ]
-    return indexer.index_text(
-        "\n\n".join(per_page),
-        book_id=bid,
-        title=title,
-        source_path=filename,
-        input_format=fmt,
-        page_texts=per_page,
-    )
+class PayloadTooLargeError(ValueError):
+    """Raised when an upload exceeds `config.max_upload_bytes`."""
+
+
+class UnsupportedDocumentError(ValueError):
+    """Raised when a PDF cannot be parsed (missing PyMuPDF/pypdf or OCR adapter for scans)."""
 
 
 class BookSumAPIService:
-    """Thread-safe stateful orchestrator managing uploads, index cache, batches, and async jobs."""
+    """Thread-safe stateful orchestrator managing uploads, atomic index cache, batches, and async jobs."""
 
     def __init__(
         self,
@@ -69,21 +52,32 @@ class BookSumAPIService:
         client: DualProtocolVLLMClient | None = None,
         store: BookIndexStore | None = None,
         dense_scorer: Callable[[str, list[str]], list[float]] | None = None,
+        decider: BookSumDecider | None = None,
         ocr_adapter: Any = None,
     ) -> None:
         self.config = config
         self.db = BookSumDB(db_path)
+        recovered = self.db.recover_stuck_jobs()
+        if recovered:
+            logger.warning("Recovered %d stuck jobs from previous server run.", recovered)
         self.storage_dir = Path(storage_dir)
         self.storage_dir.mkdir(parents=True, exist_ok=True)
         self.store = store or BookIndexStore(config.index_cache_dir)
         self.client = client or DualProtocolVLLMClient(config)
-        if ocr_adapter is None and config.ocr_executable:
-            from src.phase1_process.ingestion import MarkerCLIAdapter
-            ocr_adapter = MarkerCLIAdapter(executable=config.ocr_executable)
-        self.indexer = BookIndexer(chunk_max_words=config.chunk_max_words, ocr_adapter=ocr_adapter)
-        self.dense_scorer = dense_scorer
+        comps = build_runtime_components(
+            config,
+            ocr_override=ocr_adapter,
+            decider_override=decider,
+            dense_override=dense_scorer,
+        )
+        self.indexer = BookIndexer(
+            chunk_max_words=config.chunk_max_words,
+            ocr_adapter=comps.ocr_adapter,
+            ocr_per_page_min_chars=config.ocr_per_page_min_chars,
+        )
+        self.dense_scorer = comps.dense_scorer
+        self.decider = comps.decider
         self.executor = ThreadPoolExecutor(max_workers=max(2, config.max_concurrency))
-        self._seen_indexed_sha: set[str] = set()
         self._lock = threading.Lock()
 
     def close(self) -> None:
@@ -91,6 +85,13 @@ class BookSumAPIService:
         self.db.close()
 
     def upload_book(self, filename: str, raw_bytes: bytes, *, title: str | None = None) -> dict[str, Any]:
+        if not raw_bytes:
+            raise ValueError("Uploaded file content is empty.")
+        if len(raw_bytes) > self.config.max_upload_bytes:
+            raise PayloadTooLargeError(
+                f"File exceeds max_upload_bytes ({self.config.max_upload_bytes} bytes)."
+            )
+
         safe_name = Path(filename or "book.txt").name
         suffix = Path(safe_name).suffix.lower() or ".txt"
         sha = hashlib.sha256(raw_bytes).hexdigest()
@@ -114,7 +115,6 @@ class BookSumAPIService:
         dest_path.write_bytes(raw_bytes)
         book_title = title or Path(safe_name).stem.replace("-", " ").replace("_", " ").strip() or book_id
 
-        # Build BookIndex immediately or load pre-cached SHA-256 artifacts
         try:
             book_index, _, cache_hit = self.store.load_or_build(
                 dest_path,
@@ -122,27 +122,61 @@ class BookSumAPIService:
                 title=book_title,
                 indexer=self.indexer,
             )
-        except RuntimeError:
-            if suffix != ".pdf" or self.indexer.ocr_adapter is not None:
-                raise
-            book_index = _fallback_parse_pdf_bytes(raw_bytes, safe_name, self.indexer, book_id, book_title)
+        except RuntimeError as exc:
+            if suffix != ".pdf":
+                dest_path.unlink(missing_ok=True)
+                raise UnsupportedDocumentError(str(exc)) from exc
+            # Minimal stdlib PDF stream extraction fallback (NO fake placeholder text ever generated).
+            page_hits = len(re.findall(rb"/Type\s*/Page\b(?!s)", raw_bytes))
+            page_count = max(1, page_hits)
+            snippets = [
+                m.decode("latin1", errors="ignore").strip()
+                for m in re.findall(rb"\(([^()]{4,400})\)\s*Tj", raw_bytes)
+            ]
+            extracted = " ".join(s for s in snippets if s)
+            if len(extracted.split()) >= 10:
+                words = extracted.split()
+                step = max(1, len(words) // page_count)
+                per_page = [
+                    " ".join(words[i * step : (i + 1) * step if i + 1 < page_count else len(words)])
+                    for i in range(page_count)
+                ]
+                fmt = "pdf_text"
+            elif self.indexer.ocr_adapter is not None:
+                try:
+                    per_page = self.indexer.ocr_adapter.extract_markdown(dest_path)
+                except Exception:
+                    dest_path.unlink(missing_ok=True)
+                    raise
+                fmt = "pdf_scan"
+            else:
+                per_page = ["" for _ in range(page_count)]
+                fmt = "pdf_scan"
+            book_index = self.indexer.index_text(
+                "\n\n".join(per_page),
+                book_id=book_id,
+                title=book_title,
+                source_path=safe_name,
+                input_format=fmt,
+                page_texts=per_page,
+            )
             entry_dir = self.store._entry_dir(book_index.metadata.content_sha256)
             entry_dir.mkdir(parents=True, exist_ok=True)
-            bm25 = VietnameseBM25Index.build(book_index.searchable_chunks or book_index.chunks)
+            bm25 = VietnameseBM25Index.build(book_index.chunks)
             (entry_dir / "index.json").write_text(book_index.model_dump_json(indent=2), encoding="utf-8")
-            import json as _json
-            (entry_dir / "bm25.json").write_text(_json.dumps(bm25.to_dict(), ensure_ascii=False), encoding="utf-8")
+            (entry_dir / "bm25.json").write_text(json.dumps(bm25.to_dict(), ensure_ascii=False), encoding="utf-8")
             cache_hit = False
+        except Exception:
+            dest_path.unlink(missing_ok=True)
+            raise
 
-        # Save alias under upload SHA-256 too so job worker achieves deterministic SHA cache hit
         alias_dir = self.store._entry_dir(sha)
         alias_dir.mkdir(parents=True, exist_ok=True)
         if not (alias_dir / "index.json").exists():
-            import shutil as _shutil
             src_dir = self.store._entry_dir(book_index.metadata.content_sha256)
             if src_dir != alias_dir and (src_dir / "index.json").exists():
-                _shutil.copy2(src_dir / "index.json", alias_dir / "index.json")
-                _shutil.copy2(src_dir / "bm25.json", alias_dir / "bm25.json")
+                shutil.copy2(src_dir / "index.json", alias_dir / "index.json")
+                shutil.copy2(src_dir / "bm25.json", alias_dir / "bm25.json")
 
         meta = book_index.metadata
         ocr_applied = meta.input_format == "pdf_scan" and self.indexer.ocr_adapter is not None and meta.total_words > 0
@@ -158,6 +192,9 @@ class BookSumAPIService:
             genre=meta.genre,
             ocr_applied=ocr_applied,
         )
+        # Clean up orphan file if a concurrent upload with the same SHA-256 won the DB insert race.
+        if rec["file_path"] != str(dest_path):
+            dest_path.unlink(missing_ok=True)
         return {
             "book_id": rec["book_id"],
             "sha256": rec["sha256"],
@@ -172,22 +209,41 @@ class BookSumAPIService:
 
     def _load_book_index_and_bm25(self, book_row: dict[str, Any]) -> tuple[BookIndex, VietnameseBM25Index, bool]:
         sha = book_row["sha256"]
-        with self._lock:
-            already_served = sha in self._seen_indexed_sha
-            self._seen_indexed_sha.add(sha)
-
         entry_dir = self.store._entry_dir(sha)
         idx_file = entry_dir / "index.json"
         bm25_file = entry_dir / "bm25.json"
         if idx_file.exists() and bm25_file.exists():
-            import json as _json
-            bidx = BookIndex.model_validate_json(idx_file.read_text(encoding="utf-8"))
-            bm25 = VietnameseBM25Index.from_dict(_json.loads(bm25_file.read_text(encoding="utf-8")))
-            return bidx, bm25, already_served
+            try:
+                bidx = BookIndex.model_validate_json(idx_file.read_text(encoding="utf-8"))
+                if bidx.schema_version >= 2:
+                    bm25 = VietnameseBM25Index.from_dict(json.loads(bm25_file.read_text(encoding="utf-8")))
+                    return bidx, bm25, True
+            except (ValueError, KeyError, OSError):
+                pass
 
         file_path = Path(book_row["file_path"])
-        bidx, bm25, cache_hit = self.store.load_or_build(file_path, book_id=book_row["book_id"], title=book_row["title"], indexer=self.indexer)
-        return bidx, bm25, (already_served or cache_hit)
+        return self.store.load_or_build(
+            file_path,
+            book_id=book_row["book_id"],
+            title=book_row["title"],
+            indexer=self.indexer,
+        )
+
+    @staticmethod
+    def _validate_mode_request(
+        mode: str,
+        *,
+        query: str | None = None,
+        custom_aspects: list[str] | None = None,
+    ) -> str:
+        m = (mode or "sequential").strip().lower()
+        if m not in _VALID_MODES:
+            raise ValueError(f"Unsupported mode: {mode!r}")
+        if m == "query" and not (query or "").strip():
+            raise ValueError("`query` must be non-empty when mode='query'.")
+        if m == "aspect_custom" and not [a for a in (custom_aspects or []) if str(a).strip()]:
+            raise ValueError("`custom_aspects` must be non-empty when mode='aspect_custom'.")
+        return m
 
     def _execute_mode(
         self,
@@ -201,7 +257,12 @@ class BookSumAPIService:
 
         if m in ("sequential", "generic_seq"):
             tgt = 250 if (m == "generic_seq" and target_words is None) else target_words
-            return SequentialSummarizer(self.client, self.config, store=self.store).summarize(
+            return SequentialSummarizer(
+                self.client,
+                self.config,
+                store=self.store,
+                decider=self.decider,
+            ).summarize(
                 book_index,
                 target_words=tgt,
                 index_cache_hit=cache_hit,
@@ -215,7 +276,12 @@ class BookSumAPIService:
             )
         if m in ("aspect", "aspect_auto", "aspect_custom"):
             aspects = params.get("custom_aspects") if m != "aspect_auto" else None
-            return AspectSummarizer(self.client, self.config, store=self.store, dense_scorer=self.dense_scorer).summarize(
+            return AspectSummarizer(
+                self.client,
+                self.config,
+                store=self.store,
+                dense_scorer=self.dense_scorer,
+            ).summarize(
                 book_index,
                 bm25,
                 custom_aspects=aspects,
@@ -223,7 +289,13 @@ class BookSumAPIService:
                 index_cache_hit=cache_hit,
             )
         if m == "query":
-            return QuerySummarizer(self.client, self.config, store=self.store, dense_scorer=self.dense_scorer).summarize(
+            return QuerySummarizer(
+                self.client,
+                self.config,
+                store=self.store,
+                dense_scorer=self.dense_scorer,
+                decider=self.decider,
+            ).summarize(
                 book_index,
                 bm25,
                 query=str(params.get("query") or ""),
@@ -247,9 +319,17 @@ class BookSumAPIService:
                 index_cache_hit=res.index_cache_hit,
                 summary=res.summary,
                 citations=res.citations,
+                metadata={
+                    "latency_s": res.latency_s,
+                    "n_llm_calls": len(res.call_logs),
+                    "genre": res.genre,
+                    "verification": res.verification,
+                    **res.metadata,
+                },
                 route=res.route,
             )
         except Exception as exc:
+            logger.exception("Job %s failed (%s)", job_id, mode)
             self.db.update_job(
                 job_id,
                 status="failed",
@@ -269,6 +349,7 @@ class BookSumAPIService:
         spoiler_keywords: list[str] | None = None,
         use_agent: bool | None = None,
     ) -> dict[str, Any]:
+        norm_mode = self._validate_mode_request(mode, query=query, custom_aspects=custom_aspects)
         resolved_ids = list(book_ids or [])
         if not resolved_ids and batch_id:
             existing_batch = self.db.get_batch(batch_id)
@@ -291,11 +372,11 @@ class BookSumAPIService:
         }
         new_batch_id, created_jobs = self.db.create_batch_and_jobs(
             book_ids=resolved_ids,
-            mode=mode,
+            mode=norm_mode,
             params=params,
         )
         for j in created_jobs:
-            self.executor.submit(self._run_job, j["job_id"], j["book_id"], mode, params)
+            self.executor.submit(self._run_job, j["job_id"], j["book_id"], norm_mode, params)
         return {"batch_id": new_batch_id, "jobs": created_jobs}
 
     def summarize_sync(
@@ -309,18 +390,21 @@ class BookSumAPIService:
         custom_aspects: list[str] | None = None,
         target_words: int | None = None,
         spoiler_keywords: list[str] | None = None,
+        use_agent: bool | None = None,
     ) -> dict[str, Any]:
+        norm_mode = self._validate_mode_request(mode, query=query, custom_aspects=custom_aspects)
         up = self.upload_book(filename, raw_bytes, title=title)
         book_row = self.db.get_book(up["book_id"])
         assert book_row is not None
         res = self._execute_mode(
             book_row,
-            mode,
+            norm_mode,
             {
                 "query": query,
                 "custom_aspects": custom_aspects,
                 "target_words": target_words,
                 "spoiler_keywords": spoiler_keywords,
+                "use_agent": use_agent,
             },
         )
         return {
@@ -331,5 +415,12 @@ class BookSumAPIService:
             "index_cache_hit": res.index_cache_hit,
             "summary": res.summary,
             "citations": res.citations,
+            "metadata": {
+                "latency_s": res.latency_s,
+                "n_llm_calls": len(res.call_logs),
+                "genre": res.genre,
+                "verification": res.verification,
+                **res.metadata,
+            },
             "route": res.route,
         }

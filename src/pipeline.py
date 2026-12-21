@@ -1,4 +1,4 @@
-"""Product entry point for BookSum pipelines (legacy v1/v2 `summarize_book` and modular v3.5 `summarize_book_v3`)."""
+"""Product entry point for BookSum pipelines (legacy v1/v2 `summarize_book` and modular v3.7 `summarize_book_v3`)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,6 +6,7 @@ from typing import Any, Callable
 
 from src.core.config import BookSumV3Config
 from src.core.decider import BookSumDecider
+from src.core.runtime_factory import build_runtime_components
 from src.core.vllm_adapter import DualProtocolVLLMClient
 from src.indexing.indexer import BookIndexer
 from src.indexing.store import BookIndexStore
@@ -36,16 +37,28 @@ def summarize_book_v3(
     query: str | None = None,
     spoiler_keywords: list[str] | None = None,
     dense_scorer: Callable[[str, list[str]], list[float]] | None = None,
+    decider: BookSumDecider | None = None,
+    ocr_adapter: Any | None = None,
     use_agent: bool | None = None,
     is_raw_text: bool = False,
     book_id: str | None = None,
     title: str | None = None,
 ) -> ModeResult:
-    """Modular BookSum v3.5 entrypoint supporting all 4 product modes (`intro`, `sequential`, `aspect`, `query`)."""
+    """Modular BookSum v3.7 entrypoint supporting all 4 product modes (`intro`, `sequential`, `aspect`, `query`)."""
     cfg = config or BookSumV3Config()
     vllm = client or DualProtocolVLLMClient(cfg)
     idx_store = store or BookIndexStore(cfg.index_cache_dir)
-    indexer = BookIndexer(chunk_max_words=cfg.chunk_max_words)
+    comps = build_runtime_components(
+        cfg,
+        ocr_override=ocr_adapter,
+        decider_override=decider,
+        dense_override=dense_scorer,
+    )
+    indexer = BookIndexer(
+        chunk_max_words=cfg.chunk_max_words,
+        ocr_adapter=comps.ocr_adapter,
+        ocr_per_page_min_chars=cfg.ocr_per_page_min_chars,
+    )
 
     normalized_mode = (mode or "sequential").strip().lower()
     if normalized_mode not in ("sequential", "generic_seq", "intro", "aspect", "aspect_auto", "aspect_custom", "query"):
@@ -59,19 +72,9 @@ def summarize_book_v3(
         is_raw_text=is_raw_text,
     )
 
-    decider = (
-        BookSumDecider(
-            url=cfg.decider_url,
-            api_key=cfg.decider_api_key,
-            timeout=cfg.decider_timeout,
-        )
-        if cfg.decider_url
-        else None
-    )
-
     if normalized_mode in ("sequential", "generic_seq"):
         resolved_target = 250 if (normalized_mode == "generic_seq" and target_words is None) else target_words
-        return SequentialSummarizer(vllm, cfg, store=idx_store, decider=decider).summarize(
+        return SequentialSummarizer(vllm, cfg, store=idx_store, decider=comps.decider).summarize(
             book_index,
             target_words=resolved_target,
             custom_request=custom_request,
@@ -88,7 +91,7 @@ def summarize_book_v3(
 
     if normalized_mode in ("aspect", "aspect_auto", "aspect_custom"):
         aspects = custom_aspects if normalized_mode != "aspect_auto" else None
-        return AspectSummarizer(vllm, cfg, store=idx_store, dense_scorer=dense_scorer).summarize(
+        return AspectSummarizer(vllm, cfg, store=idx_store, dense_scorer=comps.dense_scorer).summarize(
             book_index,
             bm25_index,
             custom_aspects=aspects,
@@ -97,7 +100,13 @@ def summarize_book_v3(
         )
 
     resolved_query = (query or custom_request or "").strip()
-    return QuerySummarizer(vllm, cfg, store=idx_store, dense_scorer=dense_scorer, decider=decider).summarize(
+    return QuerySummarizer(
+        vllm,
+        cfg,
+        store=idx_store,
+        dense_scorer=comps.dense_scorer,
+        decider=comps.decider,
+    ).summarize(
         book_index,
         bm25_index,
         query=resolved_query,

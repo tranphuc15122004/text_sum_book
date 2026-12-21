@@ -1,4 +1,4 @@
-# BookSum v3.5 Local Dev / Smoke Configuration (Tesla T4 16GB)
+# BookSum v3.7 Local Dev / Smoke Configuration (Tesla T4 16GB)
 think_server: "http://127.0.0.1:18001"
 think_model: "Qwen/Qwen3-4B"
 agent_server: null
@@ -22,3 +22,10 @@ index_cache_dir: "data/book_index"
 decider_url: null
 decider_mode4_enabled: false
 mode4_rel_top_k: 8
+
+dense_mode: "off"
+decider_mode: "off"
+entity_guard_mode: "strict_exact"
+http_max_retries: 2
+http_backoff_base_s: 0.5
+cache_version: "v3.7"

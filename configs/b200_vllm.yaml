@@ -1,4 +1,4 @@
-# BookSum v3.5 Production Configuration (GPU B200 + vLLM)
+# BookSum v3.7 Production Configuration (GPU B200 + vLLM)
 think_server: "http://localhost:8180"
 think_model: "summ-8b"
 # Unified summ-8b architecture: Mode 4 uses HybridThinkMode4 on think_server by default.
@@ -19,6 +19,8 @@ detokenize: true
 verify_conclusion: true
 
 bge_model_path: "/workspace/storage-shared/nlp/dungdx4/BERT/bge-m3"
+# Uncomment on B200 server when marker_single is installed for scanned PDF OCR:
+# ocr_executable: "marker_single"
 index_cache_dir: "data/book_index"
 
 # Selective System One Decider (Mode 2 >=32K final check & Mode 4 grounding gate; NEVER Mode 3).
@@ -29,3 +31,15 @@ decider_faithful_threshold: 0.5
 decider_mode2_min_tokens: 32000
 decider_mode4_enabled: true
 mode4_rel_top_k: 8
+
+# BookSum v3.7 runtime & ablation flags
+dense_mode: "rescue"
+dense_max_pool: 256
+decider_mode: "selective"
+decider_max_sentences: 120
+entity_guard_mode: "strict_exact"
+http_max_retries: 3
+http_backoff_base_s: 0.75
+send_vllm_top_k: true
+ocr_per_page_min_chars: 30
+cache_version: "v3.7"

@@ -33,8 +33,13 @@ _CHAP_CITE_RE = re.compile(
 )
 _PAGE_CITE_RE = re.compile(r"(?:\btr\.|\btrang\b|\bp\.)\s*(\d+)", re.I)
 _NUM_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
-_ACRONYM_RE = re.compile(r"\b[A-ZĐ]{2,6}\b")
-_COMMON_ACRONYMS = {"AI", "API", "PDF", "TXT", "CEO", "KPI", "GDP", "USD", "VND", "DNA", "OKR", "IT", "HR"}
+_ACRONYM_RE = re.compile(r"\b[A-Z]{2,6}\b")
+_COMMON_ACRONYMS = {
+    "AI", "API", "PDF", "TXT", "CEO", "CTO", "CFO", "KPI", "GDP", "USD", "VND", "DNA", "OKR", "IT", "HR",
+    "UNESCO", "IMF", "WHO", "WTO", "ASEAN", "NATO", "EU", "UN", "WB", "MBA", "ROI", "ROE", "CPA",
+    "B2B", "B2C", "NLP", "LLM", "RAG", "NXB", "HCM", "HN", "THPT", "URL", "HTTP", "HTTPS", "HTML", "JSON",
+}
+_VN_CAPS_NOISE = {"CHUONG", "PHAN", "KHONG", "MUC", "LUC", "DOC", "HOI", "DAP", "LAM", "CACH", "MOI", "TOM", "TAT"}
 
 
 @dataclass(slots=True)
@@ -83,6 +88,21 @@ def calibrate_length_target(
         return max(1, asked)
     ratio = min(max_ratio, max(min_ratio, asked / got))
     return max(1, round(target * ratio))
+
+
+def trim_to_complete_sentence(text: str, max_drop_ratio: float = 0.30) -> str:
+    """Trim a truncated trailing fragment back to the last complete sentence boundary safely."""
+    t = (text or "").strip()
+    if not t or re.search(r"[.!?…\"”)\]]\s*\*?$", t):
+        return t
+    matches = list(re.finditer(r"[.!?…](?=[\"”)\]]?(?:\s|$))", t))
+    if not matches:
+        return t
+    last_end = matches[-1].end()
+    if last_end < int(len(t) * (1.0 - max_drop_ratio)):
+        return t
+    trimmed = t[:last_end].strip()
+    return trimmed if trimmed else t
 
 
 def trim_to_sentence_budget(summary: str, target_words: int) -> str:
@@ -137,7 +157,7 @@ def unsupported_items(summary: str, source: str) -> list[str]:
                     continue
                 bad.append(n)
     for acr in _ACRONYM_RE.findall(sum_nfc):
-        if acr in _COMMON_ACRONYMS:
+        if acr in _COMMON_ACRONYMS or acr in _VN_CAPS_NOISE:
             continue
         if acr not in src_nfc and acr not in bad:
             bad.append(acr)
@@ -190,10 +210,16 @@ def verify_summary(
             failed.append("supported")
 
     if toc_headings:
-        valid_chaps = {int(h["index"]) for h in toc_headings if isinstance(h.get("index"), int)}
-        valid_chaps.update(range(1, len(toc_headings) + 1))
+        valid_chaps: set[int] = set()
+        for h in toc_headings:
+            title_h = str(h.get("title") or "")
+            m_h = _CHAP_CITE_RE.search(title_h)
+            if m_h:
+                valid_chaps.add(int(m_h.group(1)))
+            elif isinstance(h.get("index"), int):
+                valid_chaps.add(int(h["index"]))
         cited = [int(m.group(1)) for m in _CHAP_CITE_RE.finditer(text)]
-        bad_chaps = [c for c in cited if c not in valid_chaps]
+        bad_chaps = [c for c in cited if valid_chaps and c not in valid_chaps]
         if bad_chaps:
             details["bad_chapters"] = bad_chaps
             failed.append("citations")
@@ -221,18 +247,24 @@ def verify_conclusion_binary(
     source_tail: str,
     *,
     call_logs: list[dict[str, Any]] | None = None,
-) -> tuple[bool, str]:
-    """Single-turn binary claim check (`SUPPORTED` / `UNSUPPORTED`) on summary conclusion."""
+) -> tuple[bool | None, str]:
+    """Single-turn binary claim check (`SUPPORTED` / `UNSUPPORTED`) on the actual ending of the final chapter."""
     sys_p = (
         "Bạn là chuyên gia đối chiếu tính trung thực. Chỉ dựa vào [NGUỒN CUỐI SÁCH], "
         "hãy kiểm tra xem phần kết luận trong [BẢN TÓM TẮT] có bịa đặt hoặc đảo ngược ý tác giả không. "
         "Trả lời bắt buộc bằng dòng đầu tiên là `SUPPORTED` hoặc `UNSUPPORTED`, kèm 1 câu giải thích ngắn."
     )
-    user_p = f"[NGUỒN CUỐI SÁCH]\n{source_tail[:3000]}\n\n[BẢN TÓM TẮT]\n{summary_tail[-1800:]}"
+    user_p = f"[NGUỒN CUỐI SÁCH]\n{source_tail[-3000:]}\n\n[BẢN TÓM TẮT]\n{summary_tail[-1800:]}"
     out = client.generate_structured(sys_p, user_p, max_tokens=256, temperature=0.0, stage="verify_conclusion", call_logs=call_logs)
-    resp_text = out["text"].strip()
-    is_supported = not resp_text.upper().startswith("UNSUPPORTED") and ("UNSUPPORTED" not in resp_text.splitlines()[0].upper() if resp_text else True)
-    return is_supported, resp_text
+    resp_text = (out.get("text") or "").strip()
+    if not resp_text:
+        return None, "inconclusive_empty"
+    first_line = resp_text.splitlines()[0].upper()
+    if "UNSUPPORTED" in first_line:
+        return False, resp_text
+    if "SUPPORTED" in first_line:
+        return True, resp_text
+    return None, f"inconclusive: {resp_text[:120]}"
 
 
 def call_with_retry(
@@ -244,6 +276,7 @@ def call_with_retry(
     max_attempts: int = 2,
     retry_temperature: float = 0.7,
     grow_factor: float = 1.5,
+    max_tokens_cap: int | None = None,
     retry_on_length: bool = False,
 ) -> tuple[dict[str, Any], VerificationResult]:
     """Generate and retry selectively, returning the highest-ranked attempt (never downgrading)."""
@@ -266,6 +299,7 @@ def call_with_retry(
             break
         temp = retry_temperature
         if "not_truncated" in ver.failed_checks:
-            mtoks = int(mtoks * grow_factor)
+            next_mtoks = int(mtoks * grow_factor)
+            mtoks = min(max_tokens_cap, next_mtoks) if max_tokens_cap else next_mtoks
 
     return best_res, best_ver

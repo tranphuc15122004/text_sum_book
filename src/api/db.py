@@ -56,6 +56,7 @@ class BookSumDB:
                 index_cache_hit INTEGER NOT NULL DEFAULT 0,
                 summary TEXT NOT NULL DEFAULT '',
                 citations_json TEXT NOT NULL DEFAULT '[]',
+                metadata_json TEXT NOT NULL DEFAULT '{}',
                 route TEXT NOT NULL DEFAULT '',
                 error TEXT,
                 created_at REAL NOT NULL,
@@ -63,7 +64,26 @@ class BookSumDB:
             );
             """
         )
+        # Safe online migration for existing SQLite DBs created before v3.7
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(jobs)").fetchall()}
+        if "metadata_json" not in cols:
+            self._conn.execute("ALTER TABLE jobs ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'")
         self._conn.commit()
+
+    def recover_stuck_jobs(self) -> int:
+        """Mark jobs left in `queued`/`summarizing` from a previous server crash as failed."""
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE jobs
+                SET status = 'failed', status_code = 'SERVER_RESTARTED',
+                    error = 'Server restarted before job completed', updated_at = ?
+                WHERE status IN ('queued', 'summarizing')
+                """,
+                (time.time(),),
+            )
+            self._conn.commit()
+            return int(cur.rowcount or 0)
 
     def close(self) -> None:
         with self._lock:
@@ -147,6 +167,7 @@ class BookSumDB:
         index_cache_hit: bool | None = None,
         summary: str | None = None,
         citations: list[dict[str, Any]] | None = None,
+        metadata: dict[str, Any] | None = None,
         route: str | None = None,
         error: str | None = None,
     ) -> None:
@@ -164,6 +185,9 @@ class BookSumDB:
         if citations is not None:
             sets.append("citations_json = ?")
             vals.append(json.dumps(citations, ensure_ascii=False))
+        if metadata is not None:
+            sets.append("metadata_json = ?")
+            vals.append(json.dumps(metadata, ensure_ascii=False))
         if route is not None:
             sets.append("route = ?")
             vals.append(route)
@@ -209,6 +233,7 @@ class BookSumDB:
             "index_cache_hit": bool(row["index_cache_hit"]),
             "summary": row["summary"] or "",
             "citations": json.loads(row["citations_json"] or "[]"),
+            "metadata": json.loads(row["metadata_json"] or "{}") if "metadata_json" in row.keys() else {},
             "route": row["route"] or "",
             "error": row["error"],
         }

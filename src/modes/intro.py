@@ -12,7 +12,14 @@ from typing import Any
 
 from src.core.config import BookSumV3Config
 from src.core.think_protocol import parse_length_request, strip_artifacts
-from src.core.verifier import BOILERPLATE_PATTERNS, calibrate_length_target, call_with_retry, detect_boilerplate, verify_summary
+from src.core.verifier import (
+    BOILERPLATE_PATTERNS,
+    calibrate_length_target,
+    call_with_retry,
+    detect_boilerplate,
+    trim_to_complete_sentence,
+    verify_summary,
+)
 from src.core.vllm_adapter import DualProtocolVLLMClient
 from src.indexing.models import BookIndex
 from src.indexing.store import BookIndexStore
@@ -21,7 +28,10 @@ from src.modes.base import ModeResult
 _AUDIENCE_FOR_RE = re.compile(r"(dành cho|phù hợp với|nên đọc|độc giả mục tiêu)", re.I)
 _AUDIENCE_NOT_FOR_RE = re.compile(r"(không dành cho|không phù hợp với|cân nhắc nếu không|tránh đọc nếu)", re.I)
 _CHAP_REF_RE = re.compile(r"\b(?:chương|hồi|phần|chapter)\s+(\d+)\b", re.I)
-_PLACEHOLDER_AUD_RE = re.compile(r"(\.\.\.|…|:\s*(?:phù hợp với|không phù hợp với)\s*$)", re.I)
+_PLACEHOLDER_AUD_RE = re.compile(
+    r"(\.\.\.|…|:\s*(?:phù hợp với|không phù hợp với)\s*$|kết cục|danh tính hung thủ|nút thắt cuối)",
+    re.I,
+)
 _GENERIC_SPOILER_STOP = {
     "ông", "bà", "anh", "cô", "chị", "em", "nó", "họ", "mình", "cho", "với", "nhưng", "khi", "nếu", "được", "không",
     "một", "hai", "này", "đó", "của", "trong", "ngoài", "trên", "dưới", "cùng", "đã", "sẽ", "đang",
@@ -150,7 +160,9 @@ class IntroSummarizer:
         parts.append("[Mục lục các phần chính]\n" + "\n".join(toc_lines))
 
         used = sum(len(p.split()) for p in parts)
-        open_budget = max(400, 4500 - used)
+        # Clamp non-fiction/anthology slice budget by active max_model_len (safe on T4 8K too)
+        max_total_words = min(4500, max(600, int((self.config.max_model_len - 1800) / 1.55)))
+        open_budget = max(350, max_total_words - used)
         for ch in body_chapters:
             if open_budget <= 100:
                 break
@@ -201,7 +213,7 @@ class IntroSummarizer:
         summary: str,
         ending_txt: str,
         call_logs: list[dict[str, Any]],
-    ) -> tuple[bool, str]:
+    ) -> tuple[bool | None, str]:
         if not ending_txt.strip():
             return False, "no_ending_text"
         sys_p = (
@@ -210,7 +222,8 @@ class IntroSummarizer:
             "hung thủ hoặc số phận cuối cùng của nhân vật chính, trả lời dòng đầu `HAS_SPOILER: YES`; "
             "nếu không lộ kết, trả lời `HAS_SPOILER: NO`, kèm 1 câu giải thích."
         )
-        user_p = f"[ĐOẠN KẾT SÁCH]\n{ending_txt[:3000]}\n\n[BÀI GIỚI THIỆU]\n{summary}"
+        # Inspect the TRUE end of the ending excerpt (`[-3000:]`, not `[:3000]`).
+        user_p = f"[ĐOẠN KẾT SÁCH]\n{ending_txt[-3000:]}\n\n[BÀI GIỚI THIỆU]\n{summary}"
         out = self.client.generate_structured(
             sys_p,
             user_p,
@@ -219,9 +232,15 @@ class IntroSummarizer:
             stage="mode1_spoiler_audit",
             call_logs=call_logs,
         )
-        first_line = (out["text"].splitlines()[0] if out["text"] else "").upper()
-        has_spoiler = "YES" in first_line and "NO" not in first_line.split("YES")[0]
-        return has_spoiler, out["text"].strip()
+        raw_out = (out.get("text") or "").strip()
+        if not raw_out:
+            return None, "inconclusive_empty"
+        first_line = raw_out.splitlines()[0].upper()
+        if "YES" in first_line and "NO" not in first_line.split("YES")[0]:
+            return True, raw_out
+        if "NO" in first_line:
+            return False, raw_out
+        return None, f"inconclusive: {raw_out[:120]}"
 
     def summarize(
         self,
@@ -247,7 +266,7 @@ class IntroSummarizer:
                 latency_s=round(time.perf_counter() - t0, 3),
             )
 
-        model_key = f"{self.config.think_model}|m2"
+        model_key = f"{self.config.think_model}|m2|{self.config.cache_version}"
         l1_cache = self.store.load_l1_cache(meta.content_sha256, model_key) if self.store else {}
         sliced_text, allowed_ids, withheld_ids = self._slice_for_intro(
             book_index,
@@ -285,15 +304,22 @@ class IntroSummarizer:
             max_attempts=2,
             retry_on_length=True,
         )
-        summary = _strip_intro_boilerplate(strip_artifacts(gen_res.get("summary", "").strip()))
+        summary = trim_to_complete_sentence(_strip_intro_boilerplate(strip_artifacts(gen_res.get("summary", "").strip())))
         withheld_hits = _withheld_chapter_hits(summary, withheld_ids)
         spoiler_flagged = bool(withheld_hits) or ("zero_spoiler" in ver.failed_checks)
         audit_note = ""
+        audit_inconclusive = False
         spoiler_rewritten = False
+        spoiler_audit_after_rewrite: bool | None = None
 
         if meta.genre == "fiction" and summary and not spoiler_flagged:
             has_sp, audit_note = self._binary_spoiler_audit(summary, _ending_excerpt(book_index), call_logs)
-            spoiler_flagged = has_sp
+            if has_sp is None:
+                # Fail-closed: treat inconclusive audit conservatively so we rewrite from a tighter 15% slice.
+                audit_inconclusive = True
+                spoiler_flagged = True
+            else:
+                spoiler_flagged = has_sp
 
         # Automatic stricter 15% head-slice rewrite if any spoiler or withheld chapter reference surfaced
         if meta.genre == "fiction" and spoiler_flagged:
@@ -329,11 +355,16 @@ class IntroSummarizer:
                     cand_summary = cand2
                     retry_out = retry_out2
             if cand_summary and (len(cand_summary.split()) >= 80 or not summary or len(cand_summary.split()) >= len(summary.split())):
-                summary = cand_summary
+                summary = trim_to_complete_sentence(cand_summary)
                 allowed_ids = strict_allowed
                 withheld_ids = strict_withheld
                 withheld_hits = _withheld_chapter_hits(summary, withheld_ids)
                 spoiler_rewritten = True
+                # Re-audit rewritten fiction intro to detect spoilers leaked from LLM parametric memory
+                sp_after, note_after = self._binary_spoiler_audit(summary, _ending_excerpt(book_index), call_logs)
+                spoiler_audit_after_rewrite = sp_after
+                if note_after:
+                    audit_note = f"{audit_note} | post_rewrite: {note_after}".strip(" |")
                 ver = verify_summary(
                     summary,
                     strict_slice,
@@ -345,22 +376,29 @@ class IntroSummarizer:
                     max_unsupported=5,
                 )
 
-        # Deterministic residual spoiler guard for fiction: only strip sentences hitting
-        # distinctive spoiler keywords (ignore short/generic Vietnamese words like "ông", "cho").
+        # Deterministic residual spoiler guard for user-supplied spoiler keywords (NEVER passed in blind eval):
+        # preserves paragraph breaks and matches whole words/phrases rather than raw substrings.
         if meta.genre == "fiction" and summary and spoiler_keywords:
             distinctive_kws = [
-                kw for kw in spoiler_keywords
+                kw.strip() for kw in spoiler_keywords
                 if kw and len(kw.strip()) >= 4 and kw.strip().lower() not in _GENERIC_SPOILER_STOP
             ]
-            rem_hits = [kw for kw in distinctive_kws if kw.lower() in summary.lower()]
+            kw_patterns = [re.compile(rf"(?<!\w){re.escape(kw)}(?!\w)", re.I) for kw in distinctive_kws]
+            rem_hits = [kw for kw, pat in zip(distinctive_kws, kw_patterns) if pat.search(summary)]
             if rem_hits:
-                sents = re.split(r"(?<=[.!?…\n])\s+", summary)
-                kept_sents = [
-                    s for s in sents
-                    if not any(kw.lower() in s.lower() for kw in rem_hits)
-                ]
-                if kept_sents and len(" ".join(kept_sents).split()) >= 40:
-                    summary = " ".join(kept_sents).strip()
+                kept_paras: list[str] = []
+                for para in summary.splitlines():
+                    p_strip = para.strip()
+                    if not p_strip:
+                        kept_paras.append("")
+                        continue
+                    sents = re.split(r"(?<=[.!?…])\s+", p_strip)
+                    kept_s = [s for s in sents if not any(pat.search(s) for pat in kw_patterns)]
+                    if kept_s:
+                        kept_paras.append(" ".join(kept_s))
+                candidate_clean = re.sub(r"\n{3,}", "\n\n", "\n".join(kept_paras)).strip()
+                if candidate_clean and len(candidate_clean.split()) >= 40:
+                    summary = trim_to_complete_sentence(candidate_clean)
                     ver = verify_summary(
                         summary,
                         sliced_text,
@@ -413,7 +451,8 @@ class IntroSummarizer:
                 lines_to_add.append(cand_not if _is_valid_audience_line(cand_not) else genre_fallback_not)
             if lines_to_add:
                 summary = f"{summary}\n\n" + "\n".join(lines_to_add)
-                has_for = bool(_AUDIENCE_FOR_RE.search(summary))
+                pos_after = re.sub(r"không\s+(?:dành\s+cho|phù\s+hợp\s+với)", "", summary, flags=re.I)
+                has_for = bool(_AUDIENCE_FOR_RE.search(pos_after))
                 has_not_for = bool(_AUDIENCE_NOT_FOR_RE.search(summary))
         route = "fiction_data_diet" if meta.genre == "fiction" else "nonfiction_toc_lead"
         return ModeResult(
@@ -440,6 +479,8 @@ class IntroSummarizer:
                 "has_audience_for": has_for,
                 "has_audience_not_for": has_not_for,
                 "spoiler_rewritten": spoiler_rewritten,
+                "audit_inconclusive": audit_inconclusive,
+                "spoiler_audit_after_rewrite": spoiler_audit_after_rewrite,
                 "n_llm_calls": len(call_logs),
             },
         )

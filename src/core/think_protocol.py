@@ -9,7 +9,10 @@ from typing import Any
 VN_UPPER_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZĐ" + "".join(
     sorted({chr(i) for i in range(0x00C0, 0x1EFF) if chr(i).isupper()})
 )
-_SENT_ABBREV_RE = re.compile(r"\b(?:PGS|GS|TS|ThS|BS|TP|Tr|Vd|Stt|Mr|Mrs|Dr)\.$")
+_SENT_ABBREV_RE = re.compile(
+    r"\b(?:pgs|gs|ts|ths|bs|tp|tr|vd|stt|mr|mrs|dr|v\.v|tnhh|nxb)\.$",
+    re.I,
+)
 _SENT_SPLIT_RE = re.compile(r"(?<=[.!?…])\s+(?=[\"“(\[]?[" + VN_UPPER_CHARS + r"0-9])")
 
 STYLES_MAP: dict[str, dict[str, str]] = {
@@ -90,7 +93,10 @@ _NUM_WORDS = {
     "sáu": 6, "bảy": 7, "tám": 8, "chín": 9, "mười": 10,
 }
 _NW = "|".join(sorted(_NUM_WORDS, key=len, reverse=True))
-_LEN_SPAN_RE = re.compile(rf"(?:(\d+|{_NW})\s*(?:-|đến|tới|hoặc)\s*)?(\d+|{_NW})\s*(câu|từ|chữ)(?!\w)")
+_LEN_SPAN_RE = re.compile(
+    rf"(?:(\d+|{_NW})\s*(?:-|đến|tới|hoặc)\s*)?(\d+|{_NW})\s*(câu|từ|chữ)"
+    rf"(?!\w|\s+(?:chuyện|hỏi|đáp|tục|khóa|vựng|ngữ|điển|viết|luyện|tập)\b)"
+)
 _MAX_Q = ("không vượt quá", "không quá", "tối đa", "nhiều nhất", "ít hơn", "dưới", "gói gọn trong")
 _MIN_Q = ("không dưới", "không ít hơn", "ít nhất", "tối thiểu", "nhiều hơn", "trên")
 _APPROX_Q = ("khoảng", "tầm", "chừng", "xấp xỉ", "cỡ", "gần", "độ")
@@ -281,6 +287,19 @@ def find_artifacts(text: str) -> list[str]:
     return found
 
 
+def _is_probable_plan_line(line: str, lookahead: list[str]) -> bool:
+    if not _PLAN_LINE_RE.match(line):
+        return False
+    low = line.lower()
+    # Always strip unambiguous internal RL think headers
+    if any(k in low for k in ("câu trích", "khuôn", "điều chính", "số mục", "số dòng", "văn phong")):
+        return True
+    # Avoid stripping legitimate intro metadata like `**Độ dài:** 300 trang` unless paired with another plan line
+    if "độ dài" in low and re.search(r"\b(trang|chương|tập|phút|giờ)\b", low):
+        return False
+    return any(_PLAN_LINE_RE.match(x) or _PREAMBLE_PLAN_RE.match(x) or _PLAN_PARTIAL_CITE_RE.match(x) for x in lookahead)
+
+
 def strip_artifacts(text: str) -> str:
     t = _THINK_TAG_RE.sub("", text or "")
     lines = t.splitlines()
@@ -292,14 +311,21 @@ def strip_artifacts(text: str) -> str:
         peek = [ln.strip() for ln in lines[1:5] if ln.strip()]
         if peek and (_PREAMBLE_PLAN_RE.match(peek[0]) or _PLAN_LINE_RE.match(peek[0])):
             kept_head.append(lines.pop(0))
-    while lines and (
-        not lines[0].strip()
-        or _PLAN_LINE_RE.match(lines[0])
-        or _PREAMBLE_PLAN_RE.match(lines[0])
-        or _PLAN_PARTIAL_CITE_RE.match(lines[0])
-        or _IDS_ONLY_RE.match(lines[0])
-    ):
-        lines.pop(0)
+    while lines:
+        cur = lines[0]
+        if not cur.strip():
+            lines.pop(0)
+            continue
+        lookahead = [ln.strip() for ln in lines[1:5] if ln.strip()]
+        if (
+            _is_probable_plan_line(cur, lookahead)
+            or _PREAMBLE_PLAN_RE.match(cur)
+            or _PLAN_PARTIAL_CITE_RE.match(cur)
+            or _IDS_ONLY_RE.match(cur)
+        ):
+            lines.pop(0)
+            continue
+        break
     t = "\n".join(kept_head + ([""] if (kept_head and lines) else []) + lines)
     t = _SENT_TAG_RE.sub("", t)
     t = re.sub(r"[ \t]+([.,;:])", r"\1", t)
@@ -308,15 +334,55 @@ def strip_artifacts(text: str) -> str:
     return t.strip()
 
 
+_PROTECTED_SPAN_RE = re.compile(
+    r"(`[^`\n]+`|https?://\S+|www\.\S+|[\w.+-]+@[\w-]+\.[\w.-]+|\]\([^)\s]+\))"
+)
+
+
 def detokenize(text: str) -> str:
     t = text or ""
-    if re.search(r"\w_\w", t) and not re.search(r"\b[a-z]+_[a-z]+\(", t):
-        t = re.sub(r"(?<=\w)_(?=\w)", " ", t)
+    placeholders: dict[str, str] = {}
+
+    def _mask(m: re.Match[str]) -> str:
+        key = f"\x00P{len(placeholders)}\x00"
+        placeholders[key] = m.group(0)
+        return key
+
+    t = _PROTECTED_SPAN_RE.sub(_mask, t)
+    # Convert underscores to spaces for Vietnamese diacritic tokens (`Hà_Nội` -> `Hà Nội`) or heavily
+    # pre-tokenized prose (>=4 underscores), while preserving ASCII technical identifiers (`user_id_map`).
+    n_under = len(re.findall(r"(?<=\w)_(?=\w)", t))
+    if not re.search(r"\b[a-z]+_[a-z]+\(", t):
+        if n_under >= 4:
+            t = re.sub(r"(?<=[a-zà-ỹđ])_(?=[a-zà-ỹđ])", " ", t, flags=re.I)
+        else:
+            t = re.sub(
+                r"(?<=[a-zà-ỹđ])_(?=[a-zà-ỹđ])",
+                lambda m: " "
+                if any(
+                    ord(t[pos]) > 127
+                    for pos in (m.start() - 1, m.end())
+                    if 0 <= pos < len(t)
+                )
+                else "_",
+                t,
+                flags=re.I,
+            )
+            # Also handle multi-char Vietnamese words like `Hà_Nội` where diacritic may be earlier in the token
+            t = re.sub(
+                r"\b([\w]+)_([\w]+)\b",
+                lambda m: f"{m.group(1)} {m.group(2)}"
+                if (any(ord(ch) > 127 for ch in m.group(0)) and not m.group(0).isdigit())
+                else m.group(0),
+                t,
+            )
     t = _SP_BEFORE.sub(r"\1", t)
     t = re.sub(r"(?<=[\dA-ZĐ])[ \t]*/[ \t]*(?=[\dA-ZĐ])", "/", t)
     t = _SP_AFTER.sub(r"\1", t)
     t = _QUOTE.sub(r'"\1"', t)
     t = re.sub(r"[ \t]{2,}", " ", t)
+    for key, val in placeholders.items():
+        t = t.replace(key, val)
     return t.strip()
 
 
@@ -324,6 +390,7 @@ def parse_think_output(raw: str) -> dict[str, Any]:
     text = harmony_to_think(raw or "")
     out: dict[str, Any] = {
         "has_think": False,
+        "has_unclosed_think": False,
         "think": "",
         "summary": "",
         "style": None,
@@ -331,6 +398,15 @@ def parse_think_output(raw: str) -> dict[str, Any]:
         "evidence_ids": [],
     }
     if "</think>" not in text:
+        if "<think>" in text.lower():
+            # Unclosed <think> block (usually truncated mid-CoT): never leak raw reasoning as summary.
+            parts = re.split(r"<think>", text, maxsplit=1, flags=re.I)
+            before_think = parts[0].strip()
+            out["has_think"] = True
+            out["has_unclosed_think"] = True
+            out["think"] = parts[1].strip() if len(parts) > 1 else ""
+            out["summary"] = before_think
+            return out
         out["summary"] = text.strip()
         return out
     think_part, answer_part = text.split("</think>", 1)

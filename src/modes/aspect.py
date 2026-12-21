@@ -14,9 +14,9 @@ from typing import Any, Callable
 
 from src.core.config import BookSumV3Config
 from src.core.think_protocol import parse_length_request
-from src.core.verifier import verify_summary
+from src.core.verifier import call_with_retry, trim_to_complete_sentence, verify_summary
 from src.core.vllm_adapter import ContextLengthError, DualProtocolVLLMClient
-from src.indexing.bm25 import HybridRetriever, VietnameseBM25Index, diversify_by_token_coverage
+from src.indexing.bm25 import HybridRetriever, VietnameseBM25Index
 from src.indexing.models import BookIndex, IndexedChunk
 from src.indexing.store import BookIndexStore
 from src.modes.base import ModeResult
@@ -40,18 +40,25 @@ _THEME_KEYWORDS_FICTION = (
     "nhân vật", "tâm lý", "xung đột", "bối cảnh", "chủ đề", "thông điệp", "giá trị", "nghệ thuật",
     "tình yêu", "gia đình", "xã hội", "tình bạn", "trưởng thành", "định mệnh", "bi kịch", "lý tưởng",
     "mâu thuẫn", "quá khứ", "tương lai", "ký ức", "áp lực", "hành trình", "chiến tranh", "đời sống",
+    "tự do", "cô đơn", "phản bội", "lòng tham", "hy vọng", "nỗi đau", "khát vọng", "bóng tối",
 )
+_COMMON_SURNAMES = {
+    "nguyễn", "trần", "lê", "phạm", "hoàng", "huỳnh", "phan", "vũ", "võ", "đặng", "bùi", "đỗ", "hồ",
+    "ngô", "dương", "lý", "trương", "đào", "đinh", "trịnh", "lương", "tô", "mai", "tạ", "chu", "hà",
+}
 
 
 def _looks_like_bare_character_name(label: str) -> bool:
-    """Detect bare 2-4 word Title-Cased personal names (e.g. `Trương Tiêu Tiêu`) used wrongly as themes."""
+    """Detect bare 2-4 word Title-Cased personal names (e.g. `Trương Tiêu Tiêu`) without rejecting abstract themes."""
     words = [w.strip(",.;:!?()[]{}") for w in (label or "").split() if w.strip()]
     if not (2 <= len(words) <= 4):
         return False
     low = label.lower()
     if any(kw in low for kw in _THEME_KEYWORDS_FICTION):
         return False
-    return all(w[:1].isupper() and w.isalpha() for w in words)
+    if not all(w[:1].isupper() and w.isalpha() for w in words):
+        return False
+    return words[0].lower() in _COMMON_SURNAMES or len(words) == 2
 
 
 def _chunk_position_label(ch: IndexedChunk, total_chunks: int) -> str:
@@ -140,12 +147,6 @@ def _ground_section_citations(
             refs = ", ".join(f"[Chương {c}]" for c in sorted(valid_pool)[:4])
             cleaned = f"{cleaned}\n\n*Nguồn đối chiếu: {refs}*".strip()
             kept_chaps = set(sorted(valid_pool)[:4])
-        elif len(kept_chaps) == 1 and len(valid_pool) >= 2:
-            extra = [c for c in sorted(valid_pool) if c not in kept_chaps][:2]
-            if extra:
-                refs = ", ".join(f"[Chương {c}]" for c in extra)
-                cleaned = f"{cleaned}\n\n*Đối chiếu thêm: {refs}*".strip()
-                kept_chaps.update(extra)
 
     return cleaned, removed, kept_chaps
 
@@ -173,7 +174,22 @@ class AspectSummarizer:
     ) -> list[str]:
         body_chapters = book_index.body_chapters or book_index.chapters
         genre = book_index.metadata.genre
-        overview_parts = [f"- {ch.title}: {' '.join((l1_cache.get(f'ch_{ch.chapter_id}') or book_index.chapter_text(ch.chapter_id)).split()[:90])}" for ch in body_chapters[:16]]
+        # Sample evenly across ALL body chapters (up to 24), preferring L1 notes or middle representative text.
+        if len(body_chapters) > 24:
+            step = len(body_chapters) / 24
+            sampled = [body_chapters[min(len(body_chapters) - 1, int(i * step))] for i in range(24)]
+        else:
+            sampled = list(body_chapters)
+        overview_parts: list[str] = []
+        for ch in sampled:
+            cached = (l1_cache.get(f"ch_{ch.chapter_id}") or "").strip()
+            if cached:
+                snippet = " ".join(cached.split()[:90])
+            else:
+                words = book_index.chapter_text(ch.chapter_id).split()
+                mid = max(0, (len(words) // 2) - 45) if len(words) > 220 else 0
+                snippet = " ".join(words[mid : mid + 90])
+            overview_parts.append(f"- {ch.title}: {snippet}")
         genre_rule = (
             " Với tiểu thuyết/truyện, TUYỆT ĐỐI KHÔNG dùng tên riêng nhân vật đơn lẻ làm tên trụ cột "
             "(phải đặt theo chủ đề, xung đột, tâm lý hoặc giá trị tư tưởng trừu tượng)."
@@ -247,8 +263,6 @@ class AspectSummarizer:
                     distinct_chaps.add(cand.chapter_id)
                 if len(chunks) >= 8:
                     break
-        if len(chunks) > 8:
-            chunks = diversify_by_token_coverage(chunks, top_k=8)
         return chunks[:8]
 
     def summarize(
@@ -278,17 +292,23 @@ class AspectSummarizer:
             )
 
         mode_label = "aspect_custom" if custom_aspects else "aspect_auto"
-        model_key = f"{self.config.think_model}|m2"
+        model_key = f"{self.config.think_model}|m2|{self.config.cache_version}"
         l1_cache = self.store.load_l1_cache(meta.content_sha256, model_key) if self.store else {}
 
-        aspects = [a.strip() for a in (custom_aspects or []) if a.strip()]
+        aspects = list(dict.fromkeys(a.strip() for a in (custom_aspects or []) if a.strip()))[:10]
         if not aspects:
             aspects = self._extract_auto_themes(book_index, l1_cache, call_logs)
 
         total_target = target_words or max(600, min(1400, len(aspects) * 200))
-        per_aspect_words = max(120, min(320, int(total_target / max(1, len(aspects)))))
+        per_aspect_words = max(120, min(800, int(total_target / max(1, len(aspects)))))
         include_pages = not meta.estimated_page
-        retriever = HybridRetriever(bm25_index, book_index.chunks, dense_scorer=self.dense_scorer)
+        retriever = HybridRetriever(
+            bm25_index,
+            book_index.chunks,
+            dense_scorer=self.dense_scorer,
+            dense_mode=self.config.dense_mode,
+            dense_max_pool=self.config.dense_max_pool,
+        )
         is_flat_book = meta.structure_type == "flat"
         valid_toc_nums: set[int] = set()
         if book_index.toc_headings and not is_flat_book:
@@ -324,6 +344,9 @@ class AspectSummarizer:
                     "body": "Không tìm thấy bằng chứng rõ ràng cho khía cạnh này trong sách.",
                     "evidence_chapters": [],
                     "cited_chapters": [],
+                    "positions": [],
+                    "evidence_chunk_ids": [],
+                    "evidence_text": "",
                     "removed": 0,
                 }
 
@@ -352,17 +375,35 @@ class AspectSummarizer:
                     f"trong các trích đoạn trên (viết mạch lạc, đi thẳng vào ý chính; không kể lại câu chuyện từ đầu đến cuối). "
                     f"BẮT BUỘC trích dẫn nguồn dạng [Chương X] sau mỗi ý chính theo đúng số chương được cung cấp, khoảng {per_aspect_words} từ."
                 )
-            try:
-                out = self.client.summarize_think(
-                    [ev_text],
-                    request=req,
-                    style="sach",
-                    length_text=f"khoảng {per_aspect_words} từ",
-                    temperature=self.config.temperature,
-                    max_tokens=min(self.config.max_output_tokens, 1536),
-                    stage=f"mode3_aspect_{idx + 1}",
-                    call_logs=call_logs,
+            def _run_gen(active_ev_text: str, stage_suffix: str) -> dict[str, Any]:
+                out_r, _ = call_with_retry(
+                    lambda temp, mtoks: self.client.summarize_think(
+                        [active_ev_text],
+                        request=req,
+                        style="sach",
+                        length_text=f"khoảng {per_aspect_words} từ",
+                        temperature=temp,
+                        max_tokens=mtoks,
+                        stage=f"mode3_aspect_{idx + 1}{stage_suffix}",
+                        call_logs=call_logs,
+                    ),
+                    lambda r: verify_summary(
+                        r.get("summary", ""),
+                        active_ev_text,
+                        mode=mode_label,
+                        artifacts=r.get("artifacts"),
+                        truncated=bool(r.get("truncated")),
+                        max_unsupported=12,
+                    ),
+                    base_temperature=self.config.temperature,
+                    base_max_tokens=min(self.config.max_output_tokens, 1536),
+                    max_tokens_cap=min(self.config.max_output_tokens, 2304),
+                    max_attempts=2,
                 )
+                return out_r
+
+            try:
+                out = _run_gen(ev_text, "")
             except ContextLengthError:
                 trimmed = "\n\n".join(
                     _format_chunk_for_aspect(
@@ -375,18 +416,9 @@ class AspectSummarizer:
                     for c, cnum in zip(ev_chunks[:4], chunk_cnums[:4])
                 )
                 allowed_chaps = set() if use_honest_flat_labels else set(chunk_cnums[:4])
-                out = self.client.summarize_think(
-                    [trimmed],
-                    request=req,
-                    style="sach",
-                    length_text=f"khoảng {per_aspect_words} từ",
-                    temperature=self.config.temperature,
-                    max_tokens=min(self.config.max_output_tokens, 1536),
-                    stage=f"mode3_aspect_{idx + 1}_trim",
-                    call_logs=call_logs,
-                )
+                out = _run_gen(trimmed, "_trim")
 
-            raw_body = (out.get("summary") or "").strip()
+            raw_body = trim_to_complete_sentence((out.get("summary") or "").strip())
             # Drop redundant leading aspect title if the model repeated it
             lines = raw_body.splitlines()
             if lines and lines[0].lstrip("#* ").lower().startswith(asp.lower()[:15]):
@@ -397,14 +429,24 @@ class AspectSummarizer:
                 valid_toc_nums,
                 allow_chapter_fallback=(not use_honest_flat_labels),
             )
-            if use_honest_flat_labels and not re.search(r"\[(đầu sách|giữa sách|cuối sách)\]", grounded_body, re.I):
-                pos_tags = list(dict.fromkeys(f"[{_chunk_position_label(c, total_chapters_n)}]" for c in ev_chunks))
-                grounded_body = f"{grounded_body}\n\n*Nguồn đối chiếu: {', '.join(pos_tags[:3])}*".strip()
+            ev_positions = list(dict.fromkeys(_chunk_position_label(c, total_chapters_n) for c in ev_chunks))
+            cited_positions: list[str] = []
+            if use_honest_flat_labels:
+                for lbl in ("Đầu sách", "Giữa sách", "Cuối sách"):
+                    if re.search(rf"\[{re.escape(lbl)}\]", grounded_body, re.I):
+                        cited_positions.append(lbl)
+                if not cited_positions:
+                    pos_tags = [f"[{p}]" for p in ev_positions[:3]]
+                    grounded_body = f"{grounded_body}\n\n*Nguồn đối chiếu: {', '.join(pos_tags)}*".strip()
+                    cited_positions = list(ev_positions[:3])
             return {
                 "aspect": asp,
                 "body": grounded_body,
                 "evidence_chapters": sorted(allowed_chaps),
                 "cited_chapters": sorted(cited_chaps),
+                "positions": cited_positions if use_honest_flat_labels else [],
+                "evidence_chunk_ids": [c.chunk_id for c in ev_chunks],
+                "evidence_text": ev_text,
                 "removed": removed_cnt,
             }
 
@@ -413,13 +455,24 @@ class AspectSummarizer:
         final_summary = "\n\n".join(final_blocks).strip()
 
         phantom_removed = sum(sec["removed"] for sec in sections_out)
-        cross_chap_sections = sum(1 for sec in sections_out if len(sec["cited_chapters"]) >= 2)
+        if use_honest_flat_labels:
+            cross_chap_sections = sum(1 for sec in sections_out if len(sec.get("positions") or []) >= 2)
+        else:
+            cross_chap_sections = sum(1 for sec in sections_out if len(sec["cited_chapters"]) >= 2)
         citations = [
-            {"aspect": sec["aspect"], "chapters": sec["cited_chapters"], "evidence_chapters": sec["evidence_chapters"]}
+            {
+                "aspect": sec["aspect"],
+                "chapters": sec["cited_chapters"],
+                "positions": sec.get("positions") or [],
+                "evidence_chapters": sec["evidence_chapters"],
+                "evidence_chunk_ids": sec.get("evidence_chunk_ids") or [],
+            }
             for sec in sections_out
         ]
 
-        full_ev_text = "\n\n".join(book_index.chapter_text(ch.chapter_id) for ch in body_chapters[:6])
+        full_ev_text = "\n\n".join(sec.get("evidence_text") or "" for sec in sections_out) or "\n\n".join(
+            book_index.chapter_text(ch.chapter_id) for ch in body_chapters[:6]
+        )
         ver = verify_summary(
             final_summary,
             full_ev_text,
@@ -445,6 +498,7 @@ class AspectSummarizer:
             latency_s=round(time.perf_counter() - t0, 3),
             metadata={
                 "aspects": aspects,
+                "flat_position_mode": use_honest_flat_labels,
                 "cross_chapter_sections": cross_chap_sections,
                 "cross_chapter_rate": round(cross_chap_sections / max(1, len(sections_out)), 4),
                 "phantom_citations_removed": phantom_removed,

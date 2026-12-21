@@ -1,4 +1,4 @@
-"""CLI entrypoint to launch the BookSum v3.5 REST API server (FastAPI/uvicorn or stdlib)."""
+"""CLI entrypoint to launch the BookSum v3.7 REST API server (FastAPI/uvicorn or stdlib)."""
 from __future__ import annotations
 
 import argparse

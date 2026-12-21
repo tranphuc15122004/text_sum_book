@@ -246,6 +246,8 @@ run_eval_modes() {
       echo "ERROR: System One (DECIDER_URL=${DECIDER_URL}) not reachable for summ_infer_decider." >&2; exit 1;
     }
     decider_args=(--decider-url "$DECIDER_URL")
+  elif [[ -n "$DECIDER_URL" ]] && curl -sf "${DECIDER_URL%/}/health" >/dev/null 2>&1; then
+    decider_args=(--decider-url "$DECIDER_URL")
   fi
   local manifest_args=()
   if [[ -f "${OUT_DIR}/manifest.json" ]]; then

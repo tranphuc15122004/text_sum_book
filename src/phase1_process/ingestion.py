@@ -5,7 +5,10 @@ import tempfile
 from pathlib import Path
 from typing import Protocol
 
-from pypdf import PdfReader
+try:
+    from pypdf import PdfReader
+except ImportError:
+    PdfReader = None  # type: ignore[assignment]
 
 from src.config.settings import Settings
 from src.models.schemas import DocumentPage, RawDocument

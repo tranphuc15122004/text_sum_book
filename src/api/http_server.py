@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import urlsplit
 
-from src.api.worker import BookSumAPIService
+from src.api.worker import BookSumAPIService, PayloadTooLargeError, UnsupportedDocumentError
 
 
 def create_stdlib_http_server(
@@ -16,6 +18,7 @@ def create_stdlib_http_server(
     port: int = 0,
 ) -> tuple[ThreadingHTTPServer, str]:
     """Start an HTTP server wrapping `BookSumAPIService` and return `(server, base_url)`."""
+    max_body_bytes = int(service.config.max_upload_bytes * 1.4) + 65536
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
@@ -30,19 +33,20 @@ def create_stdlib_http_server(
             self.wfile.write(raw)
 
         def do_GET(self) -> None:
-            if self.path == "/health":
-                self._send(200, {"status": "ok", "service": "booksum-v3"})
+            path = urlsplit(self.path).path
+            if path == "/health":
+                self._send(200, {"status": "ok", "service": "booksum-v3", "version": "3.7.0"})
                 return
-            if self.path.startswith("/api/v1/jobs/"):
-                jid = self.path.split("/")[-1]
+            if path.startswith("/api/v1/jobs/"):
+                jid = path.split("/")[-1]
                 job = service.db.get_job(jid)
                 if not job:
                     self._send(404, {"error": f"Job not found: {jid}"})
                     return
                 self._send(200, job)
                 return
-            if self.path.startswith("/api/v1/batches/"):
-                bid = self.path.split("/")[-1]
+            if path.startswith("/api/v1/batches/"):
+                bid = path.split("/")[-1]
                 batch = service.db.get_batch(bid)
                 if not batch:
                     self._send(404, {"error": f"Batch not found: {bid}"})
@@ -52,13 +56,25 @@ def create_stdlib_http_server(
             self._send(404, {"error": "Not found"})
 
         def do_POST(self) -> None:
-            length = int(self.headers.get("Content-Length") or 0)
-            body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            path = urlsplit(self.path).path
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self._send(400, {"error": "Invalid Content-Length"})
+                return
+            if length < 0 or length > max_body_bytes:
+                self._send(413, {"error": "Request body too large"})
+                return
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                self._send(400, {"error": f"Invalid JSON body: {exc}"})
+                return
 
             try:
-                if self.path == "/api/v1/books/upload":
+                if path == "/api/v1/books/upload":
                     if body.get("content_b64") is not None:
-                        raw_bytes = base64.b64decode(body["content_b64"])
+                        raw_bytes = base64.b64decode(body["content_b64"], validate=True)
                     elif body.get("content") is not None:
                         raw_bytes = str(body["content"]).encode("utf-8")
                     else:
@@ -72,7 +88,7 @@ def create_stdlib_http_server(
                     self._send(201, res)
                     return
 
-                if self.path == "/api/v1/jobs":
+                if path == "/api/v1/jobs":
                     res = service.submit_jobs(
                         book_ids=body.get("book_ids"),
                         batch_id=body.get("batch_id"),
@@ -86,11 +102,14 @@ def create_stdlib_http_server(
                     self._send(202, res)
                     return
 
-                if self.path == "/api/v1/summarize":
+                if path == "/api/v1/summarize":
                     if body.get("content_b64") is not None:
-                        raw_bytes = base64.b64decode(body["content_b64"])
+                        raw_bytes = base64.b64decode(body["content_b64"], validate=True)
+                    elif body.get("content") is not None:
+                        raw_bytes = str(body["content"]).encode("utf-8")
                     else:
-                        raw_bytes = str(body.get("content") or "").encode("utf-8")
+                        self._send(400, {"error": "Missing content_b64 or content"})
+                        return
                     res = service.summarize_sync(
                         filename=body.get("filename", "book.txt"),
                         raw_bytes=raw_bytes,
@@ -100,14 +119,19 @@ def create_stdlib_http_server(
                         custom_aspects=body.get("custom_aspects"),
                         target_words=body.get("target_words"),
                         spoiler_keywords=body.get("spoiler_keywords"),
+                        use_agent=body.get("use_agent"),
                     )
                     self._send(200, res)
                     return
 
                 self._send(404, {"error": "Not found"})
+            except PayloadTooLargeError as exc:
+                self._send(413, {"error": str(exc)})
+            except UnsupportedDocumentError as exc:
+                self._send(422, {"error": str(exc)})
             except KeyError as exc:
                 self._send(404, {"error": str(exc)})
-            except ValueError as exc:
+            except (ValueError, binascii.Error) as exc:
                 self._send(400, {"error": str(exc)})
 
     server = ThreadingHTTPServer((host, port), Handler)

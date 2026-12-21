@@ -1,9 +1,9 @@
-"""Runtime configuration for BookSum v3.5 (B200 vLLM production vs T4 local dev)."""
+"""Runtime configuration for BookSum v3.7 (B200 vLLM production vs T4 local dev)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 
@@ -44,6 +44,19 @@ class BookSumV3Config:
 
     # Mode 4 relevance cap (slashes per-query LLM calls from 16 -> 8).
     mode4_rel_top_k: int = 8
+
+    # BookSum v3.7 runtime & ablation flags
+    dense_mode: Literal["off", "rescue", "rrf"] = "rescue"
+    dense_max_pool: int = 256
+    decider_mode: Literal["off", "selective"] = "selective"
+    decider_max_sentences: int = 120
+    entity_guard_mode: Literal["off", "hint_only", "strict_exact"] = "strict_exact"
+    http_max_retries: int = 3
+    http_backoff_base_s: float = 0.75
+    send_vllm_top_k: bool = True
+    ocr_per_page_min_chars: int = 30
+    cache_version: str = "v3.7"
+    max_upload_bytes: int = 50 * 1024 * 1024
 
     @classmethod
     def from_yaml(cls, path: Path | str) -> "BookSumV3Config":
