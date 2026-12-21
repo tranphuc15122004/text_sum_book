@@ -9,7 +9,8 @@ build/
 dist/
 sample_data.zip
 textsum_anhHa.zip
-docs/
+docs/*
+!docs/*.md
 server_artifacts
 output/
 
