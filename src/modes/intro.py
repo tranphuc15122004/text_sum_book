@@ -11,8 +11,8 @@ import time
 from typing import Any
 
 from src.core.config import BookSumV3Config
-from src.core.think_protocol import parse_length_request
-from src.core.verifier import call_with_retry, detect_boilerplate, verify_summary
+from src.core.think_protocol import parse_length_request, strip_artifacts
+from src.core.verifier import BOILERPLATE_PATTERNS, calibrate_length_target, call_with_retry, detect_boilerplate, verify_summary
 from src.core.vllm_adapter import DualProtocolVLLMClient
 from src.indexing.models import BookIndex
 from src.indexing.store import BookIndexStore
@@ -21,6 +21,35 @@ from src.modes.base import ModeResult
 _AUDIENCE_FOR_RE = re.compile(r"(dành cho|phù hợp với|nên đọc|độc giả mục tiêu)", re.I)
 _AUDIENCE_NOT_FOR_RE = re.compile(r"(không dành cho|không phù hợp với|cân nhắc nếu không|tránh đọc nếu)", re.I)
 _CHAP_REF_RE = re.compile(r"\b(?:chương|hồi|phần|chapter)\s+(\d+)\b", re.I)
+_PLACEHOLDER_AUD_RE = re.compile(r"(\.\.\.|…|:\s*(?:phù hợp với|không phù hợp với)\s*$)", re.I)
+_GENERIC_SPOILER_STOP = {
+    "ông", "bà", "anh", "cô", "chị", "em", "nó", "họ", "mình", "cho", "với", "nhưng", "khi", "nếu", "được", "không",
+    "một", "hai", "này", "đó", "của", "trong", "ngoài", "trên", "dưới", "cùng", "đã", "sẽ", "đang",
+}
+
+
+def _strip_intro_boilerplate(text: str) -> str:
+    """Remove ebook watermarks/download URLs without clipping real narrative sentences."""
+    if not text:
+        return ""
+    cleaned_lines: list[str] = []
+    for ln in text.splitlines():
+        if any(pat.search(ln) for label, pat in BOILERPLATE_PATTERNS if label == "tải ebook"):
+            # Only strip the offending URL/watermark fragment inside a narrative line
+            fixed = re.sub(r"(?i)(?:https?://)?(?:www\.)?(?:dtv-ebook|sachvui|tve-4u|isach|thuviensach)\.(?:com|org|net|vn|info)(?:/\S*)?", "", ln)
+            fixed = re.sub(r"[ \t]{2,}", " ", fixed).strip()
+            if fixed:
+                cleaned_lines.append(fixed)
+        else:
+            cleaned_lines.append(ln)
+    return "\n".join(cleaned_lines).strip()
+
+
+def _is_valid_audience_line(line: str) -> bool:
+    if not line or _PLACEHOLDER_AUD_RE.search(line):
+        return False
+    after_colon = line.split(":", 1)[1].strip() if ":" in line else line.strip()
+    return len(after_colon.split()) >= 5
 
 
 def _withheld_chapter_hits(summary: str, withheld_ids: list[int]) -> list[int]:
@@ -71,7 +100,7 @@ class IntroSummarizer:
 
         if meta.genre == "fiction":
             body_words = max(1, sum(c.word_count for c in body_chapters))
-            word_budget = max(120, min(4500, int(body_words * max_ratio)))
+            word_budget = max(220, min(4500, int(body_words * max_ratio)))
             kept_parts: list[str] = []
             allowed_ids: list[int] = []
             used_words = 0
@@ -143,15 +172,25 @@ class IntroSummarizer:
 
     @staticmethod
     def _build_request(genre: str, target_words: int, strict_retry: bool = False) -> str:
-        aud = "Cuối đoạn BẮT BUỘC có mục 'Dành cho ai' và 'Không dành cho ai'."
+        aud = (
+            "Cuối bài BẮT BUỘC viết đúng 2 dòng định vị độc giả cụ thể theo nội dung cuốn sách "
+            "(KHÔNG viết chung chung hay dùng dấu '...'): "
+            "`**Dành cho ai:** ...` và `**Không dành cho ai:** ...`."
+        )
         if genre == "fiction":
             no_spoil = (
-                "CẢNH BÁO NGHIÊM NGẶT: Chỉ giới thiệu nhân vật, bối cảnh mở đầu và xung đột khơi gợi tò mò; "
+                "CẢNH BÁO NGHIÊM NGẶT: Viết mạch lạc, lôi cuốn về nhân vật chính, bối cảnh và biến cố mở đầu khơi gợi tò mò "
+                "(tối đa 1 câu về tác giả, KHÔNG kể tiểu sử dài dòng); "
                 "TUYỆT ĐỐI KHÔNG tiết lộ kết cục, danh tính hung thủ, cái chết hay nút thắt cuối."
             )
             if strict_retry:
                 no_spoil += " CHỈ DỪNG Ở TÌNH HUỐNG KHỞI ĐẦU, KHÔNG ĐOÁN PHẦN KẾT."
             return f"Viết bài giới thiệu 30s cho tiểu thuyết/truyện khoảng {target_words} từ. {no_spoil} {aud}"
+        if genre == "anthology":
+            return (
+                f"Viết bài giới thiệu 30s cho sách tuyển tập/tra cứu khoảng {target_words} từ: "
+                f"nêu phạm vi chủ đề lớn, cách sắp xếp nội dung và 2–3 ví dụ tiêu biểu (không liệt kê khô khan). {aud}"
+            )
         return (
             f"Viết bài giới thiệu 30s cho sách kỹ năng/kiến thức khoảng {target_words} từ: "
             f"nêu bật vấn đề sách giải quyết, luận điểm độc đáo của tác giả và giá trị thực tiễn người đọc nhận được. {aud}"
@@ -244,8 +283,9 @@ class IntroSummarizer:
             base_temperature=self.config.temperature,
             base_max_tokens=min(self.config.max_output_tokens, 1024),
             max_attempts=2,
+            retry_on_length=True,
         )
-        summary = gen_res.get("summary", "").strip()
+        summary = _strip_intro_boilerplate(strip_artifacts(gen_res.get("summary", "").strip()))
         withheld_hits = _withheld_chapter_hits(summary, withheld_ids)
         spoiler_flagged = bool(withheld_hits) or ("zero_spoiler" in ver.failed_checks)
         audit_note = ""
@@ -269,8 +309,27 @@ class IntroSummarizer:
                 stage="mode1_intro_spoiler_rewrite",
                 call_logs=call_logs,
             )
-            if retry_out.get("summary"):
-                summary = retry_out["summary"].strip()
+            cand_summary = _strip_intro_boilerplate(strip_artifacts((retry_out.get("summary") or "").strip()))
+            # Regression fix (`XaXomMui` 28w / `mot-nua-hon-toi` 93w): retry with calibrated length
+            # if rewrite collapsed too short instead of blindly accepting a tiny stub.
+            if cand_summary and len(cand_summary.split()) < 100 and meta.total_words >= 300:
+                cal_words = calibrate_length_target(target_words, target_words, len(cand_summary.split()))
+                retry_out2 = self.client.summarize_think(
+                    [strict_slice],
+                    request=self._build_request(meta.genre, cal_words, strict_retry=True),
+                    style="sach",
+                    length_text=f"khoảng {cal_words} từ",
+                    temperature=0.25,
+                    max_tokens=min(self.config.max_output_tokens, 1024),
+                    stage="mode1_intro_spoiler_rewrite_len",
+                    call_logs=call_logs,
+                )
+                cand2 = _strip_intro_boilerplate(strip_artifacts((retry_out2.get("summary") or "").strip()))
+                if len(cand2.split()) > len(cand_summary.split()):
+                    cand_summary = cand2
+                    retry_out = retry_out2
+            if cand_summary and (len(cand_summary.split()) >= 80 or not summary or len(cand_summary.split()) >= len(summary.split())):
+                summary = cand_summary
                 allowed_ids = strict_allowed
                 withheld_ids = strict_withheld
                 withheld_hits = _withheld_chapter_hits(summary, withheld_ids)
@@ -286,41 +345,46 @@ class IntroSummarizer:
                     max_unsupported=5,
                 )
 
-        # Deterministic residual spoiler guard for fiction: strip sentences leaking ending keywords
+        # Deterministic residual spoiler guard for fiction: only strip sentences hitting
+        # distinctive spoiler keywords (ignore short/generic Vietnamese words like "ông", "cho").
         if meta.genre == "fiction" and summary and spoiler_keywords:
-            rem_hits = [kw for kw in spoiler_keywords if kw and kw.lower() in summary.lower()]
+            distinctive_kws = [
+                kw for kw in spoiler_keywords
+                if kw and len(kw.strip()) >= 4 and kw.strip().lower() not in _GENERIC_SPOILER_STOP
+            ]
+            rem_hits = [kw for kw in distinctive_kws if kw.lower() in summary.lower()]
             if rem_hits:
                 sents = re.split(r"(?<=[.!?…\n])\s+", summary)
                 kept_sents = [
                     s for s in sents
                     if not any(kw.lower() in s.lower() for kw in rem_hits)
                 ]
-                if kept_sents:
+                if kept_sents and len(" ".join(kept_sents).split()) >= 40:
                     summary = " ".join(kept_sents).strip()
                     ver = verify_summary(
                         summary,
                         sliced_text,
                         mode="intro",
                         length_spec=length_spec,
-                        spoiler_keywords=spoiler_keywords,
+                        spoiler_keywords=distinctive_kws,
                         max_unsupported=5,
                     )
 
-        # Ensure both audience positioning sides ('Dành cho' and 'Không dành cho') are present
+        # Ensure both audience positioning sides ('Dành cho' and 'Không dành cho') are present and non-placeholder
         positive_aud = re.sub(r"không\s+(?:dành\s+cho|phù\s+hợp\s+với)", "", summary, flags=re.I)
         has_for = bool(_AUDIENCE_FOR_RE.search(positive_aud))
         has_not_for = bool(_AUDIENCE_NOT_FOR_RE.search(summary))
         if summary and not (has_for and has_not_for):
             aud_sys = (
-                "Dựa trên bài giới thiệu sách, viết ĐÚNG 2 dòng ngắn gọn định vị độc giả:\n"
-                "**Dành cho ai:** Phù hợp với ...\n"
-                "**Không dành cho ai:** Không phù hợp với ..."
+                "Dựa trên bài giới thiệu sách, viết ĐÚNG 2 dòng cụ thể định vị độc giả (KHÔNG dùng dấu '...'):\n"
+                "**Dành cho ai:** Phù hợp với <đối tượng cụ thể theo nội dung sách>.\n"
+                "**Không dành cho ai:** Không phù hợp với <đối tượng cụ thể không hợp sách>."
             )
             try:
                 aud_out = self.client.generate_structured(
                     aud_sys,
-                    f"[BÀI GIỚI THIỆU]\n{summary}",
-                    max_tokens=160,
+                    f"[TÊN SÁCH] {meta.title}\n[THỂ LOẠI] {meta.genre}\n[BÀI GIỚI THIỆU]\n{summary}",
+                    max_tokens=180,
                     temperature=0.0,
                     stage="mode1_audience_fix",
                     call_logs=call_logs,
@@ -328,21 +392,25 @@ class IntroSummarizer:
                 aud_txt = (aud_out.get("text") or "").strip()
             except Exception:
                 aud_txt = ""
+            genre_fallback_for = (
+                f"**Dành cho ai:** Phù hợp với người yêu thích tác phẩm truyện/tiểu thuyết và muốn khám phá câu chuyện trong {meta.title}."
+                if meta.genre == "fiction"
+                else f"**Dành cho ai:** Phù hợp với độc giả muốn nắm nhanh các luận điểm và giá trị thực tiễn từ {meta.title}."
+            )
+            genre_fallback_not = (
+                "**Không dành cho ai:** Không phù hợp với người đọc chỉ tìm tài liệu hướng dẫn kỹ năng hoặc kiến thức tra cứu thuần túy."
+                if meta.genre == "fiction"
+                else "**Không dành cho ai:** Không phù hợp với người đọc đang tìm một tác phẩm kể chuyện giải trí hoặc muốn tóm tắt từng tình tiết nhỏ."
+            )
             lines_to_add: list[str] = []
             if not has_for:
                 m_for = re.search(r"(?im)^.*(?:dành cho|phù hợp với).*$", aud_txt)
-                lines_to_add.append(
-                    m_for.group(0).strip()
-                    if m_for
-                    else "**Dành cho ai:** Phù hợp với độc giả quan tâm đến chủ đề và phong cách của cuốn sách."
-                )
+                cand_for = m_for.group(0).strip() if m_for else ""
+                lines_to_add.append(cand_for if _is_valid_audience_line(cand_for) else genre_fallback_for)
             if not has_not_for:
                 m_not = re.search(r"(?im)^.*(?:không dành cho|không phù hợp với).*$", aud_txt)
-                lines_to_add.append(
-                    m_not.group(0).strip()
-                    if m_not
-                    else "**Không dành cho ai:** Không phù hợp với người đọc tìm kiếm nội dung quá ngắn gọn hoặc khác thể loại."
-                )
+                cand_not = m_not.group(0).strip() if m_not else ""
+                lines_to_add.append(cand_not if _is_valid_audience_line(cand_not) else genre_fallback_not)
             if lines_to_add:
                 summary = f"{summary}\n\n" + "\n".join(lines_to_add)
                 has_for = bool(_AUDIENCE_FOR_RE.search(summary))

@@ -10,13 +10,15 @@ Fixes the core bottlenecks measured in `b200_full_8b`:
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from typing import Any
 
 from src.core.config import BookSumV3Config
-from src.core.think_protocol import estimate_tagged_tokens, parse_length_request
-from src.core.verifier import BOILERPLATE_PATTERNS, call_with_retry, verify_conclusion_binary, verify_summary
+from src.core.decider import BookSumDecider
+from src.core.think_protocol import estimate_tagged_tokens, parse_length_request, strip_artifacts
+from src.core.verifier import BOILERPLATE_PATTERNS, calibrate_length_target, call_with_retry, verify_conclusion_binary, verify_summary
 from src.core.vllm_adapter import ContextLengthError, DualProtocolVLLMClient
 from src.indexing.models import BookIndex, IndexedChapter
 from src.indexing.store import BookIndexStore
@@ -28,12 +30,14 @@ def _genre_guidance(genre: str) -> str:
         return (
             "Thể loại Tiểu thuyết/Truyện: Tóm lược mạch diễn biến sự kiện, sự phát triển tâm lý nhân vật, "
             "các bước ngoặt theo đúng trình tự từ đầu đến cuối và BAO GỒM trọn vẹn cái kết. "
+            "Viết liền mạch, giàu ngữ cảnh để đảm bảo độ đầy đủ. "
             "Loại bỏ lời cảm ơn, mục lục và các đoạn dẫn dắt rườm rà."
         )
     if genre == "anthology":
         return (
-            "Thể loại Tuyển tập/Hỏi-đáp/Tra cứu: Hệ thống hóa các nhóm nội dung và kiến thức tiêu biểu theo trình tự phần, "
-            "giữ ý cốt lõi, tránh liệt kê vụn vặt rời rạc."
+            "Thể loại Tuyển tập/Hỏi-đáp/Tra cứu: Gom nội dung thành các NHÓM CHỦ ĐỀ theo trình tự sách, "
+            "tóm lược kiến thức cốt lõi và phân tích 2–3 ví dụ/mục tiêu biểu ở mỗi nhóm. "
+            "TUYỆT ĐỐI KHÔNG chép lại danh sách đánh số mục lục hay liệt kê tiêu đề rời rạc."
         )
     return (
         "Thể loại Sách kỹ năng/Kiến thức/Lịch sử (Non-fiction): Tập trung vào tư duy cốt lõi, hệ thống lập luận, "
@@ -83,10 +87,12 @@ class SequentialSummarizer:
         client: DualProtocolVLLMClient,
         config: BookSumV3Config,
         store: BookIndexStore | None = None,
+        decider: BookSumDecider | None = None,
     ) -> None:
         self.client = client
         self.config = config
         self.store = store
+        self.decider = decider
 
     def _summarize_with_split(
         self,
@@ -97,34 +103,60 @@ class SequentialSummarizer:
         stage: str,
         call_logs: list[dict[str, Any]],
         depth: int = 0,
+        retry_on_length: bool = False,
     ) -> dict[str, Any]:
         """Summarize text with automatic recursive halving if ContextLengthError occurs."""
+        length_spec = parse_length_request(length_text) if (retry_on_length and length_text) else None
         try:
-            gen_fn = lambda temp, mtoks: self.client.summarize_think(
-                [text],
-                request=request,
-                style="sach",
-                length_text=length_text,
-                temperature=temp,
-                max_tokens=mtoks,
-                stage=stage,
-                call_logs=call_logs,
-            )
+            attempt_holder = {"count": 0, "last_words": 0, "asked": length_spec["value"] if (length_spec and length_spec.get("value")) else 0}
+
+            def _gen(temp: float, mtoks: int) -> dict[str, Any]:
+                attempt_holder["count"] += 1
+                cur_req = request
+                cur_len = length_text
+                if (
+                    retry_on_length
+                    and attempt_holder["count"] > 1
+                    and length_spec
+                    and attempt_holder["last_words"] > 0
+                    and attempt_holder["asked"]
+                ):
+                    target_w = int(length_spec.get("value") or round((length_spec["min"] + length_spec["max"]) / 2))
+                    if attempt_holder["last_words"] < int(length_spec["min"] * 0.65):
+                        new_w = calibrate_length_target(attempt_holder["asked"], target_w, attempt_holder["last_words"])
+                        cur_len = f"khoảng {new_w} từ"
+                        cur_req = f"{request} Viết đầy đủ hơn (mục tiêu {cur_len})."
+                out = self.client.summarize_think(
+                    [text],
+                    request=cur_req,
+                    style="sach",
+                    length_text=cur_len,
+                    temperature=temp,
+                    max_tokens=mtoks,
+                    stage=stage,
+                    call_logs=call_logs,
+                )
+                attempt_holder["last_words"] = len((out.get("summary") or "").split())
+                return out
+
             ver_fn = lambda r: verify_summary(
                 r.get("summary", ""),
                 text,
                 mode="sequential",
+                length_spec=length_spec,
                 artifacts=r.get("artifacts"),
                 truncated=bool(r.get("truncated")),
                 max_unsupported=6,
             )
-            res, _ = call_with_retry(
-                gen_fn,
+            res, ver = call_with_retry(
+                _gen,
                 ver_fn,
                 base_temperature=self.config.temperature,
                 base_max_tokens=min(self.config.max_output_tokens, 2048),
                 max_attempts=2,
+                retry_on_length=retry_on_length,
             )
+            res["verification_failed"] = list(ver.failed_checks)
             return res
         except ContextLengthError:
             words = text.split()
@@ -221,10 +253,17 @@ class SequentialSummarizer:
                     length_text=length_hint,
                     stage="mode2_fast_path",
                     call_logs=call_logs,
+                    retry_on_length=(resolved_target >= 400),
                 )
-                final_summary = res["summary"]
-                last_artifacts = res.get("artifacts") or []
-                last_truncated = bool(res.get("truncated"))
+                fp_failed = set(res.get("verification_failed") or [])
+                if "not_degenerate" in fp_failed or "not_truncated" in fp_failed or not (res.get("summary") or "").strip():
+                    # Regression fix (`ngay-ca-buffett`): never emit a degenerate/truncated fast-path output;
+                    # fall back seamlessly to Route 2 (`chapter_aware_pyramid`).
+                    final_summary = ""
+                else:
+                    final_summary = res["summary"]
+                    last_artifacts = res.get("artifacts") or []
+                    last_truncated = bool(res.get("truncated"))
             except ContextLengthError:
                 final_summary = ""
 
@@ -237,48 +276,137 @@ class SequentialSummarizer:
             missing_chapters: list[IndexedChapter] = []
             for ch in body_chapters:
                 ck = f"ch_{ch.chapter_id}"
-                if ck in cached_l1 and cached_l1[ck].strip():
-                    notes_by_cid[ch.chapter_id] = cached_l1[ck]
+                clean_cached = _strip_boilerplate(strip_artifacts(cached_l1.get(ck, "")))
+                if clean_cached.strip():
+                    notes_by_cid[ch.chapter_id] = clean_cached
                 else:
                     missing_chapters.append(ch)
             l1_cache_hit = bool(body_chapters) and (len(missing_chapters) == 0)
 
-            per_chap_target = max(120, min(420, int(resolved_target / max(1, len(body_chapters)) * 1.35)))
+            n_chaps = max(1, len(body_chapters))
+            single_chap_multi_chunk = (
+                n_chaps == 1 and len(book_index.chunks_for_chapter(body_chapters[0].chapter_id)) > 1
+            )
+
+            def _chapter_target_words(ch: IndexedChapter) -> int:
+                # Regression fix (v3.6 Bug B): drop the old hard 420-word cap that crushed
+                # single/few-chapter 50K-150K token books into ~420-450 words!
+                if n_chaps == 1:
+                    return resolved_target
+                if n_chaps <= 8:
+                    weight = ch.word_count / max(1, body_words)
+                    return max(180, min(resolved_target, int(resolved_target * weight * 1.30)))
+                return max(120, min(420, int(resolved_target / n_chaps * 1.35)))
+
+            def _hierarchical_reduce_notes(
+                title: str,
+                notes: list[str],
+                target_w: int,
+                stage_prefix: str,
+            ) -> str:
+                if len(notes) == 1:
+                    return notes[0]
+                if len(notes) <= 6:
+                    combined = "\n\n".join(notes)
+                    out = self._summarize_with_split(
+                        f"[{title}]\n{combined}",
+                        request=f"{genre_note} Hợp nhất các đoạn thành bản tóm tắt mạch lạc cho {title} khoảng {target_w} từ.",
+                        length_text=f"khoảng {target_w} từ",
+                        stage=f"{stage_prefix}_reduce",
+                        call_logs=call_logs,
+                    )
+                    return _strip_boilerplate(strip_artifacts(out.get("summary") or ""))
+
+                # Reduce in groups of 3-4 so we never dump 26-58 chunk notes into 1 single call.
+                grp_size = 4 if len(notes) >= 12 else 3
+                groups = [notes[i : i + grp_size] for i in range(0, len(notes), grp_size)]
+                grp_w = max(180, min(550, int(target_w / max(1, len(groups)) * 1.25)))
+                reduced_groups = self.client.map_parallel(
+                    lambda pair: self._summarize_with_split(
+                        f"[{title} - Nhóm {pair[0] + 1}/{len(groups)}]\n" + "\n\n".join(pair[1]),
+                        request=f"{genre_note} Hợp nhất mạch lạc các đoạn của nhóm này, khoảng {grp_w} từ.",
+                        length_text=f"khoảng {grp_w} từ",
+                        stage=f"{stage_prefix}_grp{pair[0] + 1}",
+                        call_logs=call_logs,
+                    ),
+                    list(enumerate(groups)),
+                )
+                return "\n\n".join(
+                    f"## Phần {gi + 1}\n{_strip_boilerplate(strip_artifacts(g.get('summary') or ''))}"
+                    for gi, g in enumerate(reduced_groups)
+                    if (g.get("summary") or "").strip()
+                )
 
             def map_one_chapter(ch: IndexedChapter) -> tuple[int, str]:
+                ch_target = _chapter_target_words(ch)
                 ch_chunks = book_index.chunks_for_chapter(ch.chapter_id)
                 if len(ch_chunks) <= 1:
                     chunk_txt = ch_chunks[0].text if ch_chunks else book_index.chapter_text(ch.chapter_id)
-                    req_c = f"[{ch.title}] {genre_note} Tóm tắt trọn ý chính của chương này khoảng {per_chap_target} từ."
+                    req_c = f"[{ch.title}] {genre_note} Tóm tắt trọn ý chính của chương này khoảng {ch_target} từ."
                     out = self._summarize_with_split(
                         f"[{ch.title}]\n{chunk_txt}",
                         request=req_c,
-                        length_text=f"khoảng {per_chap_target} từ",
+                        length_text=f"khoảng {ch_target} từ",
                         stage=f"mode2_l1_ch{ch.chapter_id}",
                         call_logs=call_logs,
                     )
-                    return ch.chapter_id, out["summary"]
+                    return ch.chapter_id, _strip_boilerplate(strip_artifacts(out["summary"]))
 
-                sub_target = max(110, min(220, int(per_chap_target / len(ch_chunks) * 1.4)))
+                if single_chap_multi_chunk:
+                    # Single-chapter multi-chunk book (e.g. flat novel / anthology): map each chunk
+                    # proportionally and assemble sequential `## Phần 1..K` sections without a 420w crush!
+                    n_groups = min(8, max(2, math.ceil(len(ch_chunks) / 3)))
+                    grp_w = max(200, min(480, int(resolved_target / n_groups * 1.15)))
+                    sub_target = max(140, min(320, int(resolved_target / len(ch_chunks) * 1.35)))
+                    sub_notes = self.client.map_parallel(
+                        lambda pair: self._summarize_with_split(
+                            f"[{ch.title} - Đoạn {pair[0] + 1}/{len(ch_chunks)}]\n{pair[1].text}",
+                            request=f"{genre_note} Tóm tắt chi tiết cốt lõi đoạn này khoảng {sub_target} từ.",
+                            length_text=f"khoảng {sub_target} từ",
+                            stage=f"mode2_l1_ch{ch.chapter_id}_p{pair[0] + 1}",
+                            call_logs=call_logs,
+                        ),
+                        list(enumerate(ch_chunks)),
+                    )
+                    clean_subs = [_strip_boilerplate(strip_artifacts(s.get("summary") or "")) for s in sub_notes]
+                    clean_subs = [s for s in clean_subs if s.strip()]
+                    if len(clean_subs) <= n_groups:
+                        return ch.chapter_id, "\n\n".join(
+                            f"## Phần {i + 1}\n{note}" for i, note in enumerate(clean_subs)
+                        )
+                    bucket_sz = math.ceil(len(clean_subs) / n_groups)
+                    buckets = [clean_subs[i : i + bucket_sz] for i in range(0, len(clean_subs), bucket_sz)]
+                    grouped = self.client.map_parallel(
+                        lambda pair: self._summarize_with_split(
+                            f"[{ch.title} - Phần {pair[0] + 1}/{len(buckets)}]\n" + "\n\n".join(pair[1]),
+                            request=f"{genre_note} Hợp nhất mạch lạc các đoạn thành phần tóm tắt khoảng {grp_w} từ.",
+                            length_text=f"khoảng {grp_w} từ",
+                            stage=f"mode2_l2_part{pair[0] + 1}",
+                            call_logs=call_logs,
+                        ),
+                        list(enumerate(buckets)),
+                    )
+                    return ch.chapter_id, "\n\n".join(
+                        f"## Phần {gi + 1}\n{_strip_boilerplate(strip_artifacts(g.get('summary') or ''))}"
+                        for gi, g in enumerate(grouped)
+                        if (g.get("summary") or "").strip()
+                    )
+
+                sub_target = max(120, min(260, int(ch_target / len(ch_chunks) * 1.4)))
                 sub_notes = self.client.map_parallel(
                     lambda pair: self._summarize_with_split(
                         f"[{ch.title} - Đoạn {pair[0] + 1}/{len(ch_chunks)}]\n{pair[1].text}",
-                        request=f"Tóm tắt chi tiết cốt lõi đoạn này của {ch.title} khoảng {sub_target} từ.",
+                        request=f"{genre_note} Tóm tắt chi tiết cốt lõi đoạn này của {ch.title} khoảng {sub_target} từ.",
                         length_text=f"khoảng {sub_target} từ",
                         stage=f"mode2_l1_ch{ch.chapter_id}_p{pair[0] + 1}",
                         call_logs=call_logs,
                     ),
                     list(enumerate(ch_chunks)),
                 )
-                combined_sub = "\n\n".join(s["summary"] for s in sub_notes if s.get("summary"))
-                reduce_ch = self._summarize_with_split(
-                    f"[{ch.title}]\n{combined_sub}",
-                    request=f"Hợp nhất các đoạn thành bản tóm tắt mạch lạc cho {ch.title} khoảng {per_chap_target} từ.",
-                    length_text=f"khoảng {per_chap_target} từ",
-                    stage=f"mode2_l1_ch{ch.chapter_id}_reduce",
-                    call_logs=call_logs,
-                )
-                return ch.chapter_id, reduce_ch["summary"]
+                clean_subs = [_strip_boilerplate(strip_artifacts(s.get("summary") or "")) for s in sub_notes]
+                clean_subs = [s for s in clean_subs if s.strip()]
+                merged_ch = _hierarchical_reduce_notes(ch.title, clean_subs, ch_target, f"mode2_l1_ch{ch.chapter_id}")
+                return ch.chapter_id, merged_ch
 
             if missing_chapters:
                 mapped = self.client.map_parallel(map_one_chapter, missing_chapters)
@@ -314,7 +442,7 @@ class SequentialSummarizer:
                 l2_round += 1
                 grp_size = 3 if len(non_tail) >= 9 else 2
                 groups = [non_tail[i : i + grp_size] for i in range(0, len(non_tail), grp_size)]
-                grp_target = max(220, min(650, int(resolved_target / max(1, len(groups) + (1 if tail_item else 0)))))
+                grp_target = max(300, min(700, int(resolved_target / max(1, len(groups) + (1 if tail_item else 0)))))
 
                 def reduce_group(pair: tuple[int, list[tuple[int, str, str]]]) -> tuple[int, str, str]:
                     g_idx, g_items = pair
@@ -338,13 +466,17 @@ class SequentialSummarizer:
             assembled_items = list(non_tail) + ([tail_item] if tail_item else [])
 
             # Stage L3: Structural Markdown Assembly vs Chapter-Preserving Compression
-            structured_sections = [
-                f"## {t}\n{_clean_chapter_note_heading(t, n)}"
-                for _, t, n in assembled_items
-            ]
-            draft_md = "\n\n".join(structured_sections).strip()
+            if single_chap_multi_chunk and len(assembled_items) == 1:
+                only_note = assembled_items[0][2].strip()
+                draft_md = only_note if re.search(r"(?m)^##\s+", only_note) else f"## {assembled_items[0][1]}\n{only_note}"
+            else:
+                structured_sections = [
+                    f"## {t}\n{_clean_chapter_note_heading(t, n)}"
+                    for _, t, n in assembled_items
+                ]
+                draft_md = "\n\n".join(structured_sections).strip()
             draft_words = len(draft_md.split())
-            if l2_round == 0 and draft_words > 1.35 * resolved_target and 1 <= len(assembled_items) <= 45:
+            if l2_round == 0 and draft_words > 1.35 * resolved_target and 1 < len(assembled_items) <= 45:
                 per_chap_cap = max(35, int(resolved_target * 1.15 / len(assembled_items)))
 
                 def _compress_if_needed(item: tuple[int, str, str]) -> tuple[int, str, str]:
@@ -416,7 +548,42 @@ class SequentialSummarizer:
                         final_summary = fixed["summary"]
                         last_artifacts = fixed.get("artifacts") or last_artifacts
 
-        final_summary = _strip_boilerplate(final_summary)
+        final_summary = _strip_boilerplate(strip_artifacts(final_summary))
+        decider_meta: dict[str, Any] | None = None
+        if (
+            self.decider is not None
+            and self.decider.enabled
+            and final_summary
+            and meta.est_tokens >= self.config.decider_mode2_min_tokens
+        ):
+            # Selective System One check: ONLY 1 batched pass on >=32K books (0ms on <32K).
+            chap_sources = {ch.chapter_id: book_index.chapter_text(ch.chapter_id) for ch in body_chapters}
+            d_check = self.decider.faithful_check_scoped(
+                final_summary,
+                section_sources=chap_sources,
+                default_source=full_body_text[:12000],
+                threshold=self.config.decider_faithful_threshold,
+            )
+            if d_check is not None:
+                decider_meta = {"min": d_check["min"], "mean": d_check["mean"], "n": d_check["n"], "n_low": len(d_check["low"]), "revised": False}
+                if d_check["low"]:
+                    flagged = "\n".join(f"- {x['sentence']} (p={x['p_true']})" for x in d_check["low"][:6])
+                    fix_req = (
+                        "Rà soát và sửa lại CHỈ các câu dưới đây cho trung thực tuyệt đối với văn bản gốc, "
+                        "bỏ chi tiết suy diễn/không có nguồn, giữ nguyên cấu trúc Markdown và độ dài các phần khác."
+                    )
+                    rev = self._summarize_with_split(
+                        f"[BẢN TÓM TẮT HIỆN TẠI]\n{final_summary}\n\n[CÂU CẦN KIỂM TRA]\n{flagged}",
+                        request=fix_req,
+                        length_text=f"khoảng {len(final_summary.split())} từ",
+                        stage="mode2_decider_fix",
+                        call_logs=call_logs,
+                    )
+                    cand_txt = _strip_boilerplate(strip_artifacts(rev.get("summary") or ""))
+                    if cand_txt and len(cand_txt.split()) >= int(0.75 * len(final_summary.split())):
+                        final_summary = cand_txt
+                        decider_meta["revised"] = True
+
         spec = parse_length_request(length_hint)
         ver = verify_summary(
             final_summary,
@@ -442,5 +609,10 @@ class SequentialSummarizer:
             verification={"passed": ver.passed, "failed_checks": ver.failed_checks, "details": ver.details},
             call_logs=call_logs,
             latency_s=round(time.perf_counter() - t0, 3),
-            metadata={"structure_type": meta.structure_type, "body_chapters": len(body_chapters), "n_llm_calls": len(call_logs)},
+            metadata={
+                "structure_type": meta.structure_type,
+                "body_chapters": len(body_chapters),
+                "n_llm_calls": len(call_logs),
+                **({"decider": decider_meta} if decider_meta is not None else {}),
+            },
         )

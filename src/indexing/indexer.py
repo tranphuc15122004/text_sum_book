@@ -45,7 +45,7 @@ def _infer_genre(text: str, title: str = "") -> str:
         return "anthology"
     lines = [ln.strip() for ln in text[:30000].splitlines() if ln.strip()]
     if len(lines) >= 20:
-        short_lines = sum(1 for ln in lines[:120] if len(ln.split()) <= 10)
+        short_lines = sum(1 for ln in lines[:120] if len(ln.split()) <= 24)
         numbered_q = sum(1 for ln in lines[:120] if re.match(r"^(?:câu\s+)?\d+[.:)]", ln, re.I))
         if short_lines / min(len(lines), 120) >= 0.72 and numbered_q >= 8:
             return "anthology"
@@ -164,7 +164,8 @@ class BookIndexer:
         seen_pos: set[int] = set()
 
         def add_cand(pos: int, end_line_pos: int, title: str, prefix: str, explicit: bool) -> None:
-            if any(abs(pos - p) < 25 for p in seen_pos):
+            # Keep distance tight (< 5 chars) so short consecutive TOC lines (~15-24 chars) aren't swallowed.
+            if any(abs(pos - p) < 5 for p in seen_pos):
                 return
             seen_pos.add(pos)
             candidates.append(
@@ -195,9 +196,10 @@ class BookIndexer:
         if not candidates:
             return [{"title": "Phần 1: Nội dung chính", "role": "body", "start": 0, "end": n_len, "text": norm_text}], "flat"
 
-        # TOC Guard: collapse an early compact block of headings whose prefixes reappear later in body.
+        # TOC Guard: collapse an early compact block of headings whose prefixes reappear later in body
+        # (including partial/non-consecutive TOC previews like `Chương 1, 3, 5` before `Chương 1, 2, ...`).
         toc_cutoff_idx = 0
-        early_limit = max(2500, min(15000, int(n_len * 0.25)))
+        early_limit = max(2500, min(18000, int(n_len * 0.25)))
         if len(candidates) >= 3 and candidates[0]["pos"] < early_limit:
             run_end = 0
             saw_toc_or_repeat = False
@@ -208,7 +210,7 @@ class BookIndexer:
                 gap_words = len(norm_text[c["end"] : nxt_pos].split())
                 has_later_repeat = any(other["prefix"] == c["prefix"] for other in candidates[idx + 1 :])
                 is_front_label = _classify_role(c["title"]) == "front_matter"
-                if gap_words <= 45 and (is_front_label or has_later_repeat):
+                if gap_words <= 65 and (is_front_label or has_later_repeat):
                     run_end = idx + 1
                     if "mục lục" in c["prefix"] or "table of contents" in c["prefix"] or has_later_repeat:
                         saw_toc_or_repeat = True
@@ -261,6 +263,20 @@ class BookIndexer:
                 sections.append({"title": c["title"], "role": role, "start": c["pos"], "end": nxt_pos, "text": seg})
 
         body_count = sum(1 for s in sections if s["role"] == "body")
+        # Regression fix (v3.6 Bug A): if a book has e.g. only `Lời nói đầu` and no `Chương N` headings,
+        # avoid leaving zero `body` sections (which caused Mode 4 BM25 role-filtering to return 0 hits).
+        if body_count == 0 and sections:
+            promotable = [
+                s for s in sections
+                if len(s["text"].split()) >= 80
+                and not any(k in s["title"].lower() for k in ("mục lục", "table of contents", "tài liệu tham khảo", "chỉ mục"))
+            ]
+            if not promotable:
+                promotable = [max(sections, key=lambda s: len(s["text"].split()))]
+            for s in promotable:
+                s["role"] = "body"
+            body_count = sum(1 for s in sections if s["role"] == "body")
+
         if body_count >= 2:
             return sections, "chaptered"
         return sections, "flat"

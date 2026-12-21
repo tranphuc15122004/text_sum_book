@@ -20,3 +20,12 @@ verify_conclusion: true
 
 bge_model_path: "/workspace/storage-shared/nlp/dungdx4/BERT/bge-m3"
 index_cache_dir: "data/book_index"
+
+# Selective System One Decider (Mode 2 >=32K final check & Mode 4 grounding gate; NEVER Mode 3).
+# Set decider_url to "http://localhost:8300" when System One server is running on B200.
+decider_url: null
+decider_timeout: 10.0
+decider_faithful_threshold: 0.5
+decider_mode2_min_tokens: 32000
+decider_mode4_enabled: true
+mode4_rel_top_k: 8

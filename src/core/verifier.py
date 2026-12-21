@@ -6,7 +6,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
-from src.core.think_protocol import length_compliance
+from src.core.think_protocol import count_units, length_compliance, split_sentences
 
 if TYPE_CHECKING:
     from src.core.vllm_adapter import DualProtocolVLLMClient
@@ -16,7 +16,15 @@ BOILERPLATE_PATTERNS = [
     ("nhà xuất bản", re.compile(r"\bnhà\s+xuất\s+bản\b", re.I)),
     ("bản quyền", re.compile(r"\bbản\s+quyền\s+(?:thuộc|©)", re.I)),
     ("isbn", re.compile(r"\bisbn\b", re.I)),
-    ("tải ebook", re.compile(r"(?:tải\s+ebook|chia\s+sẻ\s+ebook|sachvui|tve-4u|dtv-ebook)", re.I)),
+    (
+        "tải ebook",
+        re.compile(
+            r"(?:tải\s+ebook|chia\s+sẻ\s+ebook|ebook\s+miễn\s+phí|"
+            r"(?:https?://|www\.)?\b(?:sachvui|tve-4u|dtv-ebook|isach\.info|thuviensach\.vn)\b(?:\.[a-z]{2,4})?|"
+            r"nguồn\s*:\s*https?://)",
+            re.I,
+        ),
+    ),
 ]
 
 _CHAP_CITE_RE = re.compile(
@@ -53,7 +61,61 @@ def is_degenerate(text: str) -> bool:
         most_common_cnt = Counter(lines).most_common(1)[0][1]
         if most_common_cnt >= 3:
             return True
+    sents = [re.sub(r"\s+", " ", s.strip().lower()) for s in split_sentences(text or "") if len(s.split()) >= 8]
+    if len(sents) >= 6:
+        from collections import Counter
+
+        if Counter(sents).most_common(1)[0][1] >= 4:
+            return True
     return False
+
+
+def calibrate_length_target(
+    asked: int,
+    target: int,
+    got: int,
+    *,
+    min_ratio: float = 0.5,
+    max_ratio: float = 2.0,
+) -> int:
+    """Proportional length calibration ported from `summ_infer/summ_agent/decoding.py:next_request`."""
+    if got <= 0 or target <= 0:
+        return max(1, asked)
+    ratio = min(max_ratio, max(min_ratio, asked / got))
+    return max(1, round(target * ratio))
+
+
+def trim_to_sentence_budget(summary: str, target_words: int) -> str:
+    """Drop trailing sentences only when it brings word count closer to `target_words`."""
+    sents = split_sentences(summary or "")
+    if len(sents) <= 1 or target_words <= 0:
+        return (summary or "").strip()
+    best = (summary or "").strip()
+    best_dist = abs(count_units(best, "word") - target_words)
+    while len(sents) > 1:
+        sents = sents[:-1]
+        cand = " ".join(sents).strip()
+        dist = abs(count_units(cand, "word") - target_words)
+        if dist >= best_dist:
+            break
+        best, best_dist = cand, dist
+    return best
+
+
+def _attempt_rank(ver: VerificationResult) -> tuple[Any, ...]:
+    """Higher tuple is strictly better (ported from `summ_infer/summ_agent/verify.py:rank`)."""
+    failed = set(ver.failed_checks)
+    len_comp = float(ver.details.get("length_compliance", 1.0))
+    unsup_n = len(ver.details.get("unsupported") or [])
+    return (
+        int("not_degenerate" not in failed and "nonempty" not in failed),
+        -len(failed),
+        int("not_truncated" not in failed),
+        int("clean" not in failed),
+        int("boilerplate_free" not in failed),
+        round(len_comp, 4),
+        -unsup_n,
+    )
 
 
 def detect_boilerplate(text: str) -> list[str]:
@@ -182,18 +244,24 @@ def call_with_retry(
     max_attempts: int = 2,
     retry_temperature: float = 0.7,
     grow_factor: float = 1.5,
+    retry_on_length: bool = False,
 ) -> tuple[dict[str, Any], VerificationResult]:
-    """Generate and retry selectively on truncation/artifacts/degeneracy/boilerplate failures."""
+    """Generate and retry selectively, returning the highest-ranked attempt (never downgrading)."""
     best_res: dict[str, Any] = {}
     best_ver = VerificationResult(passed=False, failed_checks=["uninitialized"])
+    best_rank: tuple[Any, ...] | None = None
     temp = base_temperature
     mtoks = base_max_tokens
     retry_triggers = {"not_truncated", "clean", "not_degenerate", "nonempty", "boilerplate_free"}
+    if retry_on_length:
+        retry_triggers.add("length")
 
-    for attempt in range(max(1, max_attempts)):
+    for _ in range(max(1, max_attempts)):
         res = generate_fn(temp, mtoks)
         ver = verify_fn(res)
-        best_res, best_ver = res, ver
+        cur_rank = _attempt_rank(ver)
+        if best_rank is None or cur_rank > best_rank:
+            best_res, best_ver, best_rank = res, ver, cur_rank
         if ver.passed or not (set(ver.failed_checks) & retry_triggers):
             break
         temp = retry_temperature

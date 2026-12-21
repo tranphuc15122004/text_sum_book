@@ -88,8 +88,11 @@ def test_mode1_fiction_data_dieting_and_spoiler_rewriter(tmp_path: Path) -> None
             "Tiểu thuyết trinh thám đưa độc giả theo chân thám tử Minh giữa đêm mưa bão tại một biệt thự cổ đầy bí ẩn. "
             "Ngay đêm đầu tiên, một vụ mất tích kỳ lạ kéo hàng loạt thành viên gia tộc vào vòng nghi vấn và xung đột căng thẳng. "
             "Ai là kẻ đứng sau màn kịch hoàn hảo và động cơ thực sự ẩn sau bức màn bí mật ấy là gì? "
-            + ("Tình tiết gay cấn mở ra từng trang sách đầy lôi cuốn. " * 12)
-            + "Dành cho người yêu thích trinh thám cổ điển và đấu trí tâm lý. "
+            + " ".join(
+                f"Chi tiết {i} xoay quanh {'bức thư cũ' if i % 3 == 0 else ('căn phòng kín' if i % 3 == 1 else 'chiếc chìa khóa đồng')} gây tò mò lớn."
+                for i in range(1, 13)
+            )
+            + " Dành cho người yêu thích trinh thám cổ điển và đấu trí tâm lý. "
             + "Không dành cho độc giả chỉ muốn đọc tản văn nhẹ nhàng."
         )
         return {

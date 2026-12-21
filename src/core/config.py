@@ -33,6 +33,18 @@ class BookSumV3Config:
     ocr_executable: str | None = None
     index_cache_dir: Path = field(default_factory=lambda: Path("data/book_index"))
 
+    # Selective System One Decider integration (Mode 2 >= 32K final check & Mode 4 grounding gate).
+    # Leave `decider_url=None` for offline/T4/unconfigured environments; calls degrade gracefully to None.
+    decider_url: str | None = None
+    decider_api_key: str | None = None
+    decider_timeout: float = 10.0
+    decider_faithful_threshold: float = 0.5
+    decider_mode2_min_tokens: int = 32_000
+    decider_mode4_enabled: bool = True
+
+    # Mode 4 relevance cap (slashes per-query LLM calls from 16 -> 8).
+    mode4_rel_top_k: int = 8
+
     @classmethod
     def from_yaml(cls, path: Path | str) -> "BookSumV3Config":
         raw: dict[str, Any] = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}

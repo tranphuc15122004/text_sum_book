@@ -72,6 +72,13 @@ _PLAN_LINE_RE = re.compile(
     r"tình trạng(?=\s*[:：]\s*(?:có|không)\s*$))(?:\*\*)?\s*[:：]",
     re.I,
 )
+_PREAMBLE_PLAN_RE = re.compile(
+    r"^\s*(?:đây\s+là\s+văn\s+phong\s+(?:được\s+yêu\s+cầu|cần\s+thể\s+hiện)|"
+    r"cần\s+thể\s+hiện\s*[:：]|"
+    r"phân\s+tích\s+đặc\s+điểm\s+văn\s+phong)",
+    re.I,
+)
+_PLAN_PARTIAL_CITE_RE = re.compile(r"^\s*câu\s+trích\s*[:：]\s*d?\d*(?:_s\d+)?[\s,;]*$", re.I)
 _SENT_TAG_RE = re.compile(r"[\[(]\s*d\d+_s\d+(?:\s*,\s*d\d+_s\d+)*\s*[\])]\s*|\bd\d+_s\d+\b[:,]?\s*")
 _IDS_ONLY_RE = re.compile(r"^[\s,;:\-–]*(?:d\d+_s\d+[\s,;]*)+$")
 _SP_BEFORE = re.compile(r"[ \t]+([,.;:!?%…)\]}»”])")
@@ -252,8 +259,23 @@ def find_artifacts(text: str) -> list[str]:
     if _THINK_TAG_RE.search(t):
         found.append("think_tag")
     lines = [ln for ln in t.splitlines() if ln.strip()]
-    if lines and _PLAN_LINE_RE.match(_THINK_TAG_RE.sub("", lines[0]).strip()):
-        found.append("plan_line")
+    if lines:
+        first_clean = _THINK_TAG_RE.sub("", lines[0]).strip()
+        if _PLAN_LINE_RE.match(first_clean):
+            found.append("plan_line")
+        elif _PREAMBLE_PLAN_RE.match(first_clean):
+            found.append("plan_preamble")
+        # Catch unclosed paraphrased think preambles appearing right after a markdown heading
+        for idx, ln in enumerate(lines[:5]):
+            clean_ln = _THINK_TAG_RE.sub("", ln).strip()
+            if _PREAMBLE_PLAN_RE.match(clean_ln) or _PLAN_PARTIAL_CITE_RE.match(clean_ln):
+                if "plan_preamble" not in found:
+                    found.append("plan_preamble")
+                break
+            if idx >= 1 and _PLAN_LINE_RE.match(clean_ln) and idx + 1 < len(lines) and _PLAN_LINE_RE.match(lines[idx + 1].strip()):
+                if "plan_preamble" not in found:
+                    found.append("plan_preamble")
+                break
     if _SENT_TAG_RE.search(t):
         found.append("sentence_tag")
     return found
@@ -262,9 +284,23 @@ def find_artifacts(text: str) -> list[str]:
 def strip_artifacts(text: str) -> str:
     t = _THINK_TAG_RE.sub("", text or "")
     lines = t.splitlines()
-    while lines and (not lines[0].strip() or _PLAN_LINE_RE.match(lines[0]) or _IDS_ONLY_RE.match(lines[0])):
+    # Preserve leading markdown heading if a paraphrased think block was injected immediately under it
+    kept_head: list[str] = []
+    while lines and not lines[0].strip():
         lines.pop(0)
-    t = "\n".join(lines)
+    if lines and re.match(r"^#{1,4}\s+\S", lines[0]):
+        peek = [ln.strip() for ln in lines[1:5] if ln.strip()]
+        if peek and (_PREAMBLE_PLAN_RE.match(peek[0]) or _PLAN_LINE_RE.match(peek[0])):
+            kept_head.append(lines.pop(0))
+    while lines and (
+        not lines[0].strip()
+        or _PLAN_LINE_RE.match(lines[0])
+        or _PREAMBLE_PLAN_RE.match(lines[0])
+        or _PLAN_PARTIAL_CITE_RE.match(lines[0])
+        or _IDS_ONLY_RE.match(lines[0])
+    ):
+        lines.pop(0)
+    t = "\n".join(kept_head + ([""] if (kept_head and lines) else []) + lines)
     t = _SENT_TAG_RE.sub("", t)
     t = re.sub(r"[ \t]+([.,;:])", r"\1", t)
     t = re.sub(r"[ \t]{2,}", " ", t)

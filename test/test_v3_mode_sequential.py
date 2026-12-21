@@ -163,7 +163,10 @@ def test_run_eval_booksum_v3_integration(tmp_path: Path) -> None:
                 {
                     "message": {
                         "content": "<think>\nVăn phong: sach\nĐộ dài: 250 từ\nCâu trích: d0_s0\n</think>\n"
-                        + ("Tóm tắt chiến lược kinh doanh và quản trị thực tiễn. " * 25)
+                        + " ".join(
+                            f"Luận điểm {i} bàn về {'tài chính' if i % 3 == 0 else ('nhân sự' if i % 3 == 1 else 'sản phẩm')} giúp tăng hiệu quả doanh nghiệp bước {i * 2}."
+                            for i in range(1, 22)
+                        )
                     },
                     "finish_reason": "stop",
                 }

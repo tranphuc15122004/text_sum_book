@@ -18,3 +18,7 @@ verify_conclusion: false
 
 bge_model_path: null
 index_cache_dir: "data/book_index"
+
+decider_url: null
+decider_mode4_enabled: false
+mode4_rel_top_k: 8

@@ -25,6 +25,12 @@ _HEADING_LINE_RE = re.compile(
     re.I,
 )
 _SEARCH_TOKEN_RE = re.compile(r"[0-9a-zà-ỹđ]+", re.I)
+_EBOOK_WATERMARK_RE = re.compile(
+    r"(?i)(?:https?://)?(?:www\.)?(?:dtv-ebook|sachvui|tve-4u|isach|thuviensach)\.(?:com|org|net|vn|info)(?:/\S*)?"
+)
+_EBOOK_LINE_RE = re.compile(
+    r"(?im)^\s*(?:nguồn\s*:\s*(?:https?://|www\.)\S+|tải\s+ebook\s+.*|chia\s+sẻ\s+ebook\s+.*|ebook\s+miễn\s+phí\s*)\s*$"
+)
 
 
 def strip_vi_accents(text: str) -> str:
@@ -92,6 +98,10 @@ def normalize_vietnamese_text(raw: str) -> str:
         text = _HTML_BR_RE.sub("\n", text)
         text = _HTML_TAG_RE.sub(" ", text)
     text = html.unescape(text)
+
+    # Strip ebook site watermarks/download lines before structural heading detection.
+    text = _EBOOK_LINE_RE.sub("", text)
+    text = _EBOOK_WATERMARK_RE.sub(" ", text)
 
     # Separate glued headings such as `Mục lụcKhông Đời Nào!` or `kết thúc.Chương 2`
     text = _GLUED_HEADING_RE.sub(r"\n\1", text)

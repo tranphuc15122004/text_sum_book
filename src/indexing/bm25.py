@@ -131,17 +131,19 @@ class VietnameseBM25Index:
 
 
 class HybridRetriever:
-    """Combines Contextual BM25 with an optional dense embedding reranker."""
+    """Combines Contextual BM25 with an optional dense embedding retriever via RRF."""
 
     def __init__(
         self,
         bm25: VietnameseBM25Index,
         chunks: list[IndexedChunk],
         dense_scorer: Callable[[str, list[str]], list[float]] | None = None,
+        rrf_k: int = 60,
     ) -> None:
         self.bm25 = bm25
         self.chunks_by_id = {c.chunk_id: c for c in chunks}
         self.dense_scorer = dense_scorer
+        self.rrf_k = max(1, rrf_k)
 
     def retrieve(
         self,
@@ -157,19 +159,45 @@ class HybridRetriever:
             chapter_cap=None,
             allowed_roles=allowed_roles,
         )
-        if not candidates:
-            return []
-
-        max_bm25 = max(sc for _, sc in candidates) or 1.0
+        max_bm25 = max((sc for _, sc in candidates), default=1.0) or 1.0
         combined: list[tuple[float, IndexedChunk]] = []
+
         if self.dense_scorer is not None:
-            texts = [f"{self.chunks_by_id[cid].contextual_header}\n{self.chunks_by_id[cid].text}" for cid, _ in candidates]
+            # Score across eligible chunks (capped at 120) so pure-semantic queries with 0 lexical
+            # overlap can still be retrieved, fused cleanly with BM25 via Reciprocal Rank Fusion (RRF).
+            eligible_ids = [
+                ch.chunk_id
+                for ch in self.chunks_by_id.values()
+                if allowed_roles is None or ch.section_role in allowed_roles
+            ]
+            bm25_rank = {cid: r for r, (cid, _) in enumerate(candidates, 1)}
+            bm25_norm = {cid: (sc / max_bm25) for cid, sc in candidates}
+            pool_ids = list(dict.fromkeys([cid for cid, _ in candidates] + eligible_ids))[: max(120, top_k * 4)]
+            if not pool_ids:
+                return []
+            texts = [f"{self.chunks_by_id[cid].contextual_header}\n{self.chunks_by_id[cid].text}" for cid in pool_ids]
             dense_scores = self.dense_scorer(query, texts)
-            for (cid, b_sc), d_sc in zip(candidates, dense_scores):
-                score = 0.55 * (b_sc / max_bm25) + 0.45 * max(0.0, float(d_sc))
-                combined.append((score, self.chunks_by_id[cid]))
+            dense_ranked = sorted(
+                zip(pool_ids, (max(0.0, float(d)) for d in dense_scores)),
+                key=lambda x: -x[1],
+            )
+            dense_rank = {cid: r for r, (cid, _) in enumerate(dense_ranked, 1)}
+            dense_val = dict(dense_ranked)
+            for cid in pool_ids:
+                rrf = 0.0
+                if cid in bm25_rank:
+                    rrf += 0.55 / (self.rrf_k + bm25_rank[cid])
+                if cid in dense_rank and dense_val.get(cid, 0.0) > 0.0:
+                    rrf += 0.45 / (self.rrf_k + dense_rank[cid])
+                if rrf <= 0.0:
+                    continue
+                # Slight tie-break using normalized BM25/dense strength
+                tie = 0.0001 * (bm25_norm.get(cid, 0.0) + dense_val.get(cid, 0.0))
+                combined.append((rrf + tie, self.chunks_by_id[cid]))
             combined.sort(key=lambda x: -x[0])
         else:
+            if not candidates:
+                return []
             combined = [(b_sc / max_bm25, self.chunks_by_id[cid]) for cid, b_sc in candidates]
 
         if chapter_cap is None or chapter_cap <= 0:
@@ -185,3 +213,23 @@ class HybridRetriever:
             if len(picked) >= top_k:
                 break
         return picked
+
+
+def diversify_by_token_coverage(chunks: list[IndexedChunk], top_k: int) -> list[IndexedChunk]:
+    """Lightweight O(k*n) greedy token-coverage diversification (avoids O(n^2) sentence graphs)."""
+    if len(chunks) <= top_k or top_k <= 0:
+        return chunks[: max(0, top_k)]
+    tok_sets = [set(tokenize_vi_search(ch.text)[:160]) for ch in chunks]
+    covered: set[str] = set()
+    chosen_idx: list[int] = [0]
+    covered.update(tok_sets[0])
+    remaining = set(range(1, len(chunks)))
+    while len(chosen_idx) < top_k and remaining:
+        best_i = max(
+            remaining,
+            key=lambda i: (len(tok_sets[i] - covered) / max(1, len(tok_sets[i])), -i),
+        )
+        chosen_idx.append(best_i)
+        covered.update(tok_sets[best_i])
+        remaining.remove(best_i)
+    return [chunks[i] for i in chosen_idx]

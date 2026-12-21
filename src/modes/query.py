@@ -12,12 +12,14 @@ import time
 from typing import Any, Callable
 
 from src.core.config import BookSumV3Config
+from src.core.decider import BookSumDecider
 from src.core.think_protocol import parse_length_request
 from src.core.verifier import verify_summary
 from src.core.vllm_adapter import DualProtocolVLLMClient
 from src.indexing.bm25 import HybridRetriever, VietnameseBM25Index
 from src.indexing.models import BookIndex, IndexedChunk
 from src.indexing.store import BookIndexStore
+from src.indexing.vietnamese import strip_vi_accents
 from src.modes.base import ModeResult
 
 ABSTENTION_MESSAGE = "Cuốn sách không đề cập hoặc không cung cấp đủ thông tin để trả lời câu hỏi này."
@@ -30,6 +32,47 @@ _ABSTAIN_RE = re.compile(
 _SCORE_RE = re.compile(r"SCORE\s*[:：]\s*([0-3])\b", re.I)
 _CHAP_CITE_RE = re.compile(r"(\[?\b(?:chương|phần|hồi|quyển|tập|chapter|part)\s+(\d+)\b[^\]]*\]?)", re.I)
 _PAGE_NUM_RE = re.compile(r"(?:\btr\.|\btrang\b|\bp\.)\s*(\d+)", re.I)
+_FOREIGN_NAME_RE = re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
+_YEAR_RE = re.compile(r"\b(1[5-9]\d{2}|20\d{2})\b")
+_ENTITY_IGNORE = {
+    "viet nam", "trung quoc", "hoa ky", "nhat ban", "han quoc", "phap", "anh", "duc",
+    "cuon sach", "tac gia", "nguoi doc", "chuong mot", "chuong hai", "trong sach",
+}
+
+
+def _missing_distinctive_entities(query: str, book_index: BookIndex) -> list[str]:
+    """Return distinctive foreign multi-word names or 4-digit years completely absent from book text."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    candidates: list[str] = []
+    for m in _FOREIGN_NAME_RE.finditer(q):
+        phrase = m.group(1).strip()
+        low_folded = strip_vi_accents(phrase).lower()
+        # Require pure ASCII proper name (non-diacritic multi-word name like `Steven Ballmer`, `Thomas Kuhn`)
+        if phrase.isascii() and low_folded not in _ENTITY_IGNORE and len(phrase) >= 6:
+            candidates.append(phrase)
+    for m in _YEAR_RE.finditer(q):
+        candidates.append(m.group(1))
+    if not candidates:
+        return []
+
+    haystack = strip_vi_accents(
+        f"{book_index.metadata.title}\n" + "\n".join(c.text for c in book_index.chunks)
+    ).lower()
+    missing: list[str] = []
+    for ent in dict.fromkeys(candidates):
+        if ent.isdigit():
+            if ent not in haystack:
+                missing.append(ent)
+        else:
+            ent_low = ent.lower()
+            # Check full phrase or distinctive surname (last token >= 4 chars) to avoid nickname false abstains
+            tokens = ent_low.split()
+            surname = tokens[-1] if tokens else ent_low
+            if ent_low not in haystack and not (len(surname) >= 5 and re.search(rf"\b{re.escape(surname)}\b", haystack)):
+                missing.append(ent)
+    return missing
 
 
 def _format_evidence_chunk(ch: IndexedChunk, include_pages: bool) -> str:
@@ -103,11 +146,13 @@ class QuerySummarizer:
         config: BookSumV3Config,
         store: BookIndexStore | None = None,
         dense_scorer: Callable[[str, list[str]], list[float]] | None = None,
+        decider: BookSumDecider | None = None,
     ) -> None:
         self.client = client
         self.config = config
         self.store = store
         self.dense_scorer = dense_scorer
+        self.decider = decider
 
     def _expand_query(self, query: str, call_logs: list[dict[str, Any]]) -> list[str]:
         sys_p = (
@@ -160,7 +205,31 @@ class QuerySummarizer:
                 score_by_cid[ch.chunk_id] = max(score_by_cid.get(ch.chunk_id, 0.0), sc * weight)
 
         ranked_ids = sorted(score_by_cid, key=lambda cid: -score_by_cid[cid])[:top_k]
-        return [chunk_map[cid] for cid in ranked_ids]
+        # Safety fallback (v3.6 Bug A): if body/appendix returned <3 hits (e.g. TOC/preface question
+        # or front_matter-heavy book), retry across ALL roles including front_matter/back_matter.
+        if len(ranked_ids) < 3:
+            for qi, q_str in enumerate(queries):
+                weight = 1.0 if qi == 0 else 0.6
+                fb_hits = retriever.retrieve(
+                    q_str,
+                    top_k=12,
+                    chapter_cap=3,
+                    allowed_roles=None,
+                )
+                for ch, sc in fb_hits:
+                    chunk_map[ch.chunk_id] = ch
+                    score_by_cid[ch.chunk_id] = max(score_by_cid.get(ch.chunk_id, 0.0), sc * weight)
+            ranked_ids = sorted(score_by_cid, key=lambda cid: -score_by_cid[cid])[:top_k]
+
+        # If still sparse (<4) and book has front_matter/TOC, append first front_matter chunk for grounding.
+        if len(ranked_ids) < 4:
+            for ch in book_index.chunks:
+                if ch.section_role == "front_matter" and ch.chunk_id not in score_by_cid:
+                    chunk_map[ch.chunk_id] = ch
+                    ranked_ids.append(ch.chunk_id)
+                    break
+
+        return [chunk_map[cid] for cid in ranked_ids[:top_k]]
 
     def _score_relevance(
         self,
@@ -197,7 +266,8 @@ class QuerySummarizer:
                 sc = int(m_any.group(1)) if m_any else 0
             return ch, sc
 
-        scored = self.client.map_parallel(_score_one, list(enumerate(candidates[:16])))
+        rel_cap = max(1, min(16, int(self.config.mode4_rel_top_k)))
+        scored = self.client.map_parallel(_score_one, list(enumerate(candidates[:rel_cap])))
         kept = [(ch, sc) for ch, sc in scored if sc >= 2]
         kept.sort(key=lambda pair: -pair[1])
         return [ch for ch, _ in kept]
@@ -227,6 +297,23 @@ class QuerySummarizer:
                 route="empty_query",
                 index_cache_hit=index_cache_hit,
                 latency_s=round(time.perf_counter() - t0, 3),
+            )
+
+        # Fast deterministic out-of-book trap entity/year guard (~1ms, 0 LLM calls).
+        missing_ents = _missing_distinctive_entities(query, book_index)
+        if missing_ents:
+            return ModeResult(
+                mode="query",
+                summary=ABSTENTION_MESSAGE,
+                status_code="INSUFFICIENT_EVIDENCE",
+                book_id=meta.book_id,
+                book_sha256=meta.content_sha256,
+                genre=meta.genre,
+                route="entity_abstain",
+                index_cache_hit=index_cache_hit,
+                call_logs=call_logs,
+                latency_s=round(time.perf_counter() - t0, 3),
+                metadata={"missing_entities": missing_ents, "n_candidates": 0, "n_llm_calls": 0},
             )
 
         candidates = self._retrieve_candidates(query, book_index, bm25_index, call_logs, top_k=24)
@@ -335,24 +422,52 @@ class QuerySummarizer:
                     metadata={"n_candidates": len(candidates), "n_relevant": len(used_evidence), "n_llm_calls": len(call_logs)},
                 )
 
-            # Binary Grounding Gate: reject answers that extrapolate or fail to answer the exact question
+            # Selective System One sentence-level entailment gate (1 batched call when configured).
+            if self.decider is not None and self.decider.enabled and self.config.decider_mode4_enabled:
+                d_res = self.decider.faithful_check_scoped(
+                    raw_answer,
+                    default_source="\n\n".join(c.text for c in used_evidence),
+                    threshold=self.config.decider_faithful_threshold,
+                )
+                if d_res is not None and d_res["min"] < self.config.decider_faithful_threshold:
+                    return ModeResult(
+                        mode="query",
+                        summary=ABSTENTION_MESSAGE,
+                        status_code="INSUFFICIENT_EVIDENCE",
+                        book_id=meta.book_id,
+                        book_sha256=meta.content_sha256,
+                        genre=meta.genre,
+                        route="decider_abstain",
+                        index_cache_hit=index_cache_hit,
+                        call_logs=call_logs,
+                        latency_s=round(time.perf_counter() - t0, 3),
+                        metadata={
+                            "n_candidates": len(candidates),
+                            "n_relevant": len(used_evidence),
+                            "decider": d_res,
+                            "n_llm_calls": len(call_logs),
+                        },
+                    )
+
+            # Binary Grounding Gate: require concise evidence quote BEFORE emitting SUPPORTED/INSUFFICIENT_EVIDENCE.
             grd_sys = (
-                "Bạn là kiểm duyệt viên chống bịa đặt. Kiểm tra xem [CÂU TRẢ LỜI] có trả lời ĐÚNG [CÂU HỎI] "
-                "dựa TRỰC TIẾP trên [BẰNG CHỨNG] hay đang suy diễn/gán ghép ngoài sách vì sách không đề cập chi tiết đó.\n"
-                "Nếu bằng chứng không trả lời trực tiếp câu hỏi hoặc câu trả lời phải suy đoán, chỉ trả lời dòng đầu: `INSUFFICIENT_EVIDENCE`.\n"
-                "Nếu được chứng minh trực tiếp rõ ràng, trả lời dòng đầu: `SUPPORTED`."
+                "Bạn là kiểm duyệt viên chống bịa đặt. Trước hết hãy tìm đúng câu trong [BẰNG CHỨNG] trả lời trực tiếp [CÂU HỎI].\n"
+                "Dòng 1: trích ngắn bằng chứng trực tiếp (hoặc ghi 'KHÔNG CÓ').\n"
+                "Dòng 2: nếu bằng chứng KHÔNG trả lời trực tiếp hoặc [CÂU TRẢ LỜI] suy diễn ngoài sách, ghi `INSUFFICIENT_EVIDENCE`; "
+                "nếu được chứng minh trực tiếp rõ ràng, ghi `SUPPORTED`."
             )
             grd_usr = f"[CÂU HỎI]\n{query}\n\n[CÂU TRẢ LỜI]\n{raw_answer}\n\n[BẰNG CHỨNG]\n{ev_text[:4500]}"
             grd_out = self.client.generate_structured(
                 grd_sys,
                 grd_usr,
-                max_tokens=64,
+                max_tokens=128,
                 temperature=0.0,
                 stage="mode4_grounding_gate",
                 call_logs=call_logs,
             )
-            grd_first = (grd_out.get("text") or "").strip().splitlines()[0].upper() if (grd_out.get("text") or "").strip() else ""
-            if grd_first.startswith("INSUFFICIENT_EVIDENCE"):
+            grd_lines = [ln.strip().upper() for ln in (grd_out.get("text") or "").splitlines() if ln.strip()]
+            grd_verdict = grd_lines[-1] if grd_lines else ""
+            if any(ln.startswith("INSUFFICIENT_EVIDENCE") for ln in grd_lines) or grd_verdict.startswith("INSUFFICIENT"):
                 return ModeResult(
                     mode="query",
                     summary=ABSTENTION_MESSAGE,

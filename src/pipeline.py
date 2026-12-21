@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from src.core.config import BookSumV3Config
+from src.core.decider import BookSumDecider
 from src.core.vllm_adapter import DualProtocolVLLMClient
 from src.indexing.indexer import BookIndexer
 from src.indexing.store import BookIndexStore
@@ -58,9 +59,19 @@ def summarize_book_v3(
         is_raw_text=is_raw_text,
     )
 
+    decider = (
+        BookSumDecider(
+            url=cfg.decider_url,
+            api_key=cfg.decider_api_key,
+            timeout=cfg.decider_timeout,
+        )
+        if cfg.decider_url
+        else None
+    )
+
     if normalized_mode in ("sequential", "generic_seq"):
         resolved_target = 250 if (normalized_mode == "generic_seq" and target_words is None) else target_words
-        return SequentialSummarizer(vllm, cfg, store=idx_store).summarize(
+        return SequentialSummarizer(vllm, cfg, store=idx_store, decider=decider).summarize(
             book_index,
             target_words=resolved_target,
             custom_request=custom_request,
@@ -86,7 +97,7 @@ def summarize_book_v3(
         )
 
     resolved_query = (query or custom_request or "").strip()
-    return QuerySummarizer(vllm, cfg, store=idx_store, dense_scorer=dense_scorer).summarize(
+    return QuerySummarizer(vllm, cfg, store=idx_store, dense_scorer=dense_scorer, decider=decider).summarize(
         book_index,
         bm25_index,
         query=resolved_query,
