@@ -6,6 +6,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
+from src.core.think_policy import retry_attempt_context
 from src.core.think_protocol import count_units, length_compliance, split_sentences
 
 if TYPE_CHECKING:
@@ -289,8 +290,9 @@ def call_with_retry(
     if retry_on_length:
         retry_triggers.add("length")
 
-    for _ in range(max(1, max_attempts)):
-        res = generate_fn(temp, mtoks)
+    for attempt_idx in range(1, max(1, max_attempts) + 1):
+        with retry_attempt_context(attempt_idx):
+            res = generate_fn(temp, mtoks)
         ver = verify_fn(res)
         cur_rank = _attempt_rank(ver)
         if best_rank is None or cur_rank > best_rank:

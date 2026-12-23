@@ -148,6 +148,10 @@ def summarize_call_logs(call_logs: list[dict[str, Any]]) -> dict[str, Any]:
     prompt_toks = [c["prompt_tokens"] for c in call_logs if isinstance(c.get("prompt_tokens"), int)]
     comp_toks = [c["completion_tokens"] for c in call_logs if isinstance(c.get("completion_tokens"), int)]
     tot_toks = [c["total_tokens"] for c in call_logs if isinstance(c.get("total_tokens"), int)]
+    think_chars = [c["thinking_chars"] for c in call_logs if isinstance(c.get("thinking_chars"), int)]
+    ans_chars = [c["answer_chars"] for c in call_logs if isinstance(c.get("answer_chars"), int)]
+    sum_think = sum(think_chars) if think_chars else None
+    sum_ans = sum(ans_chars) if ans_chars else None
     return {
         "n_llm_calls": len(call_logs),
         "prompt_tokens": sum(prompt_toks) if prompt_toks else None,
@@ -156,6 +160,13 @@ def summarize_call_logs(call_logs: list[dict[str, Any]]) -> dict[str, Any]:
             sum(tot_toks)
             if tot_toks
             else (sum(prompt_toks) + sum(comp_toks) if (prompt_toks and comp_toks) else None)
+        ),
+        "thinking_chars": sum_think,
+        "answer_chars": sum_ans,
+        "think_ratio": (
+            round(sum_think / max(1, sum_ans), 4)
+            if (sum_think is not None and sum_ans is not None)
+            else None
         ),
     }
 
@@ -1333,12 +1344,17 @@ def run_booksum_v3(
     decider_mode: str = "selective",
     entity_guard_mode: str = "strict_exact",
     ocr_executable: str | None = None,
+    think_policy: str = "baseline",
+    think_stage_overrides: dict[str, str] | None = None,
+    cache_version: str = "",
+    no_l1_cache: bool = False,
 ) -> list[dict[str, Any]]:
     """Run BookSum v3.7 across all 4 product modes (`intro`, `sequential`, `aspect`, `query`) with traces."""
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
     from src.core.config import BookSumV3Config
     from src.core.runtime_factory import build_runtime_components
+    from src.core.think_policy import effective_cache_version
     from src.core.vllm_adapter import DualProtocolVLLMClient
     from src.indexing.indexer import BookIndexer
     from src.indexing.store import BookIndexStore
@@ -1349,6 +1365,12 @@ def run_booksum_v3(
 
     resolved_model = model or "summ-8b"
     sys_name = f"booksum_v3:{resolved_model}"
+    resolved_overrides = dict(think_stage_overrides or {})
+    resolved_cache_ver = (
+        cache_version.strip()
+        if cache_version and cache_version.strip()
+        else effective_cache_version("v3.7", think_policy, resolved_overrides)
+    )
     cfg = BookSumV3Config(
         think_server=server.rstrip("/"),
         think_model=resolved_model,
@@ -1367,20 +1389,24 @@ def run_booksum_v3(
         dense_mode=dense_mode,  # type: ignore[arg-type]
         decider_mode=decider_mode,  # type: ignore[arg-type]
         entity_guard_mode=entity_guard_mode,  # type: ignore[arg-type]
+        think_policy=think_policy,
+        think_stage_overrides=resolved_overrides,
+        cache_version=resolved_cache_ver,
     )
     comps = build_runtime_components(cfg)
     client = DualProtocolVLLMClient(cfg, transport=transport)
     store = BookIndexStore(cfg.index_cache_dir)
+    mode_store = None if no_l1_cache else store
     indexer = BookIndexer(
         chunk_max_words=cfg.chunk_max_words,
         ocr_adapter=comps.ocr_adapter,
         ocr_per_page_min_chars=cfg.ocr_per_page_min_chars,
     )
 
-    seq_engine = SequentialSummarizer(client, cfg, store=store, decider=comps.decider)
-    intro_engine = IntroSummarizer(client, cfg, store=store)
-    aspect_engine = AspectSummarizer(client, cfg, store=store, dense_scorer=comps.dense_scorer)
-    query_engine = QuerySummarizer(client, cfg, store=store, dense_scorer=comps.dense_scorer, decider=comps.decider)
+    seq_engine = SequentialSummarizer(client, cfg, store=mode_store, decider=comps.decider)
+    intro_engine = IntroSummarizer(client, cfg, store=mode_store)
+    aspect_engine = AspectSummarizer(client, cfg, store=mode_store, dense_scorer=comps.dense_scorer)
+    query_engine = QuerySummarizer(client, cfg, store=mode_store, dense_scorer=comps.dense_scorer, decider=comps.decider)
 
     records: list[dict[str, Any]] = []
     for task_idx, t in enumerate(tasks, 1):
@@ -1472,6 +1498,8 @@ def run_booksum_v3(
                 "sec_per_10k_tokens": round(lat / max(0.05, t["est_tokens"] / 10000.0), 3),
                 "v3_status_code": mode_res.status_code,
                 "v3_route": mode_res.route,
+                "v3_think_policy": cfg.think_policy,
+                "v3_cache_version": cfg.cache_version,
                 "v3_index_cache_hit": mode_res.index_cache_hit,
                 "v3_l1_cache_hit": mode_res.l1_cache_hit,
                 "long_doc_used": mode_res.route not in ("fast_path_single_shot", "fiction_data_diet", "nonfiction_toc_lead"),
@@ -1613,6 +1641,10 @@ def main() -> None:
     ap.add_argument("--v3-decider-mode", choices=["off", "selective"], default="selective", help="System One mode for booksum_v3")
     ap.add_argument("--v3-entity-guard-mode", choices=["off", "hint_only", "strict_exact"], default="strict_exact", help="Mode 4 entity guard mode")
     ap.add_argument("--v3-ocr-executable", default=None, help="Optional OCR executable (e.g. marker_single) for booksum_v3")
+    ap.add_argument("--v3-think-policy", default="baseline", help="Per-stage think ablation preset (baseline/A0, A1_all_off_clean, M2_S1_l1_off, ...)")
+    ap.add_argument("--v3-think-overrides", default="", help="Optional JSON dict overriding stage_group -> full|lite|off_clean|off_raw|escalate")
+    ap.add_argument("--v3-cache-version", default="", help="Optional explicit cache_version for L1 cache isolation")
+    ap.add_argument("--v3-no-l1-cache", action="store_true", help="Disable L1 cache read/write for isolated ablation runs")
     ap.add_argument("--summ-agent-server", default=None, help="OpenAI-compatible endpoint serving summ-8b-agent")
     ap.add_argument("--summ-agent-model", default="auto", help="Agent model ID or 'auto' to query /v1/models")
     ap.add_argument("--anhha-server", default=None)
@@ -1868,6 +1900,10 @@ def main() -> None:
                     decider_mode=args.v3_decider_mode,
                     entity_guard_mode=args.v3_entity_guard_mode,
                     ocr_executable=args.v3_ocr_executable,
+                    think_policy=args.v3_think_policy,
+                    think_stage_overrides=(json.loads(args.v3_think_overrides) if args.v3_think_overrides.strip() else None),
+                    cache_version=args.v3_cache_version,
+                    no_l1_cache=args.v3_no_l1_cache,
                 )
 
             if "truncate_ss" in requested and args.anhha_server:

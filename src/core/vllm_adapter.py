@@ -14,6 +14,7 @@ from typing import Any, Callable, TypeVar
 from src.indexing.vietnamese import strip_vi_accents
 
 from src.core.config import BookSumV3Config
+from src.core.think_policy import canonical_stage_group, resolve_think_mode
 from src.core.think_protocol import (
     NEUTRAL_ANALYST_NOTE,
     build_think_messages,
@@ -254,6 +255,7 @@ class DualProtocolVLLMClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
         enable_thinking: bool | None = None,
+        think_mode: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         server: str | None = None,
         model: str | None = None,
@@ -338,6 +340,9 @@ class DualProtocolVLLMClient:
                     {
                         "call_idx": len(call_logs) + 1,
                         "stage": stage,
+                        "stage_group": canonical_stage_group(stage),
+                        "enable_thinking": bool(think_flag),
+                        "think_mode": think_mode or ("full" if think_flag else "off_clean"),
                         "latency_s": lat,
                         "prompt_tokens": usage.get("prompt_tokens"),
                         "completion_tokens": usage.get("completion_tokens"),
@@ -372,6 +377,8 @@ class DualProtocolVLLMClient:
         stage: str = "think",
         call_logs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        think_mode = resolve_think_mode(self.config, stage, is_structured=False)
+        enable_think = think_mode in ("full", "lite")
         messages, spec = build_think_messages(
             texts,
             request=request,
@@ -380,12 +387,14 @@ class DualProtocolVLLMClient:
             length_text=length_text,
             persona=persona,
             neutral_framing=neutral_framing,
+            think_mode=think_mode,
         )
         out = self.chat(
             messages,
             temperature=temperature,
             max_tokens=max_tokens,
-            enable_thinking=self.config.enable_thinking,
+            enable_thinking=enable_think,
+            think_mode=think_mode,
             stage=stage,
             call_logs=call_logs,
         )
@@ -427,12 +436,29 @@ class DualProtocolVLLMClient:
         stage: str = "structured",
         call_logs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        sys_full = f"{system_prompt}\n\n{NEUTRAL_ANALYST_NOTE}" if neutral_framing else system_prompt
+        think_mode = resolve_think_mode(
+            self.config,
+            stage,
+            is_structured=True,
+            explicit_enable_thinking=enable_thinking,
+        )
+        eff_enable = think_mode in ("full", "lite")
+        sys_eff = system_prompt
+        eff_max_tokens = max_tokens
+        if think_mode == "lite":
+            sys_eff = (
+                f"{system_prompt}\n\n"
+                "Trước khi trả lời, suy luận rất ngắn gọn (tối đa 2-3 câu) trong <think>...</think>, "
+                "sau </think> trả lời đúng định dạng yêu cầu."
+            )
+            eff_max_tokens = max_tokens + max(0, int(self.config.lite_think_max_tokens))
+        sys_full = f"{sys_eff}\n\n{NEUTRAL_ANALYST_NOTE}" if neutral_framing else sys_eff
         out = self.chat(
             [{"role": "system", "content": sys_full}, {"role": "user", "content": user_prompt}],
             temperature=temperature,
-            max_tokens=max_tokens,
-            enable_thinking=enable_thinking,
+            max_tokens=eff_max_tokens,
+            enable_thinking=eff_enable,
+            think_mode=think_mode,
             stage=stage,
             call_logs=call_logs,
         )

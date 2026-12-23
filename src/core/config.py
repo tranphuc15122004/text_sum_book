@@ -58,6 +58,11 @@ class BookSumV3Config:
     cache_version: str = "v3.7"
     max_upload_bytes: int = 50 * 1024 * 1024
 
+    # Per-stage Think Ablation / Adaptive Thinking Policy
+    think_policy: str = "baseline"
+    think_stage_overrides: dict[str, str] = field(default_factory=dict)
+    lite_think_max_tokens: int = 160
+
     @classmethod
     def from_yaml(cls, path: Path | str) -> "BookSumV3Config":
         raw: dict[str, Any] = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}

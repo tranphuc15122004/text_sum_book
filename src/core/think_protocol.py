@@ -68,6 +68,20 @@ SYSTEM_PROMPT_THINK = (
     f"Mã văn phong hợp lệ: {_STYLE_LIST}."
 )
 
+SYSTEM_PROMPT_THINK_LITE = (
+    "Bạn là trợ lý tóm tắt văn bản tiếng Việt.\n"
+    "Trước khi trả lời, suy luận rất ngắn gọn trong <think>...</think> (tối đa 2–3 gạch đầu dòng ý chính, "
+    "KHÔNG quá 100 từ, KHÔNG phân tích văn phong hay liệt kê mã câu).\n"
+    "Sau </think>, viết bản tóm tắt trung thực với văn bản gốc, đúng văn phong và đúng độ dài yêu cầu, "
+    "không thêm thông tin ngoài văn bản. Từ được đếm theo khoảng trắng."
+)
+
+SYSTEM_PROMPT_NO_THINK = (
+    "Bạn là trợ lý tóm tắt văn bản tiếng Việt.\n"
+    "Viết trực tiếp bản tóm tắt trung thực, mạch lạc dựa trên <source_document>, đúng văn phong và đúng độ dài yêu cầu. "
+    "Không thêm thông tin ngoài văn bản, không viết lời mở đầu hay ghi chú meta. Từ được đếm theo khoảng trắng."
+)
+
 _SPECIAL_TOKENS = ("<|im_end|>", "<|endoftext|>", "<|im_start|>", "<|return|>", "<|end|>", "<|eot_id|>")
 _THINK_TAG_RE = re.compile(r"</?think>", re.I)
 _PLAN_LINE_RE = re.compile(
@@ -208,9 +222,16 @@ def build_think_messages(
     length_text: str | None = None,
     persona: str | None = None,
     neutral_framing: bool = True,
+    think_mode: str = "full",
 ) -> tuple[list[dict[str, str]], dict[str, Any] | None]:
-    """Build ChatML messages formatted identically to `summ_agent/think_mode.py`."""
-    rendered_docs, _ = render_numbered_docs(texts)
+    """Build ChatML messages for `full` / `off_raw` (tagged), `lite`, or `off_clean` (plain)."""
+    mode_norm = (think_mode or "full").strip().lower()
+    if mode_norm in ("off_clean", "lite"):
+        rendered_docs = "\n\n".join(str(t).strip() for t in texts if str(t).strip())
+        base_sys = SYSTEM_PROMPT_NO_THINK if mode_norm == "off_clean" else SYSTEM_PROMPT_THINK_LITE
+    else:
+        rendered_docs, _ = render_numbered_docs(texts)
+        base_sys = SYSTEM_PROMPT_THINK
     spec = parse_length_request(length_text or request)
     resolved_len = length_text or (f"{spec['min']}-{spec['max']} từ" if (spec and spec["unit"] == "word" and spec["min"] != spec["max"]) else None)
 
@@ -233,7 +254,7 @@ def build_think_messages(
     if persona:
         task += f"\nNgười đọc: {persona}"
 
-    sys_prompt = SYSTEM_PROMPT_THINK + (f"\n\n{NEUTRAL_ANALYST_NOTE}" if neutral_framing else "")
+    sys_prompt = base_sys + (f"\n\n{NEUTRAL_ANALYST_NOTE}" if neutral_framing else "")
     user_prompt = f"{task}\n\n<source_document>\n{rendered_docs}\n</source_document>"
     return [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}], spec
 
