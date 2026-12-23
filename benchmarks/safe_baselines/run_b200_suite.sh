@@ -351,7 +351,12 @@ import json, pathlib, subprocess, sys
 out = pathlib.Path(sys.argv[1])
 config = dict(zip(('profile', 'systems', 'model', 'safe_dir', 'controversial_dir', 'probes',
                    'think_server', 'decider_url', 'agent_server', 'bge_path', 'pdf_dir'), sys.argv[2:]))
-config['git_head'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+try:
+    config['git_head'] = subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], stderr=subprocess.DEVNULL, text=True
+    ).strip()
+except Exception:
+    config['git_head'] = 'zip-no-git'
 path = out / 'benchmark_config.json'
 if path.exists() and json.loads(path.read_text()) != config:
     raise SystemExit('Benchmark configuration changed; use a new OUT_DIR')
