@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checkpoint Arena analysis: chất lượng x thời gian cho nhiều checkpoint trong cùng pipeline BookSum v3.5.
+"""Checkpoint Arena analysis: chất lượng x thời gian cho nhiều checkpoint trong cùng pipeline BookSum v3.7.
 
 Offline (không cần GPU). Đầu vào trong --out-dir:
   results.jsonl, artifacts/traces/*.json   (phiên quality, nhiều hệ thống `booksum_v3:<model>`)
@@ -663,7 +663,7 @@ def power_note(n: int, sd: float = 1.0) -> float:
 
 def render_report(stats: dict[str, Any], meta: dict[str, Any], figures: list[str], dry_run: bool) -> str:
     M = stats["models"]
-    L: list[str] = ["# Báo cáo đánh giá checkpoint BookSum v3.5 (Checkpoint Arena)", ""]
+    L: list[str] = ["# Báo cáo đánh giá checkpoint BookSum v3.7 (Checkpoint Arena)", ""]
     if dry_run:
         L += ["> [!WARNING]", "> **DRY-RUN**: số liệu từ dữ liệu có sẵn, không phải kết quả arena chính thức.", ""]
     perf_src = stats["latency"]["source"]
@@ -686,7 +686,7 @@ def render_report(stats: dict[str, Any], meta: dict[str, Any], figures: list[str
         L.append("")
 
     L += ["## 2. Thiết lập thực nghiệm", "",
-          f"- Hệ thống: BookSum v3.5, chỉ thay model. Model: {', '.join(M)}.",
+          f"- Hệ thống: BookSum v3.7, chỉ thay model. Model: {', '.join(M)}.",
           "- Model được phục vụ và chuyển lần lượt bởi người vận hành. Cấu hình serving và trạng thái cache do người vận hành quản lý (xem `arena_meta.json`).",
           f"- δ: Luna {DELTA_LUNA}, tỉ lệ {DELTA_RATE}. Mẫu lỗi/rỗng tính là thất bại (Luna = 1).",
           f"- Meta: `{json.dumps(meta, ensure_ascii=False)[:600]}`", ""]
