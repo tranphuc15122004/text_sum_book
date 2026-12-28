@@ -141,15 +141,25 @@ def test_call_with_retry_keeps_highest_ranked_attempt() -> None:
 def test_mode2_single_chapter_multi_chunk_not_capped_at_420w(tmp_path: Path) -> None:
     """Bug B regression (`trong-lai-ngan-xua`): 1-chapter multi-chunk book must NOT be crushed to 420w."""
     asked_lengths: list[str] = []
+    call_idx = {"n": 0}
+    _topics = [
+        "khởi đầu hành trình", "tranh luận tại hội nghị", "bước ngoặt kinh doanh", "xây dựng văn hóa",
+        "thử thách tài chính", "mở rộng thị trường", "khủng hoảng nội bộ", "cải tổ quy trình",
+        "phát triển đội ngũ", "chiến lược hợp tác", "ứng dụng công nghệ", "đánh giá rủi ro",
+        "kết quả đột phá", "bài học lãnh đạo", "tầm nhìn tương lai", "tổng kết chặng đường",
+    ]
 
     def transport(payload: dict[str, Any], url: str) -> dict[str, Any]:
+        call_idx["n"] += 1
+        cid = call_idx["n"]
         usr = payload["messages"][-1]["content"]
         for ln in usr.splitlines():
             if ln.startswith("Độ dài yêu cầu:") or "khoảng " in ln:
                 asked_lengths.append(ln)
                 break
-        # Return ~280 words per call so grouped `## Phần 1..K` exceeds 1000 words comfortably
-        body = _make_distinct_prose("Nội dung tóm lược chi tiết diễn biến sự kiện và tâm lý nhân vật", 16)
+        topic = _topics[(cid - 1) % len(_topics)]
+        # Return distinct ~280-word prose per call so grouped `## Phần 1..K` exceeds 1000 words comfortably
+        body = _make_distinct_prose(f"Chặng {cid} ({topic}): tình tiết độc lập thứ", 16)
         return {
             "choices": [{"message": {"content": f"<think>\nVăn phong: sach\nĐộ dài: 280 từ\nCâu trích: d0_s0\n</think>\n{body}"}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 400, "completion_tokens": 280, "total_tokens": 680},

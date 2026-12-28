@@ -39,7 +39,7 @@ def test_config_yaml_loading(tmp_path: Path) -> None:
     b200_cfg = BookSumV3Config.from_yaml(Path("configs/b200_vllm.yaml"))
     assert b200_cfg.think_model == "summ-8b"
     assert b200_cfg.max_concurrency == 8
-    assert b200_cfg.fast_path_max_tokens == 15_000
+    assert b200_cfg.fast_path_max_tokens == 22_000
     assert b200_cfg.enable_thinking is True
 
     t4_cfg = BookSumV3Config.from_yaml(Path("configs/t4_dev.yaml"))

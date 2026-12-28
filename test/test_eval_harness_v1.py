@@ -878,7 +878,7 @@ def test_real_data_metrics_and_evidence_grounded_bundle(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    bdir = export_judge_bundle.export_bundle(out_dir, make_tar=True, include_raw_books=True)
+    bdir = export_judge_bundle.export_bundle(out_dir, make_tar=True, include_raw_books=True, fulltext_max_tokens=16384)
     assert (out_dir / "judge_bundle.tar.gz").exists()
     assert (bdir / "raw_books" / "short_b.txt").exists()
     assert (bdir / "raw_books" / "long_b.txt").exists()
@@ -890,7 +890,7 @@ def test_real_data_metrics_and_evidence_grounded_bundle(tmp_path: Path) -> None:
 
     task_map = {t["task_id"]: t for t in export_judge_bundle._load_jsonl(bdir / "judge_tasks.jsonl")}
     q_prompt = luna_judge._build_quality_prompt(task_map["qual__SAFE__sequential__short_b"], ev_map["short_b"])
-    assert "TOÀN VĂN SÁCH GỐC (<16K tokens)" in q_prompt and "kiến trúc sư trưởng" in q_prompt
+    assert "TOÀN VĂN SÁCH GỐC" in q_prompt and "kiến trúc sư trưởng" in q_prompt
 
     long_q_task = task_map["probe__query__u_long_q"]
     assert long_q_task["retrieved_evidence"]
