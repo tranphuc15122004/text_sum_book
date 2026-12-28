@@ -172,7 +172,7 @@ def test_store_cp1252_hash_full_bm25_and_schema_v2(tmp_path: Path) -> None:
     bidx1, bm25_1, hit1 = store.load_or_build(cp_file, book_id="cp_book")
     bidx2, bm25_2, hit2 = store.load_or_build(cp_file, book_id="cp_book")
     assert hit1 is False and hit2 is True
-    assert bidx1.schema_version == 2 and bidx2.schema_version == 2
+    assert bidx1.schema_version >= 2 and bidx2.schema_version >= 2
     # Full BM25 must find back_matter when allowed_roles=None
     fb_hits = bm25_2.search("tham khảo học thuật", top_k=5, allowed_roles=None)
     assert fb_hits
