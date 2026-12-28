@@ -28,6 +28,16 @@ _CHAP_NUM_PREFIX_RE = re.compile(
 )
 _ROMAN_VAL = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 _NUMBERED_LINE_RE = re.compile(r"(?m)^\s*(?:(\d{1,3}|[IVXLCDM]{1,5})\.\s+([^\n]{4,80}))$")
+_TIME_AFTER_HOI_RE = re.compile(
+    r"^\s*hồi\s+\d{1,2}\s+(?:giờ|phút|giây|sáng|trưa|chiều|tối|đêm|hôm|ngày|tháng|năm)\b",
+    re.I,
+)
+_INITIALS_AFTER_ROMAN_RE = re.compile(r"^[IVXLCDM]{1,4}\.\s+[A-ZÀ-ỸĐ]\.\s+")
+_DIRECTIVE_VERB_RE = re.compile(
+    r"\b(?:phải|cần|sẽ|đã|được|đang|sẵn\s+sàng|tăng\s+cường|bảo\s+vệ|chuyển|trả\s+lại|cấp\s+phát|"
+    r"thi\s+hành|thực\s+hiện|tấn\s+công|tiến\s+hành|quyết\s+định|gọi\s+dây|báo\s+cáo|ra\s+lệnh)\b",
+    re.I,
+)
 _MATTER_HEADING_RE = re.compile(
     r"(?im)^\s*(mục lục|table of contents|lời nói đầu|lời tựa|lời cảm ơn|lời giới thiệu|"
     r"bản quyền|phụ lục|tài liệu tham khảo|lời bạt|thư mục|chỉ mục)\b([^\n]{0,60})"
@@ -256,11 +266,28 @@ class BookIndexer:
         seen_pos: set[int] = set()
 
         def _is_prose_heading_line(full_line: str, tail: str) -> bool:
-            words = full_line.split()
-            if len(words) > 18 and full_line.rstrip().endswith((".", "!", "?")):
-                prefix_before_sep = re.split(r"[:\-–—]", full_line, maxsplit=1)[0]
+            stripped = full_line.strip()
+            if _TIME_AFTER_HOI_RE.match(stripped):
+                return True
+            # Reject wrapped inline cross-references like `Chương 8).`, `chương 4, 5 và 6)`, `Chương 4) vào ngày...`, `Chương 10,`
+            tail_s = (tail or "").lstrip()
+            if tail_s.startswith((")", "]", ",")) or re.match(r"^(?:,\s*\d+|và\s+\d+|đến\s+\d+)\b", tail_s, re.I):
+                return True
+            if re.match(r"^(?:chương|phần|hồi|quyển|tập)\s+\d+(?:\s*,\s*\d+)*\s+(?:và|hoặc|đến)\s+\d+\)?", stripped, re.I):
+                return True
+            if stripped.endswith((",", ");", ").")):
+                return True
+            if re.search(r"\b(?:chương|phần)\s+\d+\s*\)", stripped[:20], re.I):
+                return True
+            words = stripped.split()
+            if len(words) > 18 and stripped.rstrip().endswith((".", "!", "?")):
+                prefix_before_sep = re.split(r"[:\-–—]", stripped, maxsplit=1)[0]
                 if ":" not in prefix_before_sep and len(prefix_before_sep.split()) > 6:
                     return True
+            if len(words) >= 8 and stripped.rstrip().endswith((".", "”", "\"", "’", ",")) and ":" not in stripped[:22]:
+                return True
+            if len(words) >= 7 and _DIRECTIVE_VERB_RE.search(stripped) and ":" not in stripped[:22]:
+                return True
             if tail and not tail.lstrip().startswith((":", "-", "–", "—", ".")) and _PROSE_AFTER_PART_RE.match(tail):
                 return True
             return False
@@ -285,17 +312,23 @@ class BookIndexer:
 
         for m in _CHAPTER_LINE_RE.finditer(norm_text):
             tail = m.group(3) or ""
-            # Also reject prose lines using full line length check
-            line_end = norm_text.find("\n", m.start())
-            full_line = norm_text[m.start() : (line_end if line_end >= 0 else n_len)].strip()
+            # Advance past leading newlines consumed by `^\s*` so `full_line` is never empty!
+            line_start = m.start()
+            while line_start < n_len and norm_text[line_start] in "\r\n":
+                line_start += 1
+            line_end = norm_text.find("\n", line_start)
+            full_line = norm_text[line_start : (line_end if line_end >= 0 else n_len)].strip()
             if _is_prose_heading_line(full_line, tail):
                 continue
             prefix = f"{m.group(1)} {m.group(2)}"
-            add_cand(m.start(), m.end(), m.group(0), prefix, explicit=True)
+            add_cand(line_start, m.end(), m.group(0), prefix, explicit=True)
 
         for m in _MATTER_HEADING_RE.finditer(norm_text):
-            line_end = norm_text.find("\n", m.start())
-            full_line = norm_text[m.start() : (line_end if line_end >= 0 else n_len)].strip()
+            line_start = m.start()
+            while line_start < n_len and norm_text[line_start] in "\r\n":
+                line_start += 1
+            line_end = norm_text.find("\n", line_start)
+            full_line = norm_text[line_start : (line_end if line_end >= 0 else n_len)].strip()
             # Keep short standalone matter headings (`Mục lục`, `Lời nói đầu`, `Bản quyền ...`).
             # Reject prose sentences starting with matter words (e.g. `Lời cảm ơn gửi đến Jay và Rich vì...`).
             if len(full_line.split()) > 10:
@@ -304,11 +337,31 @@ class BookIndexer:
                 continue
             if len(full_line.split()) > 6 and full_line.endswith((".", "!", "?")):
                 continue
-            add_cand(m.start(), m.end(), m.group(0), m.group(1), explicit=True)
+            add_cand(line_start, m.end(), m.group(0), m.group(1), explicit=True)
 
-        # Standalone numbered lines (`1. Title`) only accepted if median span >= 180 words (blocks quiz/QA lists).
+        # Standalone numbered lines (`1. Title`) only accepted if title-like AND median span >= 180 words
+        # (blocks quiz/QA lists, initials like `I. V. Xta-lin.`, and numbered directive sentences ending in `.`/`”`).
         if len([c for c in candidates if _classify_role(c["title"]) == "body"]) < 3:
-            num_hits = list(_NUMBERED_LINE_RE.finditer(norm_text))
+            raw_num_hits = list(_NUMBERED_LINE_RE.finditer(norm_text))
+            num_hits: list[re.Match[str]] = []
+            for m in raw_num_hits:
+                ln_txt = m.group(0).strip()
+                ln_body = (m.group(2) or "").strip()
+                if _INITIALS_AFTER_ROMAN_RE.match(ln_txt):
+                    continue
+                if ln_txt.endswith((".", "”", "\"", "’", ";", ",")) and (
+                    len(ln_body.split()) >= 5 or _DIRECTIVE_VERB_RE.search(ln_body)
+                ):
+                    continue
+                if ln_txt.endswith((".", "”", "\"")) and len(m.group(1)) <= 2 and m.group(1).isupper() and "." in ln_body:
+                    continue
+                if len(ln_body.split()) >= 7 and _DIRECTIVE_VERB_RE.search(ln_body):
+                    continue
+                # Reject numbered items preceded inside a quotation or colon-introduced directive block
+                prev_ctx = norm_text[max(0, m.start() - 120) : m.start()].rstrip()
+                if prev_ctx.endswith(":") and len(ln_body.split()) >= 5:
+                    continue
+                num_hits.append(m)
             if 3 <= len(num_hits) <= 300:
                 spans = [
                     len(norm_text[num_hits[i].end() : (num_hits[i + 1].start() if i + 1 < len(num_hits) else n_len)].split())
@@ -321,7 +374,30 @@ class BookIndexer:
 
         candidates.sort(key=lambda c: c["pos"])
         if not candidates:
-            return [{"title": "Phần 1: Nội dung chính", "role": "body", "start": 0, "end": n_len, "text": norm_text}], "flat"
+            is_catalog = False
+            if total_doc_words < 4000:
+                non_empty_lines = [ln.strip() for ln in norm_text.splitlines() if ln.strip()]
+                if len(non_empty_lines) >= 20:
+                    short_list_hits = sum(
+                        1 for ln in non_empty_lines if len(ln.split()) <= 16 and (_LIST_ENTRY_LINE_RE.match(ln) or len(ln.split()) <= 12)
+                    )
+                    med_ln_w = sorted(len(ln.split()) for ln in non_empty_lines)[len(non_empty_lines) // 2]
+                    if short_list_hits / len(non_empty_lines) >= 0.65 and med_ln_w <= 14:
+                        is_catalog = True
+                if not is_catalog:
+                    inline_entries = len(re.findall(r"\b(?:Bài|Câu|Mục)\s+\d+\s*[:.)]", norm_text, re.I))
+                    if inline_entries >= 15 and (total_doc_words / max(1, inline_entries)) <= 22:
+                        is_catalog = True
+            sec_out: dict[str, Any] = {
+                "title": "Nội dung chính" if is_catalog else "Phần 1: Nội dung chính",
+                "role": "body",
+                "start": 0,
+                "end": n_len,
+                "text": norm_text,
+            }
+            if is_catalog:
+                sec_out["_is_thin"] = True
+            return [sec_out], "flat"
 
         def _span_words(idx: int) -> int:
             nxt_pos = candidates[idx + 1]["pos"] if idx + 1 < len(candidates) else n_len

@@ -474,25 +474,29 @@ class BookSumDecider:
         *,
         threshold: float = 0.45,
         top_tags_per_sent: int = 3,
+        reanchor_margin: float = 0.12,
     ) -> tuple[str, dict[str, Any]]:
-        """Score factual sentences against top-3 lexical candidate source blocks via NLI and re-anchor tags."""
+        """Score factual sentences against lexical top-K + original inline tag via NLI; stick to valid orig tag unless margin beats it."""
         if not self.enabled or not (text or "").strip() or not evidence_map:
             return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": []}
 
         tag_sents: dict[str, list[str]] = {}
         tag_toks: dict[str, set[str]] = {}
+        norm_to_tag: dict[str, str] = {}
         for tag, raw in evidence_map.items():
             if not (raw or "").strip():
                 continue
             tag_sents[tag] = split_check_sentences(unwrap_lines(raw))
             tag_toks[tag] = {t for t in _toks(raw) if len(t) >= 3}
+            norm_to_tag[re.sub(r"\s+", " ", tag.strip().lower()).split(",")[0].strip()] = tag
 
         if not tag_sents:
             return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": []}
 
         lines = _nfc(text).splitlines()
-        jobs: list[tuple[int, int, str, str, list[tuple[str, list[str]]]]] = []
+        jobs: list[tuple[int, int, str, str, list[tuple[str, list[str]]], str | None]] = []
         line_sents_map: dict[int, list[str]] = {}
+        inline_tag_re = re.compile(r"\[([^\]\n]{2,48})\]")
         for li, ln in enumerate(lines):
             st = ln.strip()
             if not st or st.startswith("#") or (st.startswith("*") and st.endswith("*")):
@@ -504,17 +508,25 @@ class BookSumDecider:
                 c_toks = {t for t in _toks(claim) if len(t) >= 3}
                 if len(c_toks) < 4:
                     continue
+                orig_tag: str | None = None
+                for m_orig in inline_tag_re.finditer(raw_s):
+                    key_o = re.sub(r"\s+", " ", m_orig.group(1).strip().lower()).split(",")[0].strip()
+                    if key_o in norm_to_tag:
+                        orig_tag = norm_to_tag[key_o]
+                        break
                 ranked_tags = sorted(
                     tag_sents.keys(),
                     key=lambda tg: -len(c_toks & tag_toks[tg]),
                 )[: max(1, top_tags_per_sent)]
+                if orig_tag and orig_tag not in ranked_tags:
+                    ranked_tags.append(orig_tag)
                 cands: list[tuple[str, list[str]]] = []
                 for tg in ranked_tags:
                     sup = support_sentences(claim, tag_sents[tg], k=3)
                     if sup:
                         cands.append((tg, sup))
                 if cands:
-                    jobs.append((li, si, raw_s, claim, cands))
+                    jobs.append((li, si, raw_s, claim, cands, orig_tag))
 
         if not jobs:
             return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": []}
@@ -522,29 +534,33 @@ class BookSumDecider:
         q = {"faithful_sent": FAITHFUL_SENT_QUESTION}
         req_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
         idx_map: list[tuple[int, str, list[str]]] = []
-        for ji, (_, _, _, claim, cands) in enumerate(jobs):
+        for ji, (_, _, _, claim, cands, _) in enumerate(jobs):
             for tg, sup in cands:
                 req_items.append(({"câu nguồn": [_nfc(s) for s in sup], "câu tóm tắt": _nfc(claim)}, q))
                 idx_map.append((ji, tg, sup))
 
         answers = self.ask_many(req_items)
-        best_by_job: dict[int, tuple[float, str, list[str]]] = {}
+        by_job: dict[int, dict[str, tuple[float, list[str]]]] = {}
         for (ji, tg, sup), ans in zip(idx_map, answers):
             if not ans or "faithful_sent" not in ans:
                 continue
             p = float((ans["faithful_sent"] or {}).get("noul", 0.0))
-            if ji not in best_by_job or p > best_by_job[ji][0]:
-                best_by_job[ji] = (p, tg, sup)
+            by_job.setdefault(ji, {})[tg] = (p, sup)
 
         reanchored = 0
         cited_tags: list[str] = []
         low_support: list[dict[str, Any]] = []
         cite_strip_re = re.compile(r"\s*\[[^\]\n]{2,48}\]")
-        for ji, (li, si, raw_s, claim, _) in enumerate(jobs):
-            res_j = best_by_job.get(ji)
-            if res_j is None:
+        for ji, (li, si, raw_s, claim, _, orig_tag) in enumerate(jobs):
+            tag_scores = by_job.get(ji)
+            if not tag_scores:
                 continue
-            best_p, best_tag, best_sup = res_j
+            best_tag, (best_p, best_sup) = max(tag_scores.items(), key=lambda kv: kv[1][0])
+            # Stick to an already-valid inline tag unless another tag clearly beats it by >= reanchor_margin
+            if orig_tag and orig_tag in tag_scores:
+                orig_p, orig_sup = tag_scores[orig_tag]
+                if orig_p >= threshold and (best_p - orig_p) < reanchor_margin:
+                    best_tag, best_p, best_sup = orig_tag, orig_p, orig_sup
             if best_p < threshold:
                 low_support.append(
                     {"sentence": raw_s, "claim": claim, "p_true": round(best_p, 4), "best_tag": best_tag, "support": best_sup}

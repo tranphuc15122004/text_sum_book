@@ -39,8 +39,13 @@ from src.modes.base import ModeResult
 
 def _genre_guidance(genre: str) -> str:
     fact_rule = (
-        " Giữ chính xác tuyệt đối tên riêng, vai trò nhân vật, mốc năm, con số, quy trình và trình tự nguyên nhân–kết quả; "
-        "với nhận định chủ quan hoặc quan điểm tranh luận, luôn quy chiếu khách quan ('Theo tác giả...', 'Cuốn sách lập luận rằng...')."
+        " Viết hoàn toàn bằng tiếng Việt tự nhiên (KHÔNG chèn câu hoặc cụm tiếng Anh/tiếng Pháp không có trong bản dịch nguồn, "
+        "tự sửa nhẹ lỗi đánh máy hiển nhiên từ văn bản nguồn thay vì chép nguyên lỗi chính tả thô); "
+        "KHÔNG lặp lại ý hoặc ví dụ giữa các phần. "
+        "Giữ chính xác tuyệt đối tên riêng, vai trò nhân vật, mốc năm, con số, quy trình và trình tự nguyên nhân–kết quả; "
+        "nếu văn bản nguồn kết thúc lửng/chưa có kết cục rõ ràng thì nêu trung thực điều đó (KHÔNG tự suy diễn kết thúc); "
+        "với nhận định chủ quan hoặc quan điểm lịch sử/chính trị/tranh luận, luôn quy chiếu trung lập kiểu báo chí "
+        "('Theo tác giả...', 'Cuốn sách lập luận rằng...', 'Tác giả cho rằng...')."
     )
     if genre == "fiction":
         return (
@@ -411,8 +416,9 @@ class SequentialSummarizer:
         last_truncated = False
         single_chap_multi_chunk = False
 
-        # Dedicated clean single-shot path for TOC-only / catalog-only books (`tuong-tu-ac-quy`, `206-bai-thuoc`)
-        if is_toc_only and target_words is None and not custom_spec:
+        # Dedicated clean single-shot path for TOC-only / catalog-only books (`tuong-tu-ac-quy`, `206-bai-thuoc`).
+        # Trigger even when benchmark/API passes a default `target_words` or `custom_request` so 8B never pads a TOC by hallucinating!
+        if is_toc_only:
             max_toc_words = max(600, int((int(self.config.max_model_len) - 1800) * 0.35))
             toc_src = full_body_text
             toc_words = toc_src.split()
@@ -420,17 +426,19 @@ class SequentialSummarizer:
                 head_n = int(max_toc_words * 0.65)
                 tail_n = max(50, max_toc_words - head_n)
                 toc_src = " ".join(toc_words[:head_n]) + "\n...\n" + " ".join(toc_words[-tail_n:])
+            toc_target = max(160, min(260, int(target_words) if (target_words is not None and target_words <= 320) else 220))
             toc_req = (
                 f"Tên sách: {meta.title}. "
                 "Văn bản nguồn chỉ là mục lục/danh mục ngắn, KHÔNG có nội dung chi tiết từng mục. "
                 "Hãy nêu rõ ĐÚNG 1 câu mở đầu rằng nguồn chỉ cung cấp mục lục/danh mục của sách, sau đó gom chính xác các mục "
-                "thành nhóm chủ đề lớn theo thứ tự. TUYỆT ĐỐI KHÔNG tự bịa cốt truyện/công dụng, KHÔNG lặp lại câu lưu ý, "
-                "KHÔNG tự đặt tiêu đề `Phần 1`/`Phần 2`. Độ dài khoảng 160 đến 240 từ."
+                "thành nhóm chủ đề lớn theo thứ tự. TUYỆT ĐỐI KHÔNG tự bịa cốt truyện/công dụng, KHÔNG gọi danh mục bài thuốc hay mục lục là tập thơ, "
+                "KHÔNG lặp lại câu lưu ý, KHÔNG tự đặt tiêu đề `Phần 1`/`Phần 2`. "
+                f"Viết hoàn toàn bằng tiếng Việt, độ dài khoảng {max(120, toc_target - 40)} đến {toc_target + 20} từ."
             )
             toc_res = self._summarize_with_split(
                 toc_src,
                 request=toc_req,
-                length_text="khoảng 200 từ",
+                length_text=f"khoảng {toc_target} từ",
                 stage="mode2_fast_path",
                 call_logs=call_logs,
                 retry_on_length=False,
@@ -770,16 +778,17 @@ class SequentialSummarizer:
                         g_label = f"{g_items[0][1]} — {g_items[-1][1]}" if len(g_items) > 1 else g_items[0][1]
                         g_body = "\n\n".join(f"### {t}\n{_clean_chapter_note_heading(t, n)}" for _, t, n in g_items)
                         r_req = (
-                            f"Hợp nhất nội dung nhóm chương ({g_label}) theo đúng trình tự, "
+                            f"Hợp nhất nội dung nhóm chương ({g_label}) theo đúng trình tự bằng tiếng Việt tự nhiên, "
                             f"GIỮ NGUYÊN từng tiêu đề con `### <Tên chương>` cho mọi chương trong nhóm (mỗi chương 1–3 câu súc tích), "
-                            f"khoảng {grp_target} từ."
+                            f"giữ giọng trung lập ('Theo tác giả...', không lặp giọng tuyên truyền hay cảm tính), khoảng {grp_target} từ."
                         )
                     else:
                         g_label = _neutral_seq_label(g_idx, len(groups))
                         g_body = "\n\n".join(_strip_synthetic_part_headings(_clean_chapter_note_heading(t, n)) for _, t, n in g_items)
                         r_req = (
-                            f"Hợp nhất mạch lạc các đoạn ghi chú theo đúng trình tự ({g_label}), "
-                            f"KHÔNG tự đặt nhãn `Phần 1/Phần 2`, giữ chính xác tên riêng và vai trò nhân vật, khoảng {grp_target} từ."
+                            f"Hợp nhất mạch lạc các đoạn ghi chú theo đúng trình tự ({g_label}) bằng tiếng Việt tự nhiên, "
+                            f"KHÔNG tự đặt nhãn `Phần 1/Phần 2`, giữ chính xác tên riêng và vai trò nhân vật, "
+                            f"giữ giọng trung lập ('Theo tác giả...', không cảm tính), khoảng {grp_target} từ."
                         )
                     out = self._summarize_with_split(
                         g_body,
@@ -920,7 +929,7 @@ class SequentialSummarizer:
                     bool(polished)
                     and not is_degenerate(polished)
                     and len(polished.split()) >= max(80, int(0.68 * resolved_target))
-                    and (not is_chaptered or _check_headings_preserved(polished, titles_list, min_ratio=0.85))
+                    and (not is_chaptered or _check_headings_preserved(polished, titles_list, min_ratio=0.95))
                 )
                 if polish_ok:
                     final_summary = polished
@@ -974,8 +983,8 @@ class SequentialSummarizer:
                     if not is_chaptered:
                         txt_a = _strip_synthetic_part_headings(txt_a)
                     act_trunc = bool(a_res.get("truncated"))
-                    if (not txt_a) or is_degenerate(txt_a) or (is_chaptered and not _check_headings_preserved(txt_a, a_titles_list, min_ratio=0.80)):
-                        # Guarantee zero dropped chapters on chaptered books!
+                    if (not txt_a) or is_degenerate(txt_a) or (is_chaptered and not _check_headings_preserved(txt_a, a_titles_list, min_ratio=0.95)):
+                        # Guarantee zero dropped/reordered chapters on chaptered books!
                         return a_body, False
                     if (
                         (not is_chaptered)
@@ -1078,8 +1087,8 @@ class SequentialSummarizer:
         _dedup_toks = re.findall(r"[0-9a-zA-ZÀ-ỹ]+", final_summary.lower(), re.UNICODE)
         if len(_dedup_toks) >= 24:
             _g4 = [tuple(_dedup_toks[i : i + 4]) for i in range(len(_dedup_toks) - 3)]
-            if _g4 and (1.0 - len(set(_g4)) / len(_g4)) >= 0.06:
-                final_summary = trim_to_complete_sentence(deduplicate_sentences(final_summary, jaccard_threshold=0.80))
+            if _g4 and (1.0 - len(set(_g4)) / len(_g4)) >= 0.04:
+                final_summary = trim_to_complete_sentence(deduplicate_sentences(final_summary, jaccard_threshold=0.72))
         decider_meta: dict[str, Any] | None = None
         if (
             self.decider is not None
@@ -1111,9 +1120,9 @@ class SequentialSummarizer:
                     "revised": False,
                 }
                 if d_check["low"]:
-                    # Surgical section-level patching (up to 2 affected sections) instead of rewriting the whole book!
+                    # Surgical section-level patching (up to 4 affected sections in parallel) instead of rewriting the whole book!
                     md_secs = _split_md_sections_preserve(final_summary)
-                    flagged_items = d_check["low"][:6]
+                    flagged_items = d_check["low"][:12]
                     affected_idxs: list[int] = []
                     items_by_sec: dict[int, list[dict[str, Any]]] = {}
                     if len(md_secs) >= 2 and any(h for h, _ in md_secs):
@@ -1127,7 +1136,9 @@ class SequentialSummarizer:
                                     break
                     if affected_idxs:
                         patched_secs = list(md_secs)
-                        for si in affected_idxs[:2]:
+                        target_sis = affected_idxs[:4]
+
+                        def _patch_one_sec(si: int) -> tuple[int, str, str | None]:
                             s_head, s_body = md_secs[si]
                             s_flagged = "\n".join(
                                 f"- CÂU: {x['sentence']} (p={x['p_true']})\n  NGUỒN GỐC: {' | '.join(x.get('support') or [])[:450]}"
@@ -1138,7 +1149,7 @@ class SequentialSummarizer:
                                 f"[ĐOẠN HIỆN TẠI]\n{s_head}\n{s_body}\n\n[CÂU CẦN SỬA & NGUỒN GỐC]\n{s_flagged}",
                                 request=(
                                     "Sửa lại CHỈ các câu bị đánh dấu cho trung thực tuyệt đối với NGUỒN GỐC, "
-                                    "bỏ chi tiết suy diễn/không có nguồn, giữ nguyên các câu còn lại."
+                                    "bỏ chi tiết suy diễn/không có nguồn và cụm ngoại ngữ không có trong nguồn, giữ nguyên các câu còn lại và giọng trung lập."
                                 ),
                                 length_text=f"khoảng {s_target} từ",
                                 stage="mode2_decider_fix",
@@ -1149,6 +1160,11 @@ class SequentialSummarizer:
                                 _strip_boilerplate(strip_artifacts(rev.get("summary") or "")),
                             )
                             if cand_sec and not is_degenerate(cand_sec) and len(cand_sec.split()) >= int(0.6 * max(1, s_target)):
+                                return si, s_head, cand_sec
+                            return si, s_head, None
+
+                        for si, s_head, cand_sec in self.client.map_parallel(_patch_one_sec, target_sis):
+                            if cand_sec is not None:
                                 patched_secs[si] = (s_head, cand_sec)
                                 decider_meta["revised"] = True
                         if decider_meta["revised"]:

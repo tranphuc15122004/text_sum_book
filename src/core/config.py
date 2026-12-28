@@ -69,7 +69,7 @@ class BookSumV3Config:
     http_backoff_base_s: float = 0.75
     send_vllm_top_k: bool = True
     ocr_per_page_min_chars: int = 30
-    cache_version: str = "v4.0"
+    cache_version: str = "v4.1"
     max_upload_bytes: int = 50 * 1024 * 1024
 
     # Per-stage Think Ablation / Adaptive Thinking Policy

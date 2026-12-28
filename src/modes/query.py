@@ -16,6 +16,7 @@ from src.core.decider import BookSumDecider, split_check_sentences, support_sent
 from src.core.think_protocol import parse_length_request
 from src.core.verifier import (
     call_with_retry,
+    render_slot_citations,
     strip_leaked_cjk,
     trim_to_complete_sentence,
     verify_and_reanchor_citations,
@@ -23,7 +24,12 @@ from src.core.verifier import (
 )
 from src.core.vllm_adapter import DualProtocolVLLMClient
 from src.indexing.bm25 import HybridRetriever, VietnameseBM25Index
-from src.indexing.models import BookIndex, IndexedChunk
+from src.indexing.models import (
+    BookIndex,
+    IndexedChunk,
+    extract_printed_chapter_number,
+    is_intro_or_outro_title,
+)
 from src.indexing.store import BookIndexStore
 from src.indexing.vietnamese import strip_vi_accents, tokenize_vi_search
 from src.modes.base import ModeResult
@@ -40,6 +46,10 @@ _SCORE_RE = re.compile(r"SCORE\s*[:：]\s*([0-3])\b", re.I)
 _CHAP_CITE_RE = re.compile(r"(\[?\b(?:chương|phần|hồi|quyển|tập|chapter|part)\s+(\d+)\b[^\]]*\]?)", re.I)
 _LEADING_NUM_TITLE_RE = re.compile(r"^\s*(\d{1,2})\s*[.)]\s+\S")
 _PAGE_NUM_RE = re.compile(r"(?:\btr\.|\btrang\b|\bp\.)\s*(\d+)", re.I)
+_BIBLIO_QUERY_RE = re.compile(
+    r"\b(tên\s+sách|tác\s+giả|nhà\s+xuất\s+bản|thông\s+tin\s+xuất\s+bản|xuất\s+bản|năm\s+phát\s+hành|dịch\s+giả|thể\s+loại|isbn)\b",
+    re.I,
+)
 _FOREIGN_NAME_RE = re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
 _YEAR_RE = re.compile(r"\b(1[5-9]\d{2}|20\d{2})\b")
 _ENTITY_IGNORE = {
@@ -140,35 +150,34 @@ def _chunk_citation_tag(
     is_flat: bool = False,
     total_chapters: int = 1,
     book_index: BookIndex | None = None,
+    allow_synthetic_part: bool = False,
 ) -> str:
-    """Return truthful citation label without calling `Lời nói đầu` or flat books `[Chương 1]`."""
-    title_low = (ch.chapter_title or "").lower()
-    if is_flat and ch.section_role == "front_matter":
-        base = "Đầu sách"
-    elif ch.section_role == "front_matter" or any(
-        k in title_low for k in ("lời nói đầu", "mục lục", "table of contents", "lời tựa", "lời giới thiệu")
-    ):
-        base = ch.chapter_title.split(":")[0].strip()[:40] or "Lời nói đầu"
-    elif ch.section_role == "appendix" or "phụ lục" in title_low:
-        base = ch.chapter_title.split(":")[0].strip()[:40] or "Phụ lục"
-    elif ch.section_role == "back_matter" or any(
-        k in title_low for k in ("tài liệu tham khảo", "lời bạt", "thư mục", "chỉ mục")
-    ):
-        base = ch.chapter_title.split(":")[0].strip()[:40] or "Phần cuối"
-    elif is_flat:
-        base = _chunk_position_label(ch, total_chapters, book_index=book_index)
+    """Return truthful citation label without calling `Lời nói đầu`/`Phần mở đầu` `[Chương 1]` or hiding requested `Phần N`."""
+    if book_index is not None:
+        base = book_index.canonical_chunk_tag(
+            ch,
+            is_flat=is_flat,
+            allow_synthetic_part=allow_synthetic_part,
+        )
     else:
-        m_c = _CHAP_CITE_RE.search(ch.chapter_title or "")
-        m_l = _LEADING_NUM_TITLE_RE.match(ch.chapter_title or "")
-        if m_c:
-            base = f"Chương {m_c.group(2)}"
-        elif m_l:
-            base = f"Chương {m_l.group(1)}"
-        elif book_index is not None and ch.section_role == "body":
-            b_ords = {bc.chapter_id: i for i, bc in enumerate(book_index.body_chapters or book_index.chapters, 1)}
-            base = f"Chương {b_ords.get(ch.chapter_id, ch.chapter_id)}"
+        title_low = (ch.chapter_title or "").lower()
+        if allow_synthetic_part and re.match(r"^Phần\s+\d+$", (ch.chapter_title or "").strip(), re.I):
+            base = ch.chapter_title.strip()
+        elif is_flat and ch.section_role == "front_matter":
+            base = "Đầu sách"
+        elif is_intro_or_outro_title(ch.chapter_title or ""):
+            base = ch.chapter_title.split(":")[0].strip()[:36] or "Phần mở đầu"
+        elif ch.section_role == "front_matter":
+            base = ch.chapter_title.split(":")[0].strip()[:36] or "Lời nói đầu"
+        elif ch.section_role == "appendix":
+            base = ch.chapter_title.split(":")[0].strip()[:36] or "Phụ lục"
+        elif ch.section_role == "back_matter":
+            base = ch.chapter_title.split(":")[0].strip()[:36] or "Phần cuối"
+        elif is_flat:
+            base = _chunk_position_label(ch, total_chapters, book_index=None)
         else:
-            base = f"Chương {ch.chapter_id}"
+            printed = extract_printed_chapter_number(ch.chapter_title or "", allow_synthetic_part=False)
+            base = f"Chương {printed if printed is not None else ch.chapter_id}"
     return f"{base}, tr. {ch.page_start}" if include_pages else base
 
 
@@ -181,10 +190,18 @@ def _format_evidence_chunk(
     book_index: BookIndex | None = None,
     query: str = "",
     max_chars: int = 0,
+    allow_synthetic_part: bool = False,
 ) -> str:
-    loc = _chunk_citation_tag(ch, include_pages=include_pages, is_flat=is_flat, total_chapters=total_chapters, book_index=book_index)
+    loc = _chunk_citation_tag(
+        ch,
+        include_pages=include_pages,
+        is_flat=is_flat,
+        total_chapters=total_chapters,
+        book_index=book_index,
+        allow_synthetic_part=allow_synthetic_part,
+    )
     body = _select_query_window(query, ch.text, max_chars=max_chars) if (query and max_chars > 0) else ch.text
-    if is_flat or re.match(r"^Phần\s+\d+$", (ch.chapter_title or "").strip(), re.I):
+    if (is_flat and not allow_synthetic_part) or re.match(r"^Phần\s+\d+$", (ch.chapter_title or "").strip(), re.I):
         return f"[{loc}]\n{body}"
     return f"[{loc} — {ch.chapter_title}]\n{body}"
 
@@ -273,27 +290,44 @@ def _audit_query_citations(
     page_count: int,
     is_flat: bool = False,
     total_chapters: int = 1,
+    book_index: BookIndex | None = None,
+    allow_synthetic_part: bool = False,
 ) -> tuple[str, list[dict[str, Any]], int]:
-    """Strip invalid chapter/page citations and ensure truthful grounded citation anchors."""
-    allowed_chaps = {c.chapter_id for c in evidence_chunks if c.section_role == "body"}
+    """Strip invalid chapter/page citations using canonical printed chapter numbers (fixes `10CauNoiVanNang` off-by-one)."""
+    ord_map = book_index.body_numbered_ordinal_map() if book_index is not None else {}
+    allowed_chaps: set[int] = set()
+    allowed_parts: set[int] = set()
     for c in evidence_chunks:
-        m_c = _CHAP_CITE_RE.search(c.chapter_title or "")
-        if m_c and c.section_role == "body":
-            allowed_chaps.add(int(m_c.group(2)))
+        if c.section_role != "body" or is_intro_or_outro_title(c.chapter_title or ""):
+            continue
+        if allow_synthetic_part:
+            m_p = re.match(r"^Phần\s+(\d+)$", (c.chapter_title or "").strip(), re.I)
+            if m_p:
+                allowed_parts.add(int(m_p.group(1)))
+                continue
+        printed = extract_printed_chapter_number(c.chapter_title or "", allow_synthetic_part=False)
+        if printed is not None:
+            allowed_chaps.add(printed)
+        elif c.chapter_id in ord_map:
+            allowed_chaps.add(ord_map[c.chapter_id])
+        else:
+            allowed_chaps.add(c.chapter_id)
     removed = 0
     cited_chaps: set[int] = set()
 
     def _repl(m: re.Match[str]) -> str:
         nonlocal removed
         tok, num = m.group(1), int(m.group(2))
-        if num not in allowed_chaps:
+        is_part_tok = bool(re.search(r"\bphần\s+\d+\b", tok, re.I))
+        valid_num = (num in allowed_parts) if (allow_synthetic_part and is_part_tok and allowed_parts) else (num in allowed_chaps)
+        if not valid_num:
             removed += 1
             return ""
         if include_pages:
             pm = _PAGE_NUM_RE.search(tok)
             if pm and not (1 <= int(pm.group(1)) <= max(1, page_count)):
                 removed += 1
-                return f"[Chương {num}]"
+                return f"[{'Phần' if is_part_tok else 'Chương'} {num}]"
         cited_chaps.add(num)
         return tok
 
@@ -309,13 +343,21 @@ def _audit_query_citations(
         seen_tags: set[str] = set()
         anchors: list[str] = []
         for c in evidence_chunks:
-            tag = _chunk_citation_tag(c, include_pages=include_pages, is_flat=is_flat, total_chapters=total_chapters)
+            tag = _chunk_citation_tag(
+                c,
+                include_pages=include_pages,
+                is_flat=is_flat,
+                total_chapters=total_chapters,
+                book_index=book_index,
+                allow_synthetic_part=allow_synthetic_part,
+            )
             if tag in seen_tags:
                 continue
             seen_tags.add(tag)
             anchors.append(f"[{tag}]")
-            if c.section_role == "body":
-                cited_chaps.add(c.chapter_id)
+            if c.section_role == "body" and not is_intro_or_outro_title(c.chapter_title or ""):
+                printed_c = extract_printed_chapter_number(c.chapter_title or "", allow_synthetic_part=allow_synthetic_part)
+                cited_chaps.add(printed_c if printed_c is not None else ord_map.get(c.chapter_id, c.chapter_id))
             if len(anchors) >= 3:
                 break
         if anchors:
@@ -325,13 +367,25 @@ def _audit_query_citations(
         {
             "chapter_id": c.chapter_id,
             "chapter_title": c.chapter_title,
-            "label": _chunk_citation_tag(c, include_pages=include_pages, is_flat=is_flat, total_chapters=total_chapters),
+            "label": _chunk_citation_tag(
+                c,
+                include_pages=include_pages,
+                is_flat=is_flat,
+                total_chapters=total_chapters,
+                book_index=book_index,
+                allow_synthetic_part=allow_synthetic_part,
+            ),
             "page_start": c.page_start,
             "page_end": c.page_end,
             "chunk_id": c.chunk_id,
         }
         for c in evidence_chunks
-        if (not cited_chaps or c.chapter_id in cited_chaps or c.section_role != "body")
+        if (
+            not cited_chaps
+            or c.section_role != "body"
+            or extract_printed_chapter_number(c.chapter_title or "", allow_synthetic_part=allow_synthetic_part) in cited_chaps
+            or ord_map.get(c.chapter_id, c.chapter_id) in cited_chaps
+        )
     ]
     return cleaned, citations, removed
 
@@ -419,18 +473,24 @@ class QuerySummarizer:
 
         score_by_cid: dict[str, float] = {}
         chunk_map: dict[str, IndexedChunk] = {}
+        is_biblio_q = bool(_BIBLIO_QUERY_RE.search(query or ""))
+        if is_biblio_q and book_index.chunks:
+            # Always keep opening metadata/copyright chunks when user asks about title/author/publisher/genre
+            for fm_ch in book_index.chunks[:2]:
+                chunk_map[fm_ch.chunk_id] = fm_ch
+                score_by_cid[fm_ch.chunk_id] = max(score_by_cid.get(fm_ch.chunk_id, 0.0), 9.0)
         for qi, q_str in enumerate(queries):
             weight = 1.0 if qi == 0 else 0.6
             hits = retriever.retrieve(
                 q_str,
                 top_k=16,
                 chapter_cap=3,
-                allowed_roles={"body", "appendix", "front_matter"},
+                allowed_roles=None if is_biblio_q else {"body", "appendix", "front_matter"},
             )
             for ch, sc in hits:
-                # Skip tiny pure-TOC/copyright front_matter chunks while keeping substantive prefaces (`Lời nói đầu`).
+                # Skip tiny pure-TOC/copyright front_matter chunks unless this is a bibliographic query.
                 t_low_fm = (ch.chapter_title or "").lower()
-                if ch.section_role == "front_matter" and (
+                if (not is_biblio_q) and ch.section_role == "front_matter" and (
                     ch.word_count < 30 or any(k in t_low_fm for k in ("mục lục", "table of contents", "bản quyền"))
                 ):
                     continue
@@ -560,10 +620,18 @@ class QuerySummarizer:
         is_flat: bool = False,
         total_chapters: int = 1,
         book_index: BookIndex | None = None,
+        allow_synthetic_part: bool = False,
     ) -> list[IndexedChunk]:
         def _score_one(pair: tuple[int, IndexedChunk]) -> tuple[IndexedChunk, int]:
             idx, ch = pair
-            label = _chunk_citation_tag(ch, include_pages=False, is_flat=is_flat, total_chapters=total_chapters, book_index=book_index)
+            label = _chunk_citation_tag(
+                ch,
+                include_pages=False,
+                is_flat=is_flat,
+                total_chapters=total_chapters,
+                book_index=book_index,
+                allow_synthetic_part=allow_synthetic_part,
+            )
             excerpt = _select_query_window(query, ch.text, max_chars=5500)
             sys_p = (
                 "Đánh giá xem [ĐOẠN SÁCH] có chứa bằng chứng để trả lời [CÂU HỎI] hay không.\n"
@@ -608,7 +676,14 @@ class QuerySummarizer:
                 per_excerpt_chars = max(900, min(2200, int(6800 / len(items))))
                 blocks = []
                 for local_i, ch in enumerate(items, 1):
-                    label = _chunk_citation_tag(ch, include_pages=False, is_flat=is_flat, total_chapters=total_chapters, book_index=book_index)
+                    label = _chunk_citation_tag(
+                        ch,
+                        include_pages=False,
+                        is_flat=is_flat,
+                        total_chapters=total_chapters,
+                        book_index=book_index,
+                        allow_synthetic_part=allow_synthetic_part,
+                    )
                     ex = _select_query_window(query, ch.text, max_chars=per_excerpt_chars)
                     blocks.append(f"### Đoạn {local_i} ({label})\n{ex}")
                 sys_p = (
@@ -652,11 +727,16 @@ class QuerySummarizer:
 
         kept = [(ch, sc) for ch, sc in scored if sc >= 2]
         if not kept:
-            # Soft-relevance rescue: broad cross-book synthesis questions often get score=1 on multiple
-            # relevant chapters before synthesis decides grounded vs INSUFFICIENT_EVIDENCE.
+            # Soft-relevance rescue: broad cross-book synthesis or short factual yes/no questions
+            # may get score=1 before the grounding gate verifies support vs INSUFFICIENT_EVIDENCE.
             soft = [(ch, sc) for ch, sc in scored if sc == 1]
             if len(soft) >= 2:
                 kept = soft[:6]
+            elif len(soft) == 1:
+                q_toks = {t for t in tokenize_vi_search(query) if "_" not in t and not t.startswith("ascii:") and len(t) >= 2}
+                c_toks = {t for t in tokenize_vi_search(soft[0][0].text) if "_" not in t and not t.startswith("ascii:") and len(t) >= 2}
+                if q_toks and (len(q_toks & c_toks) / len(q_toks)) >= 0.45:
+                    kept = soft
         kept.sort(key=lambda pair: -pair[1])
         return [ch for ch, _ in kept]
 
@@ -743,6 +823,9 @@ class QuerySummarizer:
 
         include_pages = (not meta.estimated_page) or (meta.input_format in ("pdf_text", "pdf_scan"))
         is_flat_book = meta.structure_type == "flat"
+        allow_synthetic_part = bool(
+            is_flat_book and re.search(r"\bphần\s+\d+\b", query or "", re.I)
+        )
         total_chapters_n = max(1, len(book_index.body_chapters or book_index.chapters))
         # Only use agentic tool loop when a dedicated `agent_server` is configured (or explicitly forced).
         agent_enabled = bool(self.config.agent_server) if use_agent is None else (use_agent and bool(self.config.agent_server))
@@ -793,15 +876,19 @@ class QuerySummarizer:
                 is_flat=is_flat_book,
                 total_chapters=total_chapters_n,
                 book_index=book_index,
+                allow_synthetic_part=allow_synthetic_part,
             )
             if not relevant:
                 if (
                     not missing_ents
                     and len(candidates) >= 3
-                    and re.search(
-                        r"\b(tổng hợp|so sánh|động cơ|trở ngại|mối liên hệ|vai trò|tổng quan)\b",
-                        query or "",
-                        re.I,
+                    and (
+                        allow_synthetic_part
+                        or re.search(
+                            r"\b(tổng hợp|so sánh|động cơ|trở ngại|mối liên hệ|vai trò|tổng quan|luận điểm|tình tiết)\b",
+                            query or "",
+                            re.I,
+                        )
                     )
                 ):
                     relevant = candidates[:4]
@@ -820,38 +907,42 @@ class QuerySummarizer:
                         metadata={"n_candidates": len(candidates), "n_relevant": 0, "n_llm_calls": len(call_logs)},
                     )
 
-            # Focus on top 5 highest-scoring relevant chunks with query-centered windows to slash noise!
+            # Focus on top 5 highest-scoring relevant chunks with opaque slot IDs `[S1]..[S5]`
+            # so 8B never swaps chapter/page citations across blocks!
             used_evidence = relevant[:5]
             max_synth_ev_chars = min(9000, max(4000, int((int(self.config.max_model_len) - 1800) * 2.1)))
             per_ev_chars = max(900, min(2200, int(max_synth_ev_chars / max(1, len(used_evidence)))))
-            ev_text = "\n\n".join(
-                _format_evidence_chunk(
+            q_slot_ids = [f"S{i_s}" for i_s in range(1, len(used_evidence) + 1)]
+            ev_tags = [
+                _chunk_citation_tag(
                     c,
                     include_pages=include_pages,
                     is_flat=is_flat_book,
                     total_chapters=total_chapters_n,
                     book_index=book_index,
-                    query=query,
-                    max_chars=per_ev_chars,
+                    allow_synthetic_part=allow_synthetic_part,
                 )
                 for c in used_evidence
+            ]
+            q_slot_to_label = dict(zip(q_slot_ids, ev_tags))
+            slot_hint_str = ", ".join(f"[{sid}]" for sid in q_slot_ids)
+            ev_text = "\n\n".join(
+                f"=== NGUỒN [{sid}] ===\n{_select_query_window(query, c.text, max_chars=per_ev_chars)}"
+                for sid, c in zip(q_slot_ids, used_evidence)
             )
             # Cap Vietnamese dense chunks conservatively by `max_model_len` (word ratio ~1.5-2.0 tok/word)
             max_synth_ev_words = max(800, int((int(self.config.max_model_len) - 2000) * 0.45))
             if len(ev_text.split()) > max_synth_ev_words:
                 ev_text = " ".join(ev_text.split()[:max_synth_ev_words])
-            ev_tags = list(dict.fromkeys(
-                _chunk_citation_tag(c, include_pages=include_pages, is_flat=is_flat_book, total_chapters=total_chapters_n, book_index=book_index)
-                for c in used_evidence
-            ))
-            tags_str = ", ".join(f"[{t}]" for t in ev_tags[:6])
+            ev_tags = list(dict.fromkeys(ev_tags))
             concise_w = min(eff_target_words, 160)
             synth_req = (
                 f"Chỉ dựa tuyệt đối vào các trích đoạn được cung cấp, trả lời TRỰC TIẾP câu hỏi: '{query}'.\n"
                 f"- Câu ĐẦU TIÊN phải trả lời thẳng trọng tâm câu hỏi.\n"
+                f"- Nếu câu hỏi là câu hỏi Có/Không về một giả định/thể loại/sự kiện SAI so với sách (không có trong bằng chứng), hãy trả lời rõ `Không` hoặc chỉ ghi `INSUFFICIENT_EVIDENCE` — TUYỆT ĐỐI KHÔNG trích thông tin lạc đề.\n"
                 f"- CHỈ giữ dữ kiện phục vụ trực tiếp câu hỏi; TUYỆT ĐỐI KHÔNG tóm tắt lan man nội dung ngoài lề.\n"
                 f"- Giữ chính xác tuyệt đối tên nhân vật, đối tượng và mốc thời gian như trong trích đoạn (KHÔNG tự suy đoán hoặc đổi tên nhân vật/đối thủ).\n"
-                f"- Cuối MỖI ý chứa dữ kiện, BẮT BUỘC gắn đúng nhãn nguồn ({tags_str}) lấy từ CHÍNH đoạn trích chứa thông tin đó.\n"
+                f"- Cuối MỖI ý chứa dữ kiện, BẮT BUỘC gắn đúng mã nguồn CHỈ từ ({slot_hint_str}) lấy từ CHÍNH khối `=== NGUỒN [Sk] ===` chứa thông tin đó (KHÔNG tự viết `[Chương X]`).\n"
                 f"- Độ dài súc tích khoảng 90–{concise_w} từ. Nếu bằng chứng hoàn toàn không đủ để trả lời, chỉ ghi INSUFFICIENT_EVIDENCE."
             )
             out, _ = call_with_retry(
@@ -1063,8 +1154,20 @@ class QuerySummarizer:
 
         ev_joined = "\n\n".join(c.text for c in used_evidence)
         raw_answer = strip_leaked_cjk(raw_answer, ev_joined)
-        # Strip hallucinated angle-bracket tags `[<Chương 3>]` -> `[Chương 3]` before re-anchoring
+        # Strip hallucinated angle-bracket tags `[<Chương 3>]` -> `[Chương 3]` and render opaque `[S1..S5]` slot IDs!
         raw_answer = re.sub(r"\[<([^>\n]{1,40})>\]", r"[\1]", raw_answer)
+        local_slot_map = {
+            f"S{i_s}": _chunk_citation_tag(
+                c,
+                include_pages=include_pages,
+                is_flat=is_flat_book,
+                total_chapters=total_chapters_n,
+                book_index=book_index,
+                allow_synthetic_part=allow_synthetic_part,
+            )
+            for i_s, c in enumerate(used_evidence, 1)
+        }
+        raw_answer, _, invalid_q_slots = render_slot_citations(raw_answer, local_slot_map)
         q_ev_map: dict[str, str] = {}
         q_tags: list[str] = []
         for c in used_evidence:
@@ -1074,6 +1177,7 @@ class QuerySummarizer:
                 is_flat=is_flat_book,
                 total_chapters=total_chapters_n,
                 book_index=book_index,
+                allow_synthetic_part=allow_synthetic_part,
             )
             if t_lbl not in q_tags:
                 q_tags.append(t_lbl)
@@ -1092,7 +1196,10 @@ class QuerySummarizer:
             page_count=meta.page_count,
             is_flat=is_flat_book,
             total_chapters=total_chapters_n,
+            book_index=book_index,
+            allow_synthetic_part=allow_synthetic_part,
         )
+        removed_cites += invalid_q_slots
         ver = verify_summary(
             grounded_summary,
             ev_joined,

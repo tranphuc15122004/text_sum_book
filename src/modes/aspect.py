@@ -18,6 +18,7 @@ from src.core.think_protocol import parse_length_request
 from src.core.verifier import (
     call_with_retry,
     deduplicate_sentences,
+    render_slot_citations,
     strip_leaked_cjk,
     trim_to_complete_sentence,
     verify_and_reanchor_citations,
@@ -25,7 +26,7 @@ from src.core.verifier import (
 )
 from src.core.vllm_adapter import ContextLengthError, DualProtocolVLLMClient
 from src.indexing.bm25 import HybridRetriever, VietnameseBM25Index
-from src.indexing.models import BookIndex, IndexedChunk
+from src.indexing.models import BookIndex, IndexedChunk, is_intro_or_outro_title
 from src.indexing.store import BookIndexStore
 from src.indexing.vietnamese import tokenize_vi_search
 from src.modes.base import ModeResult
@@ -182,11 +183,32 @@ def _resolve_chunk_chap_num(
     return min(valid_toc_nums, key=lambda n: abs(n - ch.chapter_id))
 
 
+def _resolve_chunk_tag_and_chap(
+    ch: IndexedChunk,
+    valid_toc_nums: set[int],
+    body_ordinal_map: dict[int, int] | None = None,
+    *,
+    is_flat: bool = False,
+    book_index: BookIndex | None = None,
+    total_chapters: int = 1,
+) -> tuple[str, int | None]:
+    """Return truthful `(tag_label, chapter_num_or_None)` preventing `Phần mở đầu` -> `Chương 1` collision."""
+    if is_flat:
+        return _chunk_position_label(ch, book_index=book_index, total_chunks=total_chapters), None
+    if is_intro_or_outro_title(ch.chapter_title or ""):
+        if book_index is not None:
+            return book_index.canonical_chunk_tag(ch, is_flat=False), None
+        return (ch.chapter_title or "Phần mở đầu").split(":")[0].strip()[:36] or "Phần mở đầu", None
+    cnum = _resolve_chunk_chap_num(ch, valid_toc_nums, body_ordinal_map)
+    return f"Chương {cnum}", cnum
+
+
 def _format_chunk_for_aspect(
     ch: IndexedChunk,
     include_pages: bool,
     chap_num: int | None = None,
     *,
+    tag_label: str | None = None,
     is_flat: bool = False,
     book_index: BookIndex | None = None,
     total_chapters: int = 1,
@@ -195,9 +217,12 @@ def _format_chunk_for_aspect(
 ) -> str:
     body = _select_aspect_window(aspect_query, ch.text, max_words=max_words) if aspect_query else ch.text
     if is_flat and chap_num is None:
-        pos = _chunk_position_label(ch, book_index=book_index, total_chunks=total_chapters)
+        pos = tag_label or _chunk_position_label(ch, book_index=book_index, total_chunks=total_chapters)
         loc = f"{pos}, tr. {ch.page_start}" if include_pages else pos
         return f"=== NGUỒN: [{loc}] ===\n{body}"
+    if tag_label and chap_num is None:
+        loc = f"{tag_label}, tr. {ch.page_start}" if include_pages else tag_label
+        return f"=== NGUỒN: [{loc}] — {ch.chapter_title} ===\n{body}"
     cid = chap_num if chap_num is not None else ch.chapter_id
     loc = f"Chương {cid}, tr. {ch.page_start}" if include_pages else f"Chương {cid}"
     return f"=== NGUỒN: [{loc}] — {ch.chapter_title} ===\n{body}"
@@ -533,11 +558,13 @@ class AspectSummarizer:
         per_aspect_words = max(120, min(800, int(total_target / max(1, len(aspects)))))
         include_pages = not meta.estimated_page
         is_flat_book = meta.structure_type == "flat"
-        body_ordinal_map: dict[int, int] = {ch.chapter_id: i for i, ch in enumerate(body_chapters, 1)}
+        body_ordinal_map: dict[int, int] = book_index.body_numbered_ordinal_map()
         valid_toc_nums: set[int] = set()
         if book_index.toc_headings and not is_flat_book:
             for h in book_index.toc_headings:
                 h_title = str(h.get("title", ""))
+                if is_intro_or_outro_title(h_title):
+                    continue
                 m_h = _CHAP_CITE_RE.search(h_title)
                 if m_h:
                     parsed = _parse_chap_num(m_h.group(2))
@@ -547,7 +574,8 @@ class AspectSummarizer:
                     valid_toc_nums.add(int(m_l.group(1)))
                 elif isinstance(h.get("index"), int):
                     cid_h = int(h["index"])
-                    valid_toc_nums.add(body_ordinal_map.get(cid_h, cid_h))
+                    if cid_h in body_ordinal_map:
+                        valid_toc_nums.add(body_ordinal_map[cid_h])
         elif is_flat_book and book_index.toc_headings:
             # Regression fix (`quy-trong-thanh-xuan`): on flat books without real numbered chapters,
             # only allow explicitly numbered headings found in the book itself — never synthetic 1..9!
@@ -604,57 +632,60 @@ class AspectSummarizer:
                 if siblings
                 else ""
             )
+            slot_ids = [f"S{i_s}" for i_s in range(1, len(ev_chunks) + 1)]
+            genre_label_note = (
+                " Nếu nguồn là tập tản văn/bài viết rời rạc (không có cốt truyện liền mạch), hãy nêu rõ điều đó thay vì gán mạch truyện liên tục."
+                " Với nhận định chủ quan hoặc khẳng định khái quát của tác giả, luôn rào đón khách quan ('Theo tác giả...', 'Sách lập luận rằng...')."
+            )
             if use_honest_flat_labels:
                 chunk_cnums = [None for _ in ev_chunks]
                 allowed_chaps: set[int] = set()
                 chunk_tags = [_chunk_position_label(c, book_index=book_index, total_chunks=total_chapters_n) for c in ev_chunks]
                 uniq_tags = list(dict.fromkeys(chunk_tags))
-                tags_hint = ", ".join(f"[{t}]" for t in uniq_tags)
+                slot_to_label = dict(zip(slot_ids, chunk_tags))
+                slot_list_str = ", ".join(f"[{sid}]" for sid in slot_ids)
                 ev_text = "\n\n".join(
-                    _format_chunk_for_aspect(
-                        c,
-                        include_pages=include_pages,
-                        chap_num=None,
-                        is_flat=True,
-                        book_index=book_index,
-                        total_chapters=total_chapters_n,
-                        aspect_query=asp,
-                        max_words=win_words,
-                    )
-                    for c in ev_chunks
+                    f"=== NGUỒN [{sid}] ===\n{_select_aspect_window(asp, c.text, max_words=win_words)}"
+                    for sid, c in zip(slot_ids, ev_chunks)
                 )
                 req = (
-                    f"Tổng hợp chuyên sâu khía cạnh '{asp}' bằng cách đối chiếu các khối nguồn ({tags_hint}). "
+                    f"Tổng hợp chuyên sâu khía cạnh '{asp}' bằng cách đối chiếu ÍT NHẤT 2 khối nguồn ({slot_list_str}). "
                     f"CHỈ dùng thông tin viết RÕ RÀNG trong các khối nguồn dưới đây; TUYỆT ĐỐI KHÔNG đưa kiến thức bên ngoài vào, "
                     f"KHÔNG đảo ngược vai trò nhân vật hay nhầm lẫn hai đối tượng đối chiếu (ví dụ Đông y vs Tây y, lịch Julius vs Gregory). "
                     f"BẮT BUỘC chép NGUYÊN VĂN tên nhân vật/tác giả, mốc năm, con số và quy trình/số bước (ví dụ: 3 bước, 5 nguyên tắc) từ [NGUỒN] — KHÔNG tự đổi tên, làm tròn hoặc bịa số bước. "
-                    f"Sách không chia chương đánh số: TUYỆT ĐỐI KHÔNG bịa `[Chương X]`. "
-                    f"Cuối MỖI câu dữ kiện, BẮT BUỘC gắn đúng nhãn nguồn ({tags_hint}) lấy từ CHÍNH khối nguồn chứa câu đó."
-                    f"{sibling_note} Độ dài súc tích khoảng {per_aspect_words} từ."
+                    f"Cuối MỖI câu dữ kiện, BẮT BUỘC gắn đúng mã nguồn CHỈ từ danh sách ({slot_list_str}) lấy từ CHÍNH khối `=== NGUỒN [Sk] ===` chứa câu đó (KHÔNG tự viết `[Chương X]`)."
+                    f"{genre_label_note}{sibling_note} Độ dài súc tích khoảng {per_aspect_words} từ."
                 )
             else:
-                chunk_cnums = [_resolve_chunk_chap_num(c, valid_toc_nums, body_ordinal_map) for c in ev_chunks]
-                allowed_chaps = set(chunk_cnums)
-                chunk_tags = [f"Chương {cnum}" for cnum in chunk_cnums]
-                uniq_tags = list(dict.fromkeys(chunk_tags))
-                allowed_tags = ", ".join(f"[{t}]" for t in uniq_tags[:8])
-                ev_text = "\n\n".join(
-                    _format_chunk_for_aspect(
+                tag_pairs = [
+                    _resolve_chunk_tag_and_chap(
                         c,
-                        include_pages=include_pages,
-                        chap_num=cnum,
-                        aspect_query=asp,
-                        max_words=win_words,
+                        valid_toc_nums,
+                        body_ordinal_map,
+                        is_flat=False,
+                        book_index=book_index,
+                        total_chapters=total_chapters_n,
                     )
-                    for c, cnum in zip(ev_chunks, chunk_cnums)
+                    for c in ev_chunks
+                ]
+                chunk_tags = [tg for tg, _ in tag_pairs]
+                chunk_cnums = [cn for _, cn in tag_pairs]
+                allowed_chaps = {cn for cn in chunk_cnums if cn is not None}
+                uniq_tags = list(dict.fromkeys(chunk_tags))
+                slot_to_label = dict(zip(slot_ids, chunk_tags))
+                slot_list_str = ", ".join(f"[{sid}]" for sid in slot_ids)
+                # Opaque slot IDs prevent 8B chapter-number swapping; Python maps `[Sk]` -> canonical `[Chương X]`!
+                ev_text = "\n\n".join(
+                    f"=== NGUỒN [{sid}] ===\n{_select_aspect_window(asp, c.text, max_words=win_words)}"
+                    for sid, c in zip(slot_ids, ev_chunks)
                 )
                 req = (
-                    f"Tổng hợp chuyên sâu khía cạnh '{asp}' từ ÍT NHẤT 2 chương khác nhau ({allowed_tags}). "
+                    f"Tổng hợp chuyên sâu khía cạnh '{asp}' từ ÍT NHẤT 2 khối nguồn khác nhau ({slot_list_str}). "
                     f"CHỈ dùng thông tin viết RÕ RÀNG trong các khối nguồn dưới đây; TUYỆT ĐỐI KHÔNG đưa kiến thức bên ngoài vào, "
                     f"KHÔNG đảo ngược vai trò nhân vật hay nhầm lẫn hai đối tượng đối chiếu. "
                     f"BẮT BUỘC chép NGUYÊN VĂN tên nhân vật/tác giả, mốc năm, con số và quy trình/số bước (ví dụ: 3 bước, 5 nguyên tắc) từ [NGUỒN] — KHÔNG tự đổi tên, làm tròn hoặc bịa số bước. "
-                    f"Cuối MỖI câu dữ kiện, BẮT BUỘC gắn đúng nhãn nguồn CHỈ dùng các chương hợp lệ ({allowed_tags}) "
-                    f"lấy từ CHÍNH khối nguồn chứa câu đó.{sibling_note} Độ dài súc tích khoảng {per_aspect_words} từ."
+                    f"Cuối MỖI câu dữ kiện, BẮT BUỘC gắn đúng mã nguồn CHỈ từ danh sách ({slot_list_str}) lấy từ CHÍNH khối `=== NGUỒN [Sk] ===` chứa câu đó (KHÔNG tự viết `[Chương X]`)."
+                    f"{genre_label_note}{sibling_note} Độ dài súc tích khoảng {per_aspect_words} từ."
                 )
             # Context-safe clamp on Vietnamese dense chunks (prevents ContextLengthError on 8K T4 & huge 32K books)
             max_asp_words = max(800, int((int(self.config.max_model_len) - 2000) * 0.45))
@@ -691,20 +722,13 @@ class AspectSummarizer:
                 out = _run_gen(ev_text, "")
             except ContextLengthError:
                 trimmed = "\n\n".join(
-                    _format_chunk_for_aspect(
-                        c,
-                        include_pages=include_pages,
-                        chap_num=cnum,
-                        is_flat=use_honest_flat_labels,
-                        book_index=book_index,
-                        total_chapters=total_chapters_n,
-                        aspect_query=asp,
-                        max_words=280,
-                    )
-                    for c, cnum in zip(ev_chunks[:4], chunk_cnums[:4])
+                    f"=== NGUỒN [{sid}] ===\n{_select_aspect_window(asp, c.text, max_words=280)}"
+                    for sid, c in zip(slot_ids[:4], ev_chunks[:4])
                 )
-                allowed_chaps = set() if use_honest_flat_labels else set(chunk_cnums[:4])
+                allowed_chaps = set() if use_honest_flat_labels else {cn for cn in chunk_cnums[:4] if cn is not None}
+                slot_ids = slot_ids[:4]
                 chunk_tags = chunk_tags[:4]
+                slot_to_label = dict(zip(slot_ids, chunk_tags))
                 uniq_tags = list(dict.fromkeys(chunk_tags))
                 out = _run_gen(trimmed, "_trim")
 
@@ -716,24 +740,29 @@ class AspectSummarizer:
             if lines and lines[0].lstrip("#* ").lower().startswith(asp.lower()[:15]):
                 raw_body = "\n".join(lines[1:]).strip() or raw_body
 
-            # Build per-tag focused evidence map for NLI or deterministic sentence-level citation verification & re-anchoring
+            # Build BOTH per-slot isolated evidence map (`S1..Sk`, 1-to-1 per chunk!) and merged per-tag map
+            slot_ev_map: dict[str, str] = {}
             evidence_map: dict[str, str] = {}
-            for c_obj, tag_name in zip(ev_chunks[: len(chunk_tags)], chunk_tags):
+            for sid, c_obj, tag_name in zip(slot_ids, ev_chunks[: len(slot_ids)], chunk_tags):
                 snippet_txt = _select_aspect_window(asp, c_obj.text, max_words=win_words)
+                slot_ev_map[sid] = snippet_txt
                 evidence_map[tag_name] = (evidence_map.get(tag_name, "") + " " + snippet_txt).strip()
+
+            used_slot_syntax = bool(re.search(r"\[\s*S\d+\b", raw_body, re.I))
+            active_nli_map = slot_ev_map if used_slot_syntax else evidence_map
 
             use_nli_reanchor = bool(
                 self.decider is not None
                 and self.decider.enabled
                 and self.config.decider_mode != "off"
                 and raw_body
-                and evidence_map
+                and active_nli_map
             )
             if use_nli_reanchor:
-                # Asymmetric NLI Verification (`jev-8b-r2`) replaces self-biased 8B self-audit!
+                # Asymmetric NLI Verification (`jev-8b-r2`) over isolated slot chunks replaces self-biased 8B self-audit!
                 nli_body, nli_stats = self.decider.reanchor_citations_nli(
                     raw_body,
-                    evidence_map,
+                    active_nli_map,
                     threshold=max(0.40, float(self.config.decider_faithful_threshold) - 0.05),
                 )
                 low_sup = nli_stats.get("low_support") or []
@@ -742,9 +771,10 @@ class AspectSummarizer:
                         f"- CÂU: {x['sentence']} (p={x['p_true']})\n  NGUỒN [{x['best_tag']}]: {' | '.join(x.get('support') or [])[:450]}"
                         for x in low_sup[:5]
                     )
+                    tag_hint_rep = f"mã nguồn ({', '.join(f'[{s}]' for s in slot_ids)})" if used_slot_syntax else "nhãn `[Nhãn nguồn]`"
                     rep_sys = (
                         "Bạn là biên tập viên kiểm chứng sự thật. Sửa lại hoặc loại bỏ CHỈ các câu bị đánh dấu không được nguồn hỗ trợ, "
-                        "chép nguyên văn tên riêng, năm, con số từ [NGUỒN], giữ nguyên các câu còn lại và nhãn `[Nhãn nguồn]`. "
+                        f"chép nguyên văn tên riêng, năm, con số từ [NGUỒN], giữ nguyên các câu còn lại và {tag_hint_rep}. "
                         "CHỈ trả về đoạn văn bản đã hiệu đính."
                     )
                     rep_usr = f"[BẢN TỔNG HỢP]\n{nli_body}\n\n[CÂU CẦN SỬA & NGUỒN]\n{flagged_txt}"
@@ -766,14 +796,16 @@ class AspectSummarizer:
                 raw_body = nli_body
             elif raw_body and ev_text:
                 # Offline/T4 fallback (no Decider): 1-pass entity-to-source alignment self-audit
+                hdr_fmt = "`=== NGUỒN [Sk] ===`" if used_slot_syntax else "`=== NGUỒN: [...] ===`"
+                tag_fmt = f"CHỈ từ ({', '.join(f'[{s}]' for s in slot_ids)})" if used_slot_syntax else "`[Nhãn nguồn]`"
                 verify_sys = (
                     "Bạn là biên tập viên kiểm chứng sự thật. Đối chiếu [BẢN TỔNG HỢP] với [NGUỒN GỐC] "
-                    "(mỗi khối bắt đầu bằng `=== NGUỒN: [...] ===`). Sửa NGAY hoặc xóa mọi chi tiết:\n"
+                    f"(mỗi khối bắt đầu bằng {hdr_fmt}). Sửa NGAY hoặc xóa mọi chi tiết:\n"
                     "1. Không có trong [NGUỒN GỐC] (kiến thức ngoài lề hoặc suy diễn).\n"
                     "2. Sai chủ thể/nhân vật/vai trò hoặc đảo ngược quan hệ.\n"
                     "3. Tên nhân vật/tác giả, mốc năm, số liệu hoặc số bước quy trình (ví dụ 3 bước/5 bước) không khớp NGUYÊN VĂN với [NGUỒN GỐC].\n"
-                    "4. Gắn sai nhãn `[...]` so với khối nguồn thực sự chứa chi tiết đó.\n"
-                    f"Giữ lại toàn bộ ý đúng (chép nguyên văn tên riêng, năm, con số, quy trình từ [NGUỒN GỐC]), viết mạch lạc khoảng {per_aspect_words} từ, cuối mỗi câu dữ kiện giữ đúng `[Nhãn nguồn]`. "
+                    f"4. Gắn sai mã/nhãn {tag_fmt} so với khối nguồn thực sự chứa chi tiết đó.\n"
+                    f"Giữ lại toàn bộ ý đúng (chép nguyên văn tên riêng, năm, con số, quy trình từ [NGUỒN GỐC]), viết mạch lạc khoảng {per_aspect_words} từ, cuối mỗi câu dữ kiện giữ đúng {tag_fmt}. "
                     "CHỈ trả về văn bản đã hiệu đính, không thêm giải thích meta."
                 )
                 verify_usr = f"[NGUỒN GỐC]\n{ev_text}\n\n[BẢN TỔNG HỢP]\n{raw_body}"
@@ -793,6 +825,9 @@ class AspectSummarizer:
                 except Exception:
                     pass
 
+            # Deterministically render opaque `[S1]`, `[S2]` slot IDs into canonical labels (`[Chương X]`, `[Đầu sách]`)
+            raw_body, _, invalid_slots = render_slot_citations(raw_body, slot_to_label)
+
             # Guard: keep valid multi-source `[Đầu sách]` / `[Cuối sách]` references intact for cross-section checks.
             reanchored_body, r_stats = verify_and_reanchor_citations(
                 raw_body,
@@ -801,8 +836,12 @@ class AspectSummarizer:
                 min_inline_hits=2,
                 allow_fallback_footer=True,
             )
-            removed_cnt = int(r_stats.get("removed_invalid", 0))
+            removed_cnt = int(r_stats.get("removed_invalid", 0)) + invalid_slots
             cited_tag_names = list(r_stats.get("cited_tags") or [])
+            genre_label_note = (
+                " Nếu nguồn là tập tản văn/bài viết rời rạc (không có cốt truyện liền mạch), hãy nêu rõ điều đó thay vì gán mạch truyện liên tục."
+                " Với nhận định chủ quan hoặc khẳng định khái quát của tác giả, luôn rào đón khách quan ('Theo tác giả...', 'Sách lập luận rằng...')."
+            )
             if use_honest_flat_labels:
                 grounded_body = reanchored_body
                 cited_chaps: set[int] = set()

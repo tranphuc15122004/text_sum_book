@@ -65,10 +65,48 @@ def strip_leaked_cjk(text: str, source_text: str = "") -> str:
 
 
 _REANCHOR_TAG_INNER_RE = re.compile(
-    r"^(?:(?:chương|phần|hồi|quyển|tập|chapter|part)\s*(?:\d+|[ivxlcdm]+)|đầu\s+sách|giữa\s+sách|cuối\s+sách|"
-    r"lời\s+nói\s+đầu|lời\s+tựa|lời\s+giới\s+thiệu|mục\s+lục|phụ\s+lục|phần\s+cuối)(?:\s*,\s*(?:tr\.|trang)\s*\d+)?$",
+    r"^(?:S\d+|(?:chương|phần|hồi|quyển|tập|chapter|part)\s*(?:\d+|[ivxlcdm]+)|đầu\s+sách|giữa\s+sách|cuối\s+sách|"
+    r"phần\s+mở\s+đầu|mở\s+đầu|lời\s+mở\s+đầu|lời\s+nói\s+đầu|lời\s+tựa|lời\s+tác\s+giả|lời\s+giới\s+thiệu|"
+    r"kết\s+luận|lời\s+kết|mục\s+lục|phụ\s+lục|phần\s+cuối)(?:\s*,\s*(?:tr\.|trang)\s*\d+)?$",
     re.I,
 )
+_SLOT_REF_RE = re.compile(r"\[\s*(S\d+(?:\s*[,;]\s*S\d+)*)\s*\]", re.I)
+
+
+def render_slot_citations(text: str, slot_to_label: dict[str, str]) -> tuple[str, list[str], int]:
+    """Deterministically render opaque `[S1]`, `[S1, S2]` slot IDs into canonical labels (`[Chương X]`, `[Đầu sách]`).
+
+    Returns `(rendered_text, used_canonical_labels_in_order, invalid_slots_dropped)`.
+    """
+    if not text or not slot_to_label:
+        return (text or "").strip(), [], 0
+    upper_map = {k.upper(): v for k, v in slot_to_label.items()}
+    used: list[str] = []
+    invalid = 0
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal invalid
+        raw_ids = [tok.strip().upper() for tok in re.split(r"[,;]", m.group(1)) if tok.strip()]
+        labels: list[str] = []
+        for sid in raw_ids:
+            lbl = upper_map.get(sid)
+            if lbl is None:
+                invalid += 1
+                continue
+            if lbl not in labels:
+                labels.append(lbl)
+            if lbl not in used:
+                used.append(lbl)
+        if not labels:
+            return ""
+        return " ".join(f"[{lb}]" for lb in labels)
+
+    rendered = _SLOT_REF_RE.sub(_repl, text)
+    # Deduplicate adjacent identical bracket tags like `[Chương 2] [Chương 2]`
+    rendered = re.sub(r"(\[[^\]\n]{2,48}\])(?:\s+\1)+", r"\1", rendered)
+    rendered = re.sub(r"[ \t]{2,}", " ", rendered)
+    rendered = re.sub(r"\s+([.,;:!?])", r"\1", rendered).strip()
+    return rendered, used, invalid
 _BRACKET_ANY_RE = re.compile(r"\[([^\]\n]{2,48})\]")
 _NO_CITE_SENT_RE = re.compile(
     r"^(?:\*\*|##|\*Nguồn|\*Đối chiếu|Cuốn sách không đề cập|Không tìm thấy|Tài liệu không nêu|INSUFFICIENT_EVIDENCE|"
@@ -592,6 +630,39 @@ def unsupported_items(summary: str, source: str) -> list[str]:
     return bad
 
 
+_FOREIGN_ASCII_STOP = frozenset(
+    {
+        "the", "of", "and", "in", "to", "is", "are", "was", "were", "for", "with", "that", "this",
+        "from", "by", "on", "at", "as", "an", "be", "been", "made", "not", "but", "or", "have",
+        "has", "had", "will", "would", "can", "could", "which", "who", "when", "where", "into",
+        "les", "des", "une", "est", "sont", "dans", "pour", "avec", "sur", "pas", "plus", "qui", "que",
+        "par", "nous", "vous", "ils", "elle", "leur", "aux", "cette", "mais", "comme", "tout", "tous",
+    }
+)
+_ASCII_CLAUSE_RE = re.compile(r"\b(?:[a-z]{2,}\s+){2,}[a-z]{2,}\b")
+
+
+def detect_foreign_clause_leak(text: str, source_text: str = "") -> list[str]:
+    """Detect leaked English/French lowercase prose clauses (>=3 words with foreign stopwords) absent from source."""
+    if not text:
+        return []
+    src_low = (source_text or "").lower()
+    leaks: list[str] = []
+    for m in _ASCII_CLAUSE_RE.finditer(text):
+        phrase = m.group(0).strip()
+        toks = phrase.split()
+        # Require at least 1 unmistakable English/French function word so ASCII Vietnamese/names never false-trigger
+        if not any(t in _FOREIGN_ASCII_STOP for t in toks):
+            continue
+        if len(toks) < 3:
+            continue
+        if phrase.lower() in src_low:
+            continue
+        if phrase not in leaks:
+            leaks.append(phrase)
+    return leaks[:6]
+
+
 def verify_summary(
     summary: str,
     source_text: str,
@@ -624,6 +695,11 @@ def verify_summary(
     if cjk_n > 0 and count_cjk(source_text) == 0:
         details["cjk_chars"] = cjk_n
         failed.append("language_purity")
+    foreign_leaks = detect_foreign_clause_leak(text, source_text)
+    if foreign_leaks:
+        details["foreign_clause_leaks"] = foreign_leaks
+        if "language_purity" not in failed:
+            failed.append("language_purity")
 
     boil = detect_boilerplate(text)
     if boil:

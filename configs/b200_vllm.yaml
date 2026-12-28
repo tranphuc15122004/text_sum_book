@@ -61,7 +61,7 @@ mode2_enable_l3_polish: true
 mode2_enable_extract_anchors: true
 mode3_per_aspect_words: 160
 mode4_default_target_words: 150
-cache_version: "v4.0"
+cache_version: "v4.1"
 
 # Think policy: "baseline" (100% parity with v3.7.0) or "v38_balanced" (faster L1/L2 + retry escalation)
 think_policy: "baseline"

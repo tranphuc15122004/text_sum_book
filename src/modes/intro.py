@@ -130,16 +130,23 @@ class IntroSummarizer:
             return "", [], []
 
         if meta.genre == "fiction":
+            is_thin_toc = bool(getattr(meta, "is_thin_or_toc_only", False))
             body_words = max(1, sum(c.word_count for c in body_chapters))
             # Clamp fiction slice budget by active max_model_len (safe on T4 8K as well as B200 32K)
             max_fic_words = min(4500, max(600, int((self.config.max_model_len - 1800) / 1.95)))
-            word_budget = max(220, min(max_fic_words, int(body_words * max_ratio)))
+            eff_ratio = min(max_ratio, 0.25) if is_thin_toc else max_ratio
+            word_budget = max(160 if is_thin_toc else 220, min(max_fic_words, int(body_words * eff_ratio)))
             kept_parts: list[str] = []
             allowed_ids: list[int] = []
             used_words = 0
 
             for ch in body_chapters:
                 ch_txt = book_index.chapter_text(ch.chapter_id).strip()
+                if is_thin_toc:
+                    # For TOC-only fiction, withhold the final 30% of lines so late chapter titles (`Mãi Mãi Ở Bên Nhau`) never leak!
+                    raw_lines = [ln for ln in ch_txt.splitlines() if ln.strip()]
+                    if len(raw_lines) >= 6:
+                        ch_txt = "\n".join(raw_lines[: max(3, int(len(raw_lines) * 0.70))])
                 ch_words = ch_txt.split()
                 if not ch_words:
                     continue
@@ -177,7 +184,13 @@ class IntroSummarizer:
             if ftxt:
                 front_parts.append(" ".join(ftxt.split()[:400]))
         if front_parts:
-            parts.append("[Lời mở đầu]\n" + "\n".join(front_parts[:2]))
+            parts.append(
+                f"[Tên sách: {meta.title}]\n"
+                "[Lời mở đầu / Lời tựa — LƯU Ý: người ký tên cuối Lời nói đầu/Lời tựa có thể KHÁC tác giả chính của sách]\n"
+                + "\n".join(front_parts[:2])
+            )
+        else:
+            parts.append(f"[Tên sách: {meta.title}]")
 
         toc_source = body_chapters[:-2] if (_is_narrative_fable_nonfiction(book_index) and len(body_chapters) >= 4) else body_chapters
         toc_lines = [f"- {c.title}" for c in toc_source[:30]]
@@ -236,14 +249,20 @@ class IntroSummarizer:
             f"- `**Không dành cho ai:**` nêu rõ KỲ VỌNG hoặc PHONG CÁCH ĐỌC không khớp (ví dụ: {aud_not_ex}) — TUYỆT ĐỐI KHÔNG chỉ phủ định lại câu 'Dành cho ai'."
         )
         if is_thin:
+            toc_spoil_rule = (
+                " Với tiểu thuyết/truyện, TUYỆT ĐỐI KHÔNG nhắc tên các chương ở nửa sau/phần kết để tránh lộ kết cục."
+                if genre == "fiction"
+                else ""
+            )
             return (
                 f"Văn bản nguồn là danh mục/mục lục ngắn. Viết bài giới thiệu khoảng {target_words} từ nêu rõ phạm vi chủ đề, "
-                f"cách sắp xếp và 2–3 mục tiêu biểu; TUYỆT ĐỐI KHÔNG bịa thêm cốt truyện hay chi tiết không có trong nguồn. {aud}"
+                f"cách sắp xếp và 2–3 mục tiêu biểu ở phần đầu; TUYỆT ĐỐI KHÔNG bịa thêm cốt truyện hay chi tiết không có trong nguồn.{toc_spoil_rule} {aud}"
             )
         if genre == "fiction":
             no_spoil = (
-                "CẢNH BÁO NGHIÊM NGẶT: Mở bài cuốn hút bằng bối cảnh, nhân vật chính và xung đột/biến cố khởi đầu khơi gợi tò mò "
-                "(tối đa 1 vế ngắn về tác giả, KHÔNG kể tiểu sử dài dòng); "
+                "CẢNH BÁO NGHIÊM NGẶT: Mở đầu bằng 1 câu dẫn cuốn hút (hook) khái quát bối cảnh, chủ đề, giọng văn và xung đột/biến cố khởi đầu "
+                "(KHÔNG kể lại nguyên tình tiết từng cảnh mở đầu, giữ NHẤT QUÁN 1 đại từ cho nhân vật chính — KHÔNG trộn lẫn 'cô'/'em' hay 'anh'/'chàng', "
+                "tối đa 1 vế ngắn về tác giả, KHÔNG kể tiểu sử dài dòng, KHÔNG liệt kê chương kiểu 'Chương 1 nói về...'); "
                 "kiểm tra chính xác tên và vai trò nhân vật đúng như đoạn mở đầu (KHÔNG đảo vai trò hay gán nhầm chức vị); "
                 "TUYỆT ĐỐI KHÔNG tiết lộ kết cục, danh tính hung thủ, cái chết hay nút thắt cuối."
             )
@@ -253,12 +272,13 @@ class IntroSummarizer:
         if genre == "anthology":
             return (
                 f"Viết bài giới thiệu 30s cho sách tuyển tập/tra cứu khoảng {target_words} từ (đã gồm 2 dòng độc giả): "
-                f"nêu phạm vi chủ đề lớn, cách sắp xếp nội dung và 2–3 ví dụ tiêu biểu (không liệt kê khô khan). {aud}"
+                f"mở bằng 1 câu hook về giá trị sử dụng, nêu phạm vi chủ đề lớn, cách sắp xếp nội dung và 2–3 ví dụ tiêu biểu (KHÔNG liệt kê khô khan). {aud}"
             )
         return (
             f"Viết bài giới thiệu 30s cho sách kỹ năng/kiến thức/nghị luận khoảng {target_words} từ (đã gồm 2 dòng độc giả): "
-            f"nêu bật vấn đề cốt lõi và ĐỦ các mảng chủ đề lớn của sách, luận điểm riêng của tác giả (luôn quy chiếu 'Theo tác giả...') "
-            f"và giá trị thực tiễn người đọc nhận được. KHÔNG phóng đại vượt quá văn bản gốc. {aud}"
+            f"mở bằng 1 câu dẫn (hook) nêu vấn đề cốt lõi, sau đó gom thành 2–3 trụ cột giá trị chính (TUYỆT ĐỐI KHÔNG liệt kê tuần tự 'Chương 1..., Chương 2...'), "
+            f"phân biệt rõ TÁC GIẢ CHÍNH với người viết Lời nói đầu/Lời tựa, chép chính xác số liệu/tỷ lệ từ nguồn, "
+            f"luôn quy chiếu quan điểm riêng bằng 'Theo tác giả...' và nêu rõ lợi ích thực tiễn người đọc nhận được. KHÔNG phóng đại vượt quá văn bản gốc. {aud}"
         )
 
     def _binary_spoiler_audit(

@@ -14,7 +14,7 @@ from src.indexing.bm25 import VietnameseBM25Index
 from src.indexing.indexer import BookIndexer
 from src.indexing.models import BookIndex
 
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
