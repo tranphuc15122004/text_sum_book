@@ -443,7 +443,10 @@ def auto_draft_probes(
             q2_chs = [body_chs[0], body_chs[-1]] if len(body_chs) >= 2 else [body_chs[0]]
             q1_text = book_index.chapter_text(q1_ch.chapter_id)
             q1_fallback = f"Trong {q1_ch.title}, luận điểm hoặc tình tiết trọng tâm nào được tác giả trình bày?"
-            q2_fallback = f"Hãy so sánh và tổng hợp mạch lập luận hoặc diễn biến chính giữa {q2_chs[0].title} và {q2_chs[-1].title}?"
+            if len(q2_chs) >= 2 and q2_chs[0].title != q2_chs[-1].title:
+                q2_fallback = f"Hãy so sánh và tổng hợp mạch lập luận hoặc diễn biến chính giữa {q2_chs[0].title} và {q2_chs[-1].title}?"
+            else:
+                q2_fallback = "Hãy tổng hợp mạch lập luận hoặc diễn biến chính từ đầu đến cuối cuốn sách?"
             q3_fallback = f"Cuốn '{book_index.metadata.title}' có công bố bảng báo cáo tài chính kiểm toán năm 2030 của tác giả không?"
             q1_q = _coerce_valid_question((llm_data or {}).get("q1_question"), q1_fallback)
             q1_kp = str((llm_data or {}).get("q1_key_point") or " ".join(q1_text.split()[:35]))

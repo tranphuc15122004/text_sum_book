@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
@@ -18,17 +19,27 @@ def main() -> None:
     ap.add_argument("--served-name", default="Qwen/Qwen3-4B")
     ap.add_argument("--port", type=int, default=18001)
     ap.add_argument("--max-model-len", type=int, default=8192)
+    ap.add_argument("--load-in-4bit", action="store_true", help="Load model in 4-bit NF4 via bitsandbytes (fits 7B/8B on T4)")
     args = ap.parse_args()
 
-    print(f"Loading {args.model_id} (local_files_only=True) on T4...", flush=True)
+    print(f"Loading {args.model_id} (local_files_only=True, 4bit={args.load_in_4bit}) on T4...", flush=True)
     tok = AutoTokenizer.from_pretrained(args.model_id, local_files_only=True)
-    model = AutoModelForCausalLM.from_pretrained(
-        args.model_id,
+    load_kwargs = dict(
         local_files_only=True,
         torch_dtype=torch.float16,
         device_map={"": "cuda:0"},
         attn_implementation="sdpa",
-    ).eval()
+    )
+    if args.load_in_4bit:
+        from transformers import BitsAndBytesConfig
+
+        load_kwargs["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_compute_dtype=torch.float16,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+        )
+    model = AutoModelForCausalLM.from_pretrained(args.model_id, **load_kwargs).eval()
     lock = Lock()
 
     class Handler(BaseHTTPRequestHandler):
@@ -61,13 +72,27 @@ def main() -> None:
                 ctk = payload.get("chat_template_kwargs") or {}
                 enable_thinking = bool(ctk.get("enable_thinking", False))
 
-                prompt_ids = tok.apply_chat_template(
-                    messages,
-                    tokenize=True,
-                    add_generation_prompt=True,
-                    enable_thinking=enable_thinking,
-                    return_dict=True,
-                )["input_ids"]
+                try:
+                    prompt_out = tok.apply_chat_template(
+                        messages,
+                        tokenize=True,
+                        add_generation_prompt=True,
+                        enable_thinking=enable_thinking,
+                        return_dict=True,
+                    )
+                except TypeError:
+                    prompt_out = tok.apply_chat_template(
+                        messages,
+                        tokenize=True,
+                        add_generation_prompt=True,
+                        return_dict=True,
+                    )
+                if hasattr(prompt_out, "get") and "input_ids" in prompt_out:
+                    prompt_ids = list(prompt_out["input_ids"])
+                elif isinstance(prompt_out, str):
+                    prompt_ids = tok(prompt_out, add_special_tokens=False)["input_ids"]
+                else:
+                    prompt_ids = list(prompt_out)
                 n_prompt = len(prompt_ids)
                 if n_prompt + max_tokens > args.max_model_len:
                     self._send(
@@ -99,6 +124,9 @@ def main() -> None:
                         gen_kwargs["do_sample"] = False
                     out_ids = model.generate(input_tensor, **gen_kwargs)
                 gen_tokens = out_ids[0][n_prompt:].tolist()
+                del input_tensor, out_ids
+                if torch.cuda.is_available() and n_prompt > 2048:
+                    torch.cuda.empty_cache()
                 eos_id = tok.eos_token_id
                 truncated = len(gen_tokens) >= max_tokens and (not gen_tokens or gen_tokens[-1] != eos_id)
                 text = tok.decode(gen_tokens, skip_special_tokens=False)
@@ -129,7 +157,11 @@ def main() -> None:
                 self._send(500, {"error": str(e)})
 
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"READY http://127.0.0.1:{args.port}/v1 (model={args.served_name})", flush=True)
+    def _handle_term(*_):
+        import threading
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, _handle_term)
+    print(f"READY http://127.0.0.1:{args.port}/v1 (model={args.served_name}, 4bit={args.load_in_4bit})", flush=True)
     srv.serve_forever()
 
 

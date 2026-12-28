@@ -14,6 +14,7 @@ WITH_DECIDER=1
 WITH_JUDGE=0
 SYSTEMS=""
 PROFILE="full"
+THINK_POLICY=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -29,6 +30,8 @@ while [[ $# -gt 0 ]]; do
       SYSTEMS="$2"; shift 2 ;;
     --profile)
       PROFILE="$2"; shift 2 ;;
+    --think-policy)
+      THINK_POLICY="$2"; shift 2 ;;
     -h|--help)
       cat <<'EOF'
 Usage: benchmarks/safe_baselines/run_b200_suite.sh [options]
@@ -38,6 +41,7 @@ Usage: benchmarks/safe_baselines/run_b200_suite.sh [options]
   --with-judge       Unsupported on server; run judge_local.sh on your personal machine
   --systems <csv>    Explicit systems list passed to run_eval.py
   --profile <full|smoke>  Select the dataset size
+  --think-policy <name>   Forward --v3-think-policy (e.g. baseline, v38_balanced) to run_eval.py
 EOF
       exit 0 ;;
     *)
@@ -59,6 +63,11 @@ BGE_M3_PATH="${BGE_M3_PATH:-/workspace/storage-shared/nlp/users/phuctd8/models/b
 THINK_SERVER="${THINK_SERVER:-http://localhost:8180}"
 DECIDER_URL="${DECIDER_URL:-http://localhost:8300}"
 AGENT_SERVER="${AGENT_SERVER:-}"
+V3_MAX_TOKENS="${V3_MAX_TOKENS:-4096}"
+V3_DENSE_MODE="${V3_DENSE_MODE:-rrf}"
+V3_FAST_PATH_MAX_TOKENS="${V3_FAST_PATH_MAX_TOKENS:-22000}"
+SYNTH_SERVER="${SYNTH_SERVER:-}"
+SYNTH_MODEL="${SYNTH_MODEL:-auto}"
 OUT_DIR="${OUT_DIR:-benchmarks/safe_baselines/results/booksum_eval_v2}"
 PROBES_PATH="${PROBES_PATH:-$OUT_DIR/probes.json}"
 BGE_PYTHON="${BGE_PYTHON:-python3}"
@@ -106,6 +115,12 @@ run_preflight() {
     test/test_v3_mode_sequential.py \
     test/test_v3_modes_intro_aspect_query.py \
     test/test_v3_api_service.py \
+    test/test_v36_regressions.py \
+    test/test_v37_design_fixes.py \
+    test/test_v38_production_fixes.py \
+    test/test_v39_8b_excellence.py \
+    test/test_v40_sllm_parity.py \
+    test/test_think_ablation.py \
     test/test_eval_harness_v1.py
   [[ -d "$SAFE_DIR" ]] || { echo "ERROR: SAFE_DIR not found: ${SAFE_DIR}" >&2; exit 1; }
   echo "OK: SAFE_DIR (${SAFE_DIR}) exists."
@@ -148,6 +163,12 @@ PY
     echo "OK: BGE_PYTHON=${BGE_PYTHON} imports torch & transformers cleanly."
   else
     echo "ERROR: No Python can import torch+transformers within 20s." >&2; exit 1
+  fi
+  if [[ -n "$SYNTH_SERVER" ]]; then
+    curl -sf "${SYNTH_SERVER%/}/v1/models" >/dev/null || {
+      echo "ERROR: SYNTH_SERVER not reachable at ${SYNTH_SERVER}" >&2; exit 1;
+    }
+    echo "OK: SYNTH_SERVER (${SYNTH_SERVER}) is up."
   fi
   if [[ -n "$AGENT_SERVER" ]]; then
     if curl -sf "${AGENT_SERVER%/}/v1/models" >/dev/null; then
@@ -237,6 +258,12 @@ run_eval_modes() {
     pdf_args=(--pdf-dir "$PDF_DIR" --pdf-limit 8)
   fi
   local agent_args=()
+  if [[ -n "$SYNTH_SERVER" ]]; then
+    curl -sf "${SYNTH_SERVER%/}/v1/models" >/dev/null || {
+      echo "ERROR: SYNTH_SERVER not reachable at ${SYNTH_SERVER}" >&2; exit 1;
+    }
+    echo "OK: SYNTH_SERVER (${SYNTH_SERVER}) is up."
+  fi
   if [[ -n "$AGENT_SERVER" ]]; then
     agent_args=(--summ-agent-server "$AGENT_SERVER" --summ-agent-model auto)
   fi
@@ -254,6 +281,14 @@ run_eval_modes() {
     manifest_args=(--manifest "${OUT_DIR}/manifest.json")
   fi
   local attempt
+  local policy_args=()
+  if [[ -n "$THINK_POLICY" ]]; then
+    policy_args=(--v3-think-policy "$THINK_POLICY")
+  fi
+  local synth_args=()
+  if [[ -n "$SYNTH_SERVER" ]]; then
+    synth_args=(--v3-synth-server "$SYNTH_SERVER" --v3-synth-model "$SYNTH_MODEL")
+  fi
   local exact_args=()
   if [[ "$modes_csv" == 'sequential,intro,aspect_auto,aspect_custom,query' ]]; then exact_args=(--exact); fi
   for attempt in 1 2 3; do
@@ -270,8 +305,13 @@ run_eval_modes() {
     --anhha-server "$THINK_SERVER" --anhha-model "$EXPECTED_MODEL" \
     "${agent_args[@]}" \
     "${decider_args[@]}" \
+    "${policy_args[@]}" \
+    "${synth_args[@]}" \
+    --v3-max-tokens "$V3_MAX_TOKENS" \
+    --v3-dense-mode "$V3_DENSE_MODE" \
+    --v3-fast-path-max-tokens "$V3_FAST_PATH_MAX_TOKENS" \
     --bge-m3-path "$BGE_M3_PATH" \
-    --enable-thinking --max-tokens 3072 --timeout 300 --v3-max-concurrency 8 --resume \
+    --enable-thinking --max-tokens 3072 --timeout 300 --v3-max-concurrency "${V3_MAX_CONCURRENCY:-8}" --resume \
     --out-dir "$OUT_DIR"; then
   local expected_systems=""
   local system
@@ -295,7 +335,10 @@ run_score() {
     --model-path "$BGE_M3_PATH"
   python3 -B benchmarks/safe_baselines/validate_run.py bge --out-dir "$OUT_DIR"
   python3 -B benchmarks/safe_baselines/recompute_metrics.py --out-dir "$OUT_DIR"
-  python3 -B benchmarks/safe_baselines/export_judge_bundle.py --out-dir "$OUT_DIR" --tar
+  python3 -B benchmarks/safe_baselines/export_judge_bundle.py \
+    --out-dir "$OUT_DIR" \
+    --fulltext-max-tokens "${JUDGE_FULLTEXT_MAX_TOKENS:-65536}" \
+    --tar
   python3 -B benchmarks/safe_baselines/validate_run.py bundle --out-dir "$OUT_DIR"
 }
 
@@ -346,11 +389,13 @@ case "$PHASE" in
   full)
     [[ "$WITH_JUDGE" -eq 0 ]] || { echo 'Run Luna on your personal machine with --phase judge' >&2; exit 1; }
     mkdir -p "$OUT_DIR"
-    python3 - "$OUT_DIR" "$PROFILE" "$SYSTEMS" "$EXPECTED_MODEL" "$SAFE_DIR" "$CONTROVERSIAL_DIR" "$PROBES_PATH" "$THINK_SERVER" "$DECIDER_URL" "$AGENT_SERVER" "$BGE_M3_PATH" "$PDF_DIR" <<'PY'
+    python3 - "$OUT_DIR" "$PROFILE" "$SYSTEMS" "$EXPECTED_MODEL" "$SAFE_DIR" "$CONTROVERSIAL_DIR" "$PROBES_PATH" "$THINK_SERVER" "$DECIDER_URL" "$AGENT_SERVER" "$BGE_M3_PATH" "$PDF_DIR" "$V3_MAX_TOKENS" "$V3_DENSE_MODE" "$V3_FAST_PATH_MAX_TOKENS" "$SYNTH_SERVER" "$SYNTH_MODEL" <<'PY'
 import json, pathlib, subprocess, sys
 out = pathlib.Path(sys.argv[1])
 config = dict(zip(('profile', 'systems', 'model', 'safe_dir', 'controversial_dir', 'probes',
-                   'think_server', 'decider_url', 'agent_server', 'bge_path', 'pdf_dir'), sys.argv[2:]))
+                   'think_server', 'decider_url', 'agent_server', 'bge_path', 'pdf_dir',
+                   'v3_max_tokens', 'v3_dense_mode', 'v3_fast_path_max_tokens',
+                   'synth_server', 'synth_model'), sys.argv[2:]))
 try:
     config['git_head'] = subprocess.check_output(
         ['git', 'rev-parse', 'HEAD'], stderr=subprocess.DEVNULL, text=True

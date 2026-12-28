@@ -62,9 +62,9 @@ def _extract_chapter_excerpts(
     text: str | None,
     tocs: list[dict[str, Any]],
     max_chapters: int = 40,
-    chars_per_chap: int = 1000,
+    chars_per_chap: int = 1800,
 ) -> dict[str, dict[str, str]]:
-    """Extract compact per-chapter excerpts from source text so Mode 3 Judge isn't excerpt-blind."""
+    """Extract opening + middle excerpts per chapter so Mode 3 Judge isn't excerpt-blind."""
     if not text or not tocs:
         return {}
     n_chars = len(text)
@@ -72,14 +72,25 @@ def _extract_chapter_excerpts(
     for i, h in enumerate(tocs[:max_chapters]):
         start = int(float(h.get("pos_ratio", 0.0)) * n_chars)
         nxt = int(float(tocs[i + 1].get("pos_ratio", 1.0)) * n_chars) if i + 1 < len(tocs) else n_chars
-        excerpt = " ".join(text[start : min(nxt, start + chars_per_chap * 2)].split())[:chars_per_chap]
+        span = text[start:nxt]
+        if len(span) > 2200:
+            head_part = " ".join(span[:1400].split())[:1000]
+            mid_pos = len(span) // 2
+            mid_part = " ".join(span[max(1000, mid_pos - 400) : mid_pos + 700].split())[:800]
+            excerpt = f"{head_part} [...] {mid_part}".strip() if mid_part else head_part
+        else:
+            excerpt = " ".join(span[: chars_per_chap * 2].split())[:chars_per_chap]
         if excerpt:
             out[str(h.get("index", i + 1))] = {"title": str(h.get("title", "")), "excerpt": excerpt}
     return out
 
 
-def _extract_uniform_excerpts(text: str | None, points: tuple[float, ...] = (0.10, 0.26, 0.42, 0.58, 0.74, 0.90), chars_each: int = 1000) -> list[dict[str, Any]]:
-    """Extract evenly distributed body excerpts from long books for Mode 2 verification."""
+def _extract_uniform_excerpts(
+    text: str | None,
+    points: tuple[float, ...] = (0.04, 0.12, 0.20, 0.28, 0.36, 0.45, 0.54, 0.63, 0.72, 0.80, 0.88, 0.95),
+    chars_each: int = 1500,
+) -> list[dict[str, Any]]:
+    """Extract 12 evenly distributed body excerpts from mega-books (>65K tokens) for Mode 2 verification."""
     if not text:
         return []
     n = len(text)
@@ -123,7 +134,7 @@ class _BookPassageRetriever:
             ratio = start / total_w
             chap_lbl = _chapter_label(ratio)
             txt = " ".join(seg)
-            self.passages[cid] = {"chapter": chap_lbl, "pos_pct": int(round(ratio * 100)), "excerpt": txt[:700]}
+            self.passages[cid] = {"chapter": chap_lbl, "pos_pct": int(round(ratio * 100)), "excerpt": txt[:1100]}
             chunks.append(
                 IndexedChunk(
                     chunk_id=cid,
@@ -142,17 +153,17 @@ class _BookPassageRetriever:
                 break
         self.bm25 = VietnameseBM25Index.build(chunks) if chunks else None
 
-    def retrieve(self, summary: str, top_k: int = 5) -> list[dict[str, Any]]:
+    def retrieve(self, summary: str, top_k: int = 8) -> list[dict[str, Any]]:
         if not self.bm25 or not (summary or "").strip():
             return []
         sents = [s.strip() for s in re.split(r"(?<=[.!?…\n])\s+", summary.strip()) if len(s.split()) >= 5]
-        if len(sents) > 6:
-            step = len(sents) / 6
-            sents = [sents[int(i * step)] for i in range(6)]
-        queries = sents or [summary[:1200]]
+        if len(sents) > 14:
+            step = len(sents) / 14
+            sents = [sents[int(i * step)] for i in range(14)]
+        queries = sents or [summary[:1800]]
         best_scores: dict[str, float] = {}
         for q in queries:
-            for cid, sc in self.bm25.search(q, top_k=3):
+            for cid, sc in self.bm25.search(q, top_k=4):
                 if cid not in best_scores or sc > best_scores[cid]:
                     best_scores[cid] = sc
         ranked = sorted(best_scores.items(), key=lambda x: -x[1])[:top_k]
@@ -164,7 +175,7 @@ def export_bundle(
     seed: int = 42,
     make_tar: bool = False,
     include_raw_books: bool = True,
-    fulltext_max_tokens: int = 16384,
+    fulltext_max_tokens: int = 65536,
 ) -> Path:
     bundle_dir = out_dir / "judge_bundle"
     bundle_dir.mkdir(parents=True, exist_ok=True)
@@ -214,14 +225,16 @@ def export_bundle(
             raw_rel = f"raw_books/{dest_raw.name}"
             raw_copied += 1
 
-        use_full_text = raw_text is not None and (prof.get("est_tokens") or 0) < fulltext_max_tokens and len(raw_text) <= 65000
+        use_full_text = raw_text is not None and (prof.get("est_tokens") or 0) < fulltext_max_tokens and len(raw_text) <= 280000
         if raw_text and not use_full_text:
             try:
                 retrievers_by_book[bid] = _BookPassageRetriever(raw_text, tocs=tocs)
             except Exception as e:
                 print(f"[WARN] BM25 retriever build failed for {bid}: {e}")
 
+        intro_head = (raw_text[:12000].strip() if raw_text else "") or prof.get("head_excerpt", "")
         ev = {
+            "bundle_version": "v2_full_context",
             "book_id": prof["book_id"],
             "book_name": prof["book_name"],
             "split": prof["split"],
@@ -235,6 +248,7 @@ def export_bundle(
             "raw_book_relpath": raw_rel,
             "toc_headings": tocs,
             "full_text": raw_text if use_full_text else None,
+            "intro_head_excerpt": intro_head,
             "head_excerpt": prof.get("head_excerpt", ""),
             "mid_excerpt": prof.get("mid_excerpt", ""),
             "tail_excerpt": prof.get("tail_excerpt", ""),
@@ -284,7 +298,7 @@ def export_bundle(
                     "model": r.get("model"),
                     "out_words": r.get("out_words"),
                     "summary": sum_txt,
-                    "retrieved_evidence": ret.retrieve(sum_txt, top_k=4) if ret else [],
+                    "retrieved_evidence": ret.retrieve(sum_txt, top_k=8) if ret else [],
                 }
             )
         tasks.append(
@@ -307,7 +321,8 @@ def export_bundle(
         trace = json.loads((traces_dir / f"{uid}.json").read_text(encoding="utf-8")) if (traces_dir / f"{uid}.json").exists() else {}
         ev = evidence_by_book.get(r["book_id"], {})
         sum_txt = read_summary(r)
-        ret = retrievers_by_book.get(r["book_id"]) if mode in ("aspect", "aspect_auto", "aspect_custom", "query") else None
+        ret = retrievers_by_book.get(r["book_id"]) if mode in ("intro", "aspect", "aspect_auto", "aspect_custom", "query") else None
+        ret_k = 6 if mode == "intro" else 10
         tasks.append(
             {
                 "task_id": f"probe__{mode}__{uid}",
@@ -322,7 +337,7 @@ def export_bundle(
                 "probe_meta": trace.get("probe_meta", {}),
                 "request_text": trace.get("request_text", ""),
                 "summary": sum_txt,
-                "retrieved_evidence": ret.retrieve(sum_txt, top_k=5) if ret else [],
+                "retrieved_evidence": ret.retrieve(sum_txt, top_k=ret_k) if ret else [],
             }
         )
 
@@ -356,7 +371,7 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--tar", action="store_true", help="Also create judge_bundle.tar.gz for easy download")
     ap.add_argument("--no-raw-books", action="store_true", help="Exclude raw book source files from judge_bundle/raw_books")
-    ap.add_argument("--fulltext-max-tokens", type=int, default=16384, help="Embed full book text in Judge evidence when est_tokens < limit")
+    ap.add_argument("--fulltext-max-tokens", type=int, default=65536, help="Embed full book text in Judge evidence when est_tokens < limit")
     args = ap.parse_args()
     export_bundle(
         args.out_dir,

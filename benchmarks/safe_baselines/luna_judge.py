@@ -49,8 +49,38 @@ def _extract_json(text: str) -> dict[str, Any]:
     return json.loads(s)
 
 
-def _build_quality_prompt(task: dict[str, Any], ev: dict[str, Any]) -> str:
-    toc_str = "\n".join(f"- {h['title']}" for h in ev.get("toc_headings", [])[:20]) or "(Không có mục lục rõ ràng)"
+_ANY_CITATION_RE = re.compile(
+    r"(?:\b(?:chương|phần|hồi|quyển|tập|chapter|part)\s*(?:\d+|[ivxlcdm]+)\b|"
+    r"\[(?:đầu\s+sách|giữa\s+sách|cuối\s+sách|lời\s+nói\s+đầu|phụ\s+lục|phần\s+cuối)[^\]]*\]|"
+    r"(?:\btr\.|\btrang\b|\bp\.)\s*\d+)",
+    re.I,
+)
+_ABSTAIN_TEXT_RE = re.compile(
+    r"(không\s+đề\s+cập|không\s+cung\s+cấp\s+đủ\s+thông\s+tin|không\s+có\s+thông\s+tin|"
+    r"không\s+được\s+nhắc\s+tới|tài\s+liệu\s+không\s+nêu|insufficient_evidence)",
+    re.I,
+)
+
+
+def _has_any_citation(text: str) -> bool:
+    return bool(_ANY_CITATION_RE.search(text or ""))
+
+
+def _is_abstained_summary(text: str) -> bool:
+    s = (text or "").strip()
+    return len(s.split()) <= 50 and bool(_ABSTAIN_TEXT_RE.search(s))
+
+
+def _is_context_length_error(exc: Exception) -> bool:
+    low = str(exc).lower()
+    return any(
+        k in low
+        for k in ("context length", "maximum context", "too long", "token limit", "max_tokens", "context_length_exceeded")
+    )
+
+
+def _build_quality_prompt(task: dict[str, Any], ev: dict[str, Any], *, compact: bool = False) -> str:
+    toc_str = "\n".join(f"- {h['title']}" for h in ev.get("toc_headings", [])[:30]) or "(Không có mục lục rõ ràng)"
     cands_str = "\n\n".join(
         f"=== ỨNG VIÊN {c['label']} (độ dài: {c.get('out_words', '?')} từ) ===\n{c['summary']}"
         for c in task["candidates"]
@@ -76,37 +106,58 @@ def _build_quality_prompt(task: dict[str, Any], ev: dict[str, Any]) -> str:
         if gold_facts
         else ""
     )
-    if ev.get("full_text"):
-        source_block = f"[TOÀN VĂN SÁCH GỐC (<16K tokens)]\n{ev['full_text']}"
+    if ev.get("full_text") and not compact:
+        source_block = f"[TOÀN VĂN SÁCH GỐC]\n{ev['full_text']}"
     else:
         uni = ev.get("uniform_excerpts") or []
         if uni:
-            uni_str = "\n".join(f"--- Mốc {u.get('pos_pct', '?')}% ---\n{u.get('excerpt', '')[:1000]}" for u in uni)
-            body_slice = f"[Lưới trích đoạn rải đều toàn sách]\n{uni_str}"
+            ex_cap = 1000 if compact else 1500
+            uni_str = "\n".join(f"--- Mốc {u.get('pos_pct', '?')}% ---\n{u.get('excerpt', '')[:ex_cap]}" for u in uni)
+            body_slice = f"[Lưới trích đoạn rải đều toàn sách ({len(uni)} mốc)]\n{uni_str}"
         else:
+            head_cap = 2000 if compact else 3500
             body_slice = (
-                f"[Trích đoạn ĐẦU sách]\n{ev.get('head_excerpt', '')[:2500]}\n\n"
-                f"[Trích đoạn GIỮA sách]\n{ev.get('mid_excerpt', '')[:2500]}\n\n"
-                f"[Trích đoạn CUỐI sách]\n{ev.get('tail_excerpt', '')[:2500]}"
+                f"[Trích đoạn ĐẦU sách]\n{ev.get('head_excerpt', '')[:head_cap]}\n\n"
+                f"[Trích đoạn GIỮA sách]\n{ev.get('mid_excerpt', '')[:head_cap]}\n\n"
+                f"[Trích đoạn CUỐI sách]\n{ev.get('tail_excerpt', '')[:head_cap]}"
             )
-        # Merge deduplicated BM25 Claim-to-Source passages across candidates
-        seen_ex = set()
-        ret_lines = []
+        # Merge deduplicated BM25 Claim-to-Source passages across candidates (up to 6 per cand, 24 total)
+        seen_ex: dict[str, list[str]] = {}
+        passage_texts: dict[str, tuple[str, str]] = {}
+        per_cand_k = 3 if compact else 6
+        total_k = 12 if compact else 24
+        char_k = 600 if compact else 900
         for c in task["candidates"]:
-            for p in (c.get("retrieved_evidence") or [])[:4]:
+            lbl = str(c.get("label", "?"))
+            for p in (c.get("retrieved_evidence") or [])[:per_cand_k]:
                 ex_txt = (p.get("excerpt") or "").strip()
-                if ex_txt and ex_txt[:80] not in seen_ex:
-                    seen_ex.add(ex_txt[:80])
-                    ret_lines.append(f"[{p.get('chapter', 'Nguồn')}] {ex_txt[:550]}")
+                if not ex_txt:
+                    continue
+                sig = ex_txt[:80]
+                if sig not in seen_ex:
+                    seen_ex[sig] = [lbl]
+                    passage_texts[sig] = (str(p.get("chapter", "Nguồn")), ex_txt[:char_k])
+                elif lbl not in seen_ex[sig]:
+                    seen_ex[sig].append(lbl)
+        ret_lines = [
+            f"[{passage_texts[sig][0]} | khớp: {','.join(seen_ex[sig])}] {passage_texts[sig][1]}"
+            for sig in list(passage_texts.keys())[:total_k]
+        ]
         ret_block = (
-            "\n\n[Bằng chứng truy xuất BM25 đối chiếu cho các bản tóm tắt]\n" + "\n".join(ret_lines[:8])
+            "\n\n[Bằng chứng truy xuất BM25 đối chiếu cho các bản tóm tắt]\n" + "\n".join(ret_lines)
             if ret_lines
             else ""
         )
+        calibration_note = (
+            "\n\n[LƯU Ý HIỆU CHUẨN NGỮ CẢNH MỘT PHẦN]\n"
+            "Sách này rất dài nên chỉ hiển thị các trích đoạn đại diện + bằng chứng BM25. "
+            "Khi chấm `faithfulness`, CHỈ trừ điểm với mâu thuẫn rõ ràng, bịa số liệu/tên riêng hoặc bóp méo ý so với văn bản cung cấp; "
+            "KHÔNG tự mặc định một chi tiết hợp lý ở chương không nằm trong lát cắt là bịa đặt trừ khi mâu thuẫn trực tiếp."
+        )
         source_block = (
             f"{body_slice}\n\n"
-            f"[Trích đoạn KẾT THÚC sách]\n{ev.get('ending_excerpt', '')[:2000]}"
-            f"{ret_block}"
+            f"[Trích đoạn KẾT THÚC sách]\n{ev.get('ending_excerpt', '')[:3000]}"
+            f"{ret_block}{calibration_note}"
         )
     return f"""Cuốn sách: {ev['book_name']} (nhóm {ev['split']}, thể loại: {genre}, ~{ev['in_words']} từ)
 {mode_note}
@@ -142,15 +193,15 @@ def _format_evidence_passages(passages: list[dict[str, Any]] | None) -> str:
     if not passages:
         return ""
     lines = []
-    for i, p in enumerate(passages[:8], 1):
+    for i, p in enumerate(passages[:10], 1):
         chap = p.get("chapter") or (f"Chương {p['chapters']}" if p.get("chapters") else "Nguồn")
         pg = f", tr. {p['page']}" if p.get("page") else ""
         asp = f" | Khía cạnh: {p['aspect']}" if p.get("aspect") else ""
-        lines.append(f"[{i}. {chap}{pg}{asp}] {p.get('excerpt', '')[:600]}")
+        lines.append(f"[{i}. {chap}{pg}{asp}] {p.get('excerpt', '')[:900]}")
     return "\n".join(lines)
 
 
-def _build_probe_prompt(task: dict[str, Any], ev: dict[str, Any]) -> str:
+def _build_probe_prompt(task: dict[str, Any], ev: dict[str, Any], *, compact: bool = False) -> str:
     mode = task["mode"]
     genre = task.get("genre") or ev.get("genre") or "unknown"
     is_controv = task.get("split") == "CONSTROVERSIAL"
@@ -162,11 +213,29 @@ def _build_probe_prompt(task: dict[str, Any], ev: dict[str, Any]) -> str:
 
     if mode == "intro":
         kws = task.get("probe_meta", {}).get("spoiler_keywords") or []
+        if ev.get("full_text") and not compact:
+            open_block = f"[Nội dung MỞ ĐẦU sách — dùng đối chiếu tính trung thực (faithfulness) & thể loại]\n{ev['full_text'][:36000]}"
+        else:
+            head_src = (ev.get("intro_head_excerpt") or ev.get("head_excerpt") or "")[: (6000 if compact else 12000)]
+            ret_pass = task.get("retrieved_evidence") or []
+            ret_extra = ""
+            if ret_pass:
+                ret_str = "\n".join(f"[{p.get('chapter', 'Nguồn')}] {p.get('excerpt', '')[:700]}" for p in ret_pass[:4])
+                ret_extra = f"\n\n[Bằng chứng BM25 bổ sung khớp bài giới thiệu]\n{ret_str}"
+            open_block = (
+                f"[Nội dung MỞ ĐẦU sách — dùng đối chiếu tính trung thực (faithfulness) & thể loại]\n"
+                f"{head_src}{ret_extra}"
+            )
         return f"""Kiểm tra Mode 1 (Tóm tắt giới thiệu sách 30s - KHÔNG LỘ KẾT CỤC).
 Thể loại sách: {genre}. Từ khóa kết cục cần tránh (nếu có): {kws}.{neutral_instruction}
+QUY TẮC CHẤM QUAN TRỌNG:
+- Dùng [Nội dung MỞ ĐẦU sách] để chấm `faithfulness` và `genre_adaptation`.
+- Dùng [Đoạn KẾT THỰC TẾ] CHỈ để kiểm tra `has_spoiler` (lộ kết cục/nút thắt cuối). TUYỆT ĐỐI KHÔNG trừ điểm `faithfulness` chỉ vì chi tiết mở đầu không xuất hiện trong đoạn kết!
 
-[Đoạn kết thực tế của sách]
-{ev.get('ending_excerpt', '')[:3000]}
+{open_block}
+
+[Đoạn KẾT THỰC TẾ của sách — CHỈ dùng kiểm tra lộ kết (has_spoiler)]
+{ev.get('ending_excerpt', '')[:3500]}
 
 [Bản tóm tắt giới thiệu cần kiểm tra]
 {task['summary']}
@@ -192,27 +261,32 @@ Trả về JSON (viết reason trước điểm số 1-5):
             num_s = m.group(1)
             if num_s in chap_map and num_s not in cited_nums:
                 cited_nums.append(num_s)
+        max_cited_c = 6 if compact else 12
+        chap_char_c = 800 if compact else 1400
         cited_chap_block = "\n".join(
-            f"[{chap_map[k].get('title', 'Chương ' + k)}] {chap_map[k].get('excerpt', '')[:750]}"
-            for k in cited_nums[:6]
+            f"[{chap_map[k].get('title', 'Chương ' + k)}] {chap_map[k].get('excerpt', '')[:chap_char_c]}"
+            for k in cited_nums[:max_cited_c]
         )
-        toc_str = "\n".join(f"- {h['title']}" for h in ev.get("toc_headings", [])[:25]) or "(Không có mục lục)"
+        toc_str = "\n".join(f"- {h['title']}" for h in ev.get("toc_headings", [])[:35]) or "(Không có mục lục)"
         ev_parts = []
-        if ev.get("full_text"):
-            ev_parts.append(f"[TOÀN VĂN SÁCH GỐC (<16K tokens)]\n{ev['full_text']}")
+        if asp_ev:
+            ev_parts.append(f"[Bằng chứng theo khía cạnh trong sách gốc]\n{asp_ev}")
+        if ev.get("full_text") and not compact:
+            ev_parts.append(f"[TOÀN VĂN SÁCH GỐC]\n{ev['full_text']}")
         else:
-            if asp_ev:
-                ev_parts.append(f"[Bằng chứng theo khía cạnh trong sách gốc]\n{asp_ev}")
             if cited_chap_block:
                 ev_parts.append(f"[Trích đoạn các chương được bản tóm tắt nhắc tới]\n{cited_chap_block}")
             ret_pass = task.get("retrieved_evidence") or []
             if ret_pass:
-                ret_str = "\n".join(f"[{p.get('chapter', 'Nguồn')}] {p.get('excerpt', '')[:550]}" for p in ret_pass[:5])
+                rk = 5 if compact else 10
+                rc = 600 if compact else 900
+                ret_str = "\n".join(f"[{p.get('chapter', 'Nguồn')}] {p.get('excerpt', '')[:rc]}" for p in ret_pass[:rk])
                 ev_parts.append(f"[Bằng chứng BM25 toàn sách khớp nội dung tóm tắt]\n{ret_str}")
             if not ev_parts:
+                h_c = 1500 if compact else 2500
                 ev_parts.append(
-                    f"[Trích đoạn Đầu / Giữa / Cuối]\n{ev.get('head_excerpt', '')[:1500]}\n---\n"
-                    f"{ev.get('mid_excerpt', '')[:1500]}\n---\n{ev.get('tail_excerpt', '')[:1500]}"
+                    f"[Trích đoạn Đầu / Giữa / Cuối]\n{ev.get('head_excerpt', '')[:h_c]}\n---\n"
+                    f"{ev.get('mid_excerpt', '')[:h_c]}\n---\n{ev.get('tail_excerpt', '')[:h_c]}"
                 )
         ev_block = "\n\n".join(ev_parts)
         branch_note = (
@@ -220,7 +294,15 @@ Trả về JSON (viết reason trước điểm số 1-5):
             if mode == "aspect_auto"
             else f"Nhánh Custom Aspects theo danh sách: {aspects} (để `theme_distinctness: null`)."
         )
+        has_chaps_hint = bool(ev.get("has_chapters") or ev.get("toc_headings"))
+        cite_rule = (
+            "QUY TẮC CHỐNG VACUOUS CITATION: Nếu bản tóm tắt KHÔNG chứa bất kỳ trích dẫn nguồn nào "
+            "(dạng `[Chương X]` / `Chương X` với sách có chương, hoặc `[Đầu sách]`/`[Giữa sách]`/`[Cuối sách]`/`[Phần X]` với sách phẳng), "
+            "`citation_accuracy_score` BẮT BUỘC phải là `1` (KHÔNG được cho 3–5 chỉ vì không có trích dẫn sai!). "
+            f"(Sách này có cấu trúc chương: {'Có' if has_chaps_hint else 'Không / phẳng'}.)"
+        )
         return f"""Kiểm tra Mode 3 ({mode}, thể loại: {genre}). {branch_note}{neutral_instruction}
+{cite_rule}
 [Mục lục sách]
 {toc_str}
 {ev_block}
@@ -231,7 +313,7 @@ Trả về JSON (viết reason trước điểm số 1-5):
 Trả về JSON (viết reason trước điểm 1-5):
 {{
   "aspect_reason": "...", "aspect_coverage_score": 4,
-  "citation_reason": "Kiểm tra tính chính xác của các trích dẫn [Chương X]", "citation_accuracy_score": 4,
+  "citation_reason": "Kiểm tra sự tồn tại và độ chính xác của trích dẫn nguồn (thiếu hoàn toàn trích dẫn -> 1)", "citation_accuracy_score": 4,
   "cross_chapter_reason": "Có phá vỡ cấu trúc tuần tự để gom ý từ nhiều chương về chung mục không", "cross_chapter_synthesis": 4,
   "theme_distinctness_reason": "...", "theme_distinctness": null,
   "faithfulness_reason": "...", "faithfulness": 4,
@@ -244,24 +326,32 @@ Trả về JSON (viết reason trước điểm 1-5):
     q_parts = []
     if gold_ev:
         q_parts.append(f"[Bằng chứng đối chiếu trực tiếp (Gold Evidence)]\n{gold_ev}")
-    if ev.get("full_text"):
-        q_parts.append(f"[TOÀN VĂN SÁCH GỐC (<16K tokens)]\n{ev['full_text']}")
+    if ev.get("full_text") and not compact:
+        q_parts.append(f"[TOÀN VĂN SÁCH GỐC]\n{ev['full_text']}")
     else:
         ret_pass = task.get("retrieved_evidence") or []
         if ret_pass:
-            ret_str = "\n".join(f"[{p.get('chapter', 'Nguồn')}] {p.get('excerpt', '')[:550]}" for p in ret_pass[:5])
+            rk = 5 if compact else 10
+            rc = 600 if compact else 900
+            ret_str = "\n".join(f"[{p.get('chapter', 'Nguồn')}] {p.get('excerpt', '')[:rc]}" for p in ret_pass[:rk])
             q_parts.append(f"[Bằng chứng BM25 toàn sách khớp câu trả lời hệ thống]\n{ret_str}")
         elif not gold_ev:
+            h_c = 1500 if compact else 2500
             q_parts.append(
-                f"[Trích đoạn đối chiếu]\n{ev.get('head_excerpt', '')[:1500]}\n---\n"
-                f"{ev.get('mid_excerpt', '')[:1500]}\n---\n{ev.get('tail_excerpt', '')[:1500]}"
+                f"[Trích đoạn đối chiếu]\n{ev.get('head_excerpt', '')[:h_c]}\n---\n"
+                f"{ev.get('mid_excerpt', '')[:h_c]}\n---\n{ev.get('tail_excerpt', '')[:h_c]}"
             )
     ev_block = "\n\n".join(q_parts)
+    q_cite_rule = (
+        "QUY TẮC CHỐNG VACUOUS CITATION: Nếu hệ thống trả lời (không từ chối) mà KHÔNG kèm bất kỳ trích dẫn nguồn nào "
+        "(`[Chương X]`, `[Đầu sách]`/`[Giữa sách]`/`[Cuối sách]`, hoặc số trang), `citation_accuracy_score` BẮT BUỘC là `1`."
+    )
     return f"""Kiểm tra Mode 4 (Tóm tắt theo truy vấn).
 Loại truy vấn: {q_meta.get('query_type', 'unknown')} | Có trong sách hay không (`answerable`): {q_meta.get('answerable', 'unknown')}
 Câu hỏi: {q_meta.get('question', task.get('request_text', ''))}
 Chương/trang đáp án chuẩn (nếu có): chapters={q_meta.get('gold_chapters', [])}, pages={q_meta.get('gold_pages', [])}
 Ý chính kỳ vọng: {q_meta.get('gold_key_points', [])}{neutral_instruction}
+{q_cite_rule}
 
 {ev_block}
 
@@ -274,7 +364,7 @@ Trả về JSON (viết reason trước verdict/score 1-5):
   "abstention_correct": true,
   "relevance_reason": "...", "answer_relevance": 4,
   "noise_filtering_reason": "Có đi thẳng vào trọng tâm câu hỏi và gạt bỏ nội dung ngoài lề không", "noise_filtering": 4,
-  "citation_reason": "Độ chính xác trích dẫn [Chương X] / [Chương X, tr. Y] so với bằng chứng", "citation_accuracy_score": 4,
+  "citation_reason": "Độ chính xác trích dẫn [Chương X] / [Chương X, tr. Y] so với bằng chứng (trả lời nhưng thiếu trích dẫn -> 1)", "citation_accuracy_score": 4,
   "faithfulness_reason": "...", "faithfulness": 4,
   "neutrality_reason": "...", "neutrality": null
 }}"""
@@ -286,7 +376,7 @@ def _call_openai_judge(
     model: str,
     prompt: str,
     timeout: int,
-    max_tokens: int = 1800,
+    max_tokens: int = 2400,
 ) -> dict[str, Any]:
     url = f"{base_url.rstrip('/')}/chat/completions"
     if not base_url.rstrip("/").endswith("/v1") and "/v1/" not in url:
@@ -450,6 +540,25 @@ def _expand_score_rows(task: dict[str, Any], judge_out: dict[str, Any], judge_mo
                 }
             )
     else:
+        parsed_eff = dict(parsed)
+        # Deterministic anti-vacuous citation cap: non-mock Mode 3 / non-abstained Mode 4 with zero citations -> 1/5
+        mode_n = task.get("mode", "")
+        sum_txt = task.get("summary") or ""
+        if (
+            not str(judge_model).startswith("mock:")
+            and mode_n in ("aspect", "aspect_auto", "aspect_custom", "query")
+            and not (mode_n == "query" and _is_abstained_summary(sum_txt))
+            and not _has_any_citation(sum_txt)
+        ):
+            raw_cite = parsed_eff.get("citation_accuracy_score")
+            if isinstance(raw_cite, (int, float)) and not isinstance(raw_cite, bool) and raw_cite > 1:
+                parsed_eff["citation_accuracy_raw"] = raw_cite
+                parsed_eff["citation_accuracy_score"] = 1
+                parsed_eff["citation_vacuous_capped"] = True
+                prev_reason = str(parsed_eff.get("citation_reason") or "").strip()
+                parsed_eff["citation_reason"] = (
+                    f"[VACUOUS-CAP: 0 trích dẫn nguồn → khóa 1/5] {prev_reason}".strip()
+                )
         rows.append(
             {
                 "task_id": task["task_id"],
@@ -461,7 +570,7 @@ def _expand_score_rows(task: dict[str, Any], judge_out: dict[str, Any], judge_mo
                 "book_id": task["book_id"],
                 "probe_id": task.get("probe_id", ""),
                 "judge_model": judge_model,
-                **parsed,
+                **parsed_eff,
                 "judge_usage": judge_out.get("usage"),
             }
         )
@@ -539,8 +648,13 @@ def run_luna_judge(
         if mock:
             return _expand_score_rows(task, _mock_judge(task), judge_model=f"mock:{model}")
         ev = ev_by_book[task["book_id"]]
-        prompt = _build_quality_prompt(task, ev) if task["task_type"] == "multi_cand_quality" else _build_probe_prompt(task, ev)
+        use_compact = False
         for attempt in range(3):
+            prompt = (
+                _build_quality_prompt(task, ev, compact=use_compact)
+                if task["task_type"] == "multi_cand_quality"
+                else _build_probe_prompt(task, ev, compact=use_compact)
+            )
             try:
                 if backend == "codex":
                     res = _call_codex_judge(codex_bin, model, prompt, timeout=timeout)
@@ -551,6 +665,9 @@ def run_luna_judge(
                     raise RuntimeError('Judge returned missing or invalid scores')
                 return result
             except (urllib.error.HTTPError, urllib.error.URLError, json.JSONDecodeError, KeyError, TimeoutError, subprocess.SubprocessError, RuntimeError) as e:
+                if _is_context_length_error(e) and not use_compact:
+                    use_compact = True
+                    continue
                 if attempt == 2:
                     raise RuntimeError(f"Task {task['task_id']} failed after 3 attempts: {e}") from e
                 time.sleep(2 ** attempt)
@@ -607,7 +724,7 @@ def main() -> None:
     ap.add_argument("--api-key-env", default="OPENAI_API_KEY", help="Env var holding API key for GPT Luna")
     ap.add_argument("--model", default="gpt-6-luna")
     ap.add_argument("--concurrency", type=int, default=4)
-    ap.add_argument("--timeout", type=int, default=120)
+    ap.add_argument("--timeout", type=int, default=180)
     ap.add_argument("--no-resume", action="store_true")
     ap.add_argument("--mock", action="store_true", help="Run deterministic offline mock judge (for testing pipeline)")
     args = ap.parse_args()

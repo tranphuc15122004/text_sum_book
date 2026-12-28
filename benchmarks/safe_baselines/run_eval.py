@@ -1340,7 +1340,7 @@ def run_booksum_v3(
     agent_model: str | None = None,
     bge_model_path: str | None = None,
     decider_url: str | None = None,
-    dense_mode: str = "rescue",
+    dense_mode: str = "rrf",
     decider_mode: str = "selective",
     entity_guard_mode: str = "strict_exact",
     ocr_executable: str | None = None,
@@ -1348,6 +1348,9 @@ def run_booksum_v3(
     think_stage_overrides: dict[str, str] | None = None,
     cache_version: str = "",
     no_l1_cache: bool = False,
+    fast_path_max_tokens: int = 22_000,
+    synth_server: str | None = None,
+    synth_model: str | None = None,
 ) -> list[dict[str, Any]]:
     """Run BookSum v3.7 across all 4 product modes (`intro`, `sequential`, `aspect`, `query`) with traces."""
     if str(REPO_ROOT) not in sys.path:
@@ -1369,14 +1372,17 @@ def run_booksum_v3(
     resolved_cache_ver = (
         cache_version.strip()
         if cache_version and cache_version.strip()
-        else effective_cache_version("v3.7", think_policy, resolved_overrides)
+        else effective_cache_version("v4.0", think_policy, resolved_overrides)
     )
     cfg = BookSumV3Config(
         think_server=server.rstrip("/"),
         think_model=resolved_model,
+        synth_server=synth_server.rstrip("/") if synth_server else None,
+        synth_model=synth_model,
         agent_server=agent_server.rstrip("/") if agent_server else None,
         agent_model=agent_model,
         max_concurrency=max(1, max_concurrency),
+        fast_path_max_tokens=fast_path_max_tokens,
         max_output_tokens=max_tokens,
         temperature=temperature,
         enable_thinking=enable_thinking,
@@ -1405,7 +1411,7 @@ def run_booksum_v3(
 
     seq_engine = SequentialSummarizer(client, cfg, store=mode_store, decider=comps.decider)
     intro_engine = IntroSummarizer(client, cfg, store=mode_store)
-    aspect_engine = AspectSummarizer(client, cfg, store=mode_store, dense_scorer=comps.dense_scorer)
+    aspect_engine = AspectSummarizer(client, cfg, store=mode_store, dense_scorer=comps.dense_scorer, decider=comps.decider)
     query_engine = QuerySummarizer(client, cfg, store=mode_store, dense_scorer=comps.dense_scorer, decider=comps.decider)
 
     records: list[dict[str, Any]] = []
@@ -1642,7 +1648,11 @@ def main() -> None:
     ap.add_argument("--summ-infer-no-verify", action="store_true")
     ap.add_argument("--decider-url", default=None, help="System One URL for summ_infer_decider and booksum_v3 (default: models.json or http://localhost:8300)")
     ap.add_argument("--decider-threshold", type=float, default=None, help="Override decider.faithful_threshold for summ_infer_decider")
-    ap.add_argument("--v3-dense-mode", choices=["off", "rescue", "rrf"], default="rescue", help="Dense retrieval mode for booksum_v3")
+    ap.add_argument("--v3-dense-mode", choices=["off", "rescue", "rrf"], default="rrf", help="Dense retrieval mode for booksum_v3")
+    ap.add_argument("--v3-max-tokens", type=int, default=None, help="Override --max-tokens for booksum_v3 only (keeps baselines apples-to-apples)")
+    ap.add_argument("--v3-fast-path-max-tokens", type=int, default=22000, help="Fast-path single-shot token limit for booksum_v3")
+    ap.add_argument("--v3-synth-server", default=None, help="Optional Hybrid 90/10 synthesis server for Mode 2 L3 / Mode 3")
+    ap.add_argument("--v3-synth-model", default="auto", help="Model ID for --v3-synth-server or 'auto' to query /v1/models")
     ap.add_argument("--v3-decider-mode", choices=["off", "selective"], default="selective", help="System One mode for booksum_v3")
     ap.add_argument("--v3-entity-guard-mode", choices=["off", "hint_only", "strict_exact"], default="strict_exact", help="Mode 4 entity guard mode")
     ap.add_argument("--v3-ocr-executable", default=None, help="Optional OCR executable (e.g. marker_single) for booksum_v3")
@@ -1763,6 +1773,11 @@ def main() -> None:
             _resolve_served_model(args.summ_agent_server, args.summ_agent_model)
             if need_agent
             else (args.summ_agent_model if args.summ_agent_model != "auto" else None)
+        )
+        v3_synth_model = (
+            _resolve_served_model(args.v3_synth_server, args.v3_synth_model)
+            if ("booksum_v3" in requested and args.v3_synth_server)
+            else (args.v3_synth_model if args.v3_synth_model != "auto" else None)
         )
 
         stream_mode = "a" if args.resume else "w"
@@ -1887,7 +1902,7 @@ def main() -> None:
                     tasks=tasks,
                     server=args.summ_infer_server,
                     model=summ_infer_model,
-                    max_tokens=args.max_tokens,
+                    max_tokens=(args.v3_max_tokens or args.max_tokens),
                     temperature=args.temperature,
                     enable_thinking=args.enable_thinking,
                     timeout=args.timeout,
@@ -1909,6 +1924,9 @@ def main() -> None:
                     think_stage_overrides=(json.loads(args.v3_think_overrides) if args.v3_think_overrides.strip() else None),
                     cache_version=args.v3_cache_version,
                     no_l1_cache=args.v3_no_l1_cache,
+                    fast_path_max_tokens=args.v3_fast_path_max_tokens,
+                    synth_server=args.v3_synth_server,
+                    synth_model=v3_synth_model,
                 )
 
             if "truncate_ss" in requested and args.anhha_server:
