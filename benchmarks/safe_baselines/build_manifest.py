@@ -67,23 +67,27 @@ _FRONT_BACK_RE = re.compile(
 
 
 def infer_book_genre(text: str, book_name: str = "") -> str:
-    """Classify a book heuristically into `anthology`, `fiction`, or `non_fiction`."""
-    if _ANTHOLOGY_NAME_RE.search(book_name):
-        return "anthology"
-    lines = [ln.strip() for ln in text[:30000].splitlines() if ln.strip()]
-    if len(lines) >= 20:
-        short_lines = sum(1 for ln in lines[:120] if len(ln.split()) <= 10)
-        numbered_q = sum(1 for ln in lines[:120] if re.match(r"^(?:câu\s+)?\d+[.:)]", ln, re.I))
-        if short_lines / min(len(lines), 120) >= 0.72 and numbered_q >= 8:
-            return "anthology"
+    """Classify a book into `anthology`, `fiction`, or `non_fiction` using the canonical BookIndexer heuristic."""
+    try:
+        from src.indexing.indexer import _infer_genre as _canonical_infer_genre
 
-    sample = text[:50000]
-    sample_lines = [ln for ln in sample.splitlines() if ln.strip()]
-    dialogue_hits = sum(1 for ln in sample_lines if _DIALOGUE_LINE_RE.match(ln))
-    dialogue_ratio = dialogue_hits / max(1, len(sample_lines))
-    fic_score = len(_FICTION_CUE_RE.findall(sample)) + (8 if dialogue_ratio >= 0.14 else 0)
-    nonfic_score = len(_NONFICTION_CUE_RE.findall(sample))
-    return "fiction" if fic_score > nonfic_score else "non_fiction"
+        return _canonical_infer_genre(text, book_name)
+    except Exception:
+        if _ANTHOLOGY_NAME_RE.search(book_name):
+            return "anthology"
+        lines = [ln.strip() for ln in text[:30000].splitlines() if ln.strip()]
+        if len(lines) >= 20:
+            short_lines = sum(1 for ln in lines[:120] if len(ln.split()) <= 10)
+            numbered_q = sum(1 for ln in lines[:120] if re.match(r"^(?:câu\s+)?\d+[.:)]", ln, re.I))
+            if short_lines / min(len(lines), 120) >= 0.72 and numbered_q >= 8:
+                return "anthology"
+        sample = text[:50000]
+        sample_lines = [ln for ln in sample.splitlines() if ln.strip()]
+        dialogue_hits = sum(1 for ln in sample_lines if _DIALOGUE_LINE_RE.match(ln))
+        dialogue_ratio = dialogue_hits / max(1, len(sample_lines))
+        fic_score = len(_FICTION_CUE_RE.findall(sample)) + (8 if dialogue_ratio >= 0.14 else 0)
+        nonfic_score = len(_NONFICTION_CUE_RE.findall(sample))
+        return "fiction" if fic_score > nonfic_score else "non_fiction"
 
 
 def detect_front_back_matter(text: str) -> bool:

@@ -58,6 +58,8 @@ cmd_preflight() {
     test/test_v38_production_fixes.py \
     test/test_v39_8b_excellence.py \
     test/test_v40_sllm_parity.py \
+    test/test_v41_b200_fixes.py \
+    test/test_v42_slot_grounding.py \
     test/test_think_ablation.py \
     test/test_eval_harness_v1.py
 

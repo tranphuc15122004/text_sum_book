@@ -452,7 +452,16 @@ def auto_draft_probes(
             q1_kp = str((llm_data or {}).get("q1_key_point") or " ".join(q1_text.split()[:35]))
             q2_q = _coerce_valid_question((llm_data or {}).get("q2_question"), q2_fallback)
             q2_kp = str((llm_data or {}).get("q2_key_point") or "Tổng hợp các ý chính xuyên suốt các chương.")
-            q3_q = _coerce_valid_question((llm_data or {}).get("q3_unanswerable"), q3_fallback)
+            q3_raw = _coerce_valid_question((llm_data or {}).get("q3_unanswerable"), q3_fallback)
+            # Reject mislabeled `unanswerable` probes copied verbatim from the book source!
+            from src.indexing.vietnamese import strip_vi_accents as _sva_pb
+            _full_norm = re.sub(r"\s+", " ", _sva_pb("\n".join(c.text for c in book_index.chunks)).lower()).strip()
+            _q3_norm = re.sub(r"\s+", " ", _sva_pb(q3_raw.rstrip("?")).lower()).strip()
+            _q3_words = _q3_norm.split()
+            _q3_sh5 = [" ".join(_q3_words[i : i + 5]) for i in range(max(0, len(_q3_words) - 4))]
+            _sh5_ratio = (sum(1 for sh in _q3_sh5 if sh in _full_norm) / len(_q3_sh5)) if _q3_sh5 else 0.0
+            _is_leaked_q3 = (len(_q3_norm) >= 25 and _q3_norm in _full_norm) or _sh5_ratio >= 0.20
+            q3_q = q3_fallback if _is_leaked_q3 else q3_raw
 
             queries = [
                 {
