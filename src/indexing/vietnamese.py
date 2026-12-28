@@ -16,8 +16,33 @@ VN_LOWER_CHARS = "abcdefghijklmnopqrstuvwxyzđ" + "".join(
 _HTML_BR_RE = re.compile(r"<(?:br|p|div|li|h[1-6])\b[^>]*>", re.I)
 _HTML_TAG_RE = re.compile(r"</?[a-zA-Z][^>]{0,120}>")
 _GLUED_HEADING_RE = re.compile(
-    rf"(?<=[^\s\n])((?:Mục\s+lục|Chương|Phần|Hồi|Quyển)\s*(?:\d+|[IVXLCDM]+)?)"
+    rf"(?<=[^\s\n])((?:Mục\s+lục|Chương|Phần|Hồi|Quyển|Lời\s+cảm\s+ơn|Lời\s+nói\s+đầu|Lời\s+giới\s+thiệu|Phụ\s+lục)"
+    rf"(?=\s*(?:\d+|[IVXLCDM]+\b|:|\n\s*\d+)|$))",
+    re.I,
 )
+_BROKEN_CHAP_NUM_RE = re.compile(
+    r"(?im)^(\s*(?:chương|phần|hồi|quyển|tập|chapter|part))\s*\n\s*(\d+|[ivxlcdm]+)\b"
+)
+_CAMEL_WHITELIST = frozenset(
+    {
+        "iphone", "ipad", "ipod", "imac", "macbook", "youtube", "wordpress", "javascript",
+        "typescript", "chatgpt", "openai", "powerpoint", "deepmind", "github", "linkedin",
+        "saigonbooks", "alphabooks", "ebook", "ebooks", "okrs", "email", "paywall", "paypal",
+        "ebay", "sharepoint", "onedrive", "tiktok", "whatsapp", "wechat", "mckinsey",
+        "devos", "amway", "pharma", "biotech", "fintech", "edtech", "saas", "paas", "iaas",
+        "mysql", "postgresql", "mongodb", "pytorch", "tensorflow", "fastapi", "nextjs", "graphql",
+        "devops", "mlops", "airpods", "appstore", "dropbox", "hubspot", "salesforce", "evernote",
+    }
+)
+_GLUED_WORD_RE = re.compile(rf"([{VN_LOWER_CHARS}]{{2,}})([{VN_UPPER_CHARS}][{VN_LOWER_CHARS}])")
+_GLUED_MATTER_UPPER_RE = re.compile(
+    r"(?<=[^\s\n])((?:LỜI\s+CẢM\s+ƠN|LỜI\s+NÓI\s+ĐẦU|LỜI\s+GIỚI\s+THIỆU|MỤC\s+LỤC|PHỤ\s+LỤC|BẢN\s+QUYỀN)(?=$|[\s:–—-]))"
+)
+_GLUED_ALLCAPS_LOWER_RE = re.compile(
+    rf"([A-ZÀÁẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬĐÈÉẺẼẸÊẾỀỂỄỆÌÍỈĨỊÒÓỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÙÚỦŨỤƯỨỪỬỮỰỲÝỶỸỴ]{{3,}})"
+    rf"((?:Lời|Chương|Phần|Mục|Phụ|Những)\s+[{VN_LOWER_CHARS}{VN_UPPER_CHARS}])"
+)
+_GLUED_LIST_ITEM_RE = re.compile(r"(?<=[\)\].])\s+(?=(?:Bài|Câu|Mục)\s+\d+\s*[:.)])")
 _GLUED_PUNCT_RE = re.compile(rf"([.!?…])([{VN_UPPER_CHARS}{VN_LOWER_CHARS}])")
 _LIST_OR_DIALOG_RE = re.compile(r'^\s*(?:[-–—*•“"\[]|\d+[.)]|(?:chương|phần|hồi|quyển|mục)\b)', re.I)
 _HEADING_LINE_RE = re.compile(
@@ -114,10 +139,29 @@ def normalize_vietnamese_text(raw: str) -> str:
     text = _EBOOK_LINE_RE.sub("", text)
     text = _EBOOK_WATERMARK_RE.sub(" ", text)
 
-    # Separate glued headings such as `Mục lụcKhông Đời Nào!` or `kết thúc.Chương 2`
+    # Separate glued headings such as `Mục lụcKhông Đời Nào!`, `DEVOSLời cảm ơn`, `kết thúc.Chương 2`
     # Never split `Mục lục:` or `Mục lục,` punctuation.
+    text = _GLUED_MATTER_UPPER_RE.sub(r"\n\1", text)
+    text = _GLUED_ALLCAPS_LOWER_RE.sub(r"\1\n\2", text)
     text = _GLUED_HEADING_RE.sub(r"\n\1", text)
+    text = _BROKEN_CHAP_NUM_RE.sub(r"\1 \2", text)
     text = re.sub(rf"(?<=Mục lục)(?=[{VN_UPPER_CHARS}{VN_LOWER_CHARS}0-9])", "\n", text)
+    # Repair glued OCR/ebook word boundaries like `trênVị Khách`, `BảnNhững lời` while protecting CamelCase brands.
+    def _split_glued_word(m: re.Match[str]) -> str:
+        span_start = max(0, m.start() - 12)
+        span_end = min(len(text), m.end() + 12)
+        ctx = text[span_start:span_end].lower()
+        if any(w in ctx for w in _CAMEL_WHITELIST):
+            return m.group(0)
+        left, right = m.group(1), m.group(2)
+        if right.startswith(("Lờ", "Ch", "Ph", "Mụ", "Nh")) and left in ("bản", "sách", "tác", "đầu", "cuối"):
+            return f"{left}\n{right}"
+        has_vi = any(ord(ch) > 127 for ch in left + right)
+        if has_vi or (len(left) >= 4 and len(right) >= 2 and left.lower() not in ("mc", "de", "la", "le", "van", "von", "mac", "di", "da", "del", "san", "bio", "eco", "neo", "non", "pre", "pro", "sub", "re")):
+            return f"{left} {right}"
+        return m.group(0)
+
+    text = _GLUED_WORD_RE.sub(_split_glued_word, text)
     # Restore space after sentence-end punctuation when glued before uppercase word (avoid decimals)
     text = _GLUED_PUNCT_RE.sub(
         lambda m: f"{m.group(1)} {m.group(2)}" if m.group(2) in VN_UPPER_CHARS else m.group(0),
@@ -125,6 +169,12 @@ def normalize_vietnamese_text(raw: str) -> str:
     )
 
     lines = [re.sub(r"[ \t]{2,}", " ", ln).rstrip() for ln in text.split("\n")]
-    text = _unwrap_hard_wraps(lines)
+    # Skip _unwrap_hard_wraps when the file consists mostly of structured short list items (`Bài 1: ...`)
+    non_empty = [ln.strip() for ln in lines if ln.strip()]
+    list_item_hits = sum(1 for ln in non_empty[:80] if re.match(r"^(?:bài|câu|mục)\s+\d+\s*[:.)]", ln, re.I))
+    if non_empty and list_item_hits / min(len(non_empty), 80) >= 0.45:
+        text = "\n".join(ln.rstrip() for ln in lines)
+    else:
+        text = _unwrap_hard_wraps(lines)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()

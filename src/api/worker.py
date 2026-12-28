@@ -62,7 +62,10 @@ class BookSumAPIService:
             logger.warning("Recovered %d stuck jobs from previous server run.", recovered)
         self.storage_dir = Path(storage_dir)
         self.storage_dir.mkdir(parents=True, exist_ok=True)
-        self.store = store or BookIndexStore(config.index_cache_dir)
+        self.store = store or BookIndexStore(
+            config.index_cache_dir,
+            max_memory_entries=int(getattr(config, "lru_cache_size", 32) or 32),
+        )
         self.client = client or DualProtocolVLLMClient(config)
         comps = build_runtime_components(
             config,
@@ -82,7 +85,37 @@ class BookSumAPIService:
 
     def close(self) -> None:
         self.executor.shutdown(wait=True)
+        if hasattr(self.client, "close"):
+            self.client.close()
+        if self.decider is not None and hasattr(self.decider, "close"):
+            self.decider.close()
         self.db.close()
+
+    def metrics_snapshot(self) -> dict[str, Any]:
+        counts: dict[str, int] = {}
+        try:
+            with self.db._lock:
+                counts["books"] = int(self.db._conn.execute("SELECT COUNT(*) FROM books").fetchone()[0])
+                counts["batches"] = int(self.db._conn.execute("SELECT COUNT(*) FROM batches").fetchone()[0])
+                rows = self.db._conn.execute(
+                    "SELECT status, COUNT(*) FROM jobs GROUP BY status"
+                ).fetchall()
+                counts["jobs_by_status"] = {str(r[0]): int(r[1]) for r in rows}  # type: ignore[assignment]
+        except Exception:
+            pass
+        dense_cache = getattr(self.dense_scorer, "cache_stats", None)
+        return {
+            "version": "4.0.0",
+            "think_model": self.config.think_model,
+            "think_policy": self.config.think_policy,
+            "cache_version": self.config.cache_version,
+            "decider_enabled": bool(self.decider is not None and self.decider.enabled),
+            "decider_stats": dict(self.decider.stats) if self.decider is not None else None,
+            "dense_enabled": self.dense_scorer is not None,
+            "dense_cache": dict(dense_cache) if isinstance(dense_cache, dict) else None,
+            "lru_cache": self.store.cache_stats() if hasattr(self.store, "cache_stats") else None,
+            "db_counts": counts,
+        }
 
     def upload_book(self, filename: str, raw_bytes: bytes, *, title: str | None = None) -> dict[str, Any]:
         if not raw_bytes:
@@ -209,6 +242,9 @@ class BookSumAPIService:
 
     def _load_book_index_and_bm25(self, book_row: dict[str, Any]) -> tuple[BookIndex, VietnameseBM25Index, bool]:
         sha = book_row["sha256"]
+        mem_hit = self.store.get_cached_memory(sha) if hasattr(self.store, "get_cached_memory") else None
+        if mem_hit is not None:
+            return mem_hit[0], mem_hit[1], True
         entry_dir = self.store._entry_dir(sha)
         idx_file = entry_dir / "index.json"
         bm25_file = entry_dir / "bm25.json"
@@ -217,6 +253,8 @@ class BookSumAPIService:
                 bidx = BookIndex.model_validate_json(idx_file.read_text(encoding="utf-8"))
                 if bidx.schema_version >= 2:
                     bm25 = VietnameseBM25Index.from_dict(json.loads(bm25_file.read_text(encoding="utf-8")))
+                    if hasattr(self.store, "put_cached_memory"):
+                        self.store.put_cached_memory(sha, bidx, bm25)
                     return bidx, bm25, True
             except (ValueError, KeyError, OSError):
                 pass
@@ -281,6 +319,7 @@ class BookSumAPIService:
                 self.config,
                 store=self.store,
                 dense_scorer=self.dense_scorer,
+                decider=self.decider,
             ).summarize(
                 book_index,
                 bm25,

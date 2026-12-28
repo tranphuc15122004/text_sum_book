@@ -35,7 +35,20 @@ def create_stdlib_http_server(
         def do_GET(self) -> None:
             path = urlsplit(self.path).path
             if path == "/health":
-                self._send(200, {"status": "ok", "service": "booksum-v3", "version": "3.7.0"})
+                self._send(
+                    200,
+                    {
+                        "status": "ok",
+                        "service": "booksum-v3",
+                        "version": "4.0.0",
+                        "think_model": service.config.think_model,
+                        "decider_enabled": bool(service.decider is not None and service.decider.enabled),
+                        "dense_enabled": service.dense_scorer is not None,
+                    },
+                )
+                return
+            if path == "/metrics":
+                self._send(200, service.metrics_snapshot())
                 return
             if path.startswith("/api/v1/jobs/"):
                 jid = path.split("/")[-1]

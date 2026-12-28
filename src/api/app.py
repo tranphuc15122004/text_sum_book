@@ -32,7 +32,7 @@ def create_fastapi_app(
         db_path=cfg.index_cache_dir / "booksum_api.db",
         storage_dir=cfg.index_cache_dir / "uploads",
     )
-    app = FastAPI(title="BookSum v3.7 API", version="3.7.0")
+    app = FastAPI(title="BookSum v4.0 API", version="4.0.0")
 
     def _decode_bytes(content_b64: str | None, content: str | None) -> bytes:
         if content_b64 is not None:
@@ -45,8 +45,19 @@ def create_fastapi_app(
         raise HTTPException(status_code=400, detail="Missing content_b64 or content")
 
     @app.get("/health")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "service": "booksum-v3", "version": "3.7.0"}
+    def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "service": "booksum-v3",
+            "version": "4.0.0",
+            "think_model": svc.config.think_model,
+            "decider_enabled": bool(svc.decider is not None and svc.decider.enabled),
+            "dense_enabled": svc.dense_scorer is not None,
+        }
+
+    @app.get("/metrics")
+    def metrics() -> dict[str, Any]:
+        return svc.metrics_snapshot()
 
     @app.post("/api/v1/books/upload", response_model=UploadBookResponse, status_code=201)
     def upload_book(req: UploadBookRequest) -> dict[str, Any]:

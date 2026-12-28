@@ -177,6 +177,40 @@ class BookSumDecider:
         self._sem = threading.BoundedSemaphore(max(1, max_parallel))
         self.stats = {"calls": 0, "errors": 0, "seconds": 0.0}
         self._stats_lock = threading.Lock()
+        self._http_lock = threading.Lock()
+        self._http_client: Any = None
+        self._max_parallel = max(1, max_parallel)
+
+    def _get_http_client(self) -> Any:
+        if self._http_client is not None:
+            return self._http_client
+        with self._http_lock:
+            if self._http_client is not None:
+                return self._http_client
+            try:
+                import httpx  # type: ignore
+
+                limits = httpx.Limits(
+                    max_connections=self._max_parallel * 2,
+                    max_keepalive_connections=self._max_parallel,
+                )
+                self._http_client = httpx.Client(
+                    timeout=httpx.Timeout(self.timeout, connect=5.0),
+                    limits=limits,
+                )
+            except ImportError:
+                self._http_client = False
+            return self._http_client
+
+    def close(self) -> None:
+        with self._http_lock:
+            client = self._http_client
+            self._http_client = None
+        if client and client is not False:
+            try:
+                client.close()
+            except Exception:
+                pass
 
     @property
     def enabled(self) -> bool:
@@ -189,19 +223,28 @@ class BookSumDecider:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        req = urllib.request.Request(
-            self.url,
-            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
+        encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        http_client = self._get_http_client()
         t0 = time.perf_counter()
         with self._sem:
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    payload = json.loads(resp.read().decode("utf-8"))
+                if http_client and http_client is not False:
+                    r = http_client.post(self.url, content=encoded, headers=headers)
+                    if r.status_code >= 400:
+                        raise OSError(f"HTTP {r.status_code}")
+                    payload = r.json()
                     answers = payload.get("answers") or {}
-            except (urllib.error.URLError, OSError, ValueError, TimeoutError):
+                else:
+                    req = urllib.request.Request(
+                        self.url,
+                        data=encoded,
+                        headers=headers,
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        answers = payload.get("answers") or {}
+            except Exception:
                 with self._stats_lock:
                     self.stats["errors"] += 1
                     self.stats["calls"] += 1
@@ -229,13 +272,19 @@ class BookSumDecider:
         default_source: str = "",
         threshold: float = 0.5,
         k: int = 3,
-        max_sentences: int = 120,
+        max_sentences: int = 48,
+        prioritize_high_risk: bool = True,
     ) -> dict[str, Any] | None:
-        """Check sentence-level faithfulness across Head/Mid/Tail, mapping headings by printed number + title."""
+        """Check sentence-level faithfulness across Head/Mid/Tail with full-book flat fallback.
+
+        Unlike v3.9 (which fell back to only the final 12K chars on flat books), unresolved or
+        chapterless sentences search across ALL `section_sources` by fast lexical pre-filtering.
+        """
         if not self.enabled or not (summary or "").strip():
             return None
 
         src_sent_cache: dict[int | None, list[str]] = {}
+        sec_tok_cache: dict[int, set[str]] = {}
         # Build lookup from printed chapter number (`Chương N`) and normalized title -> real chapter_id
         printed_to_cid: dict[int, int] = {}
         norm_title_to_cid: dict[str, int] = {}
@@ -274,6 +323,50 @@ class BookSumDecider:
             src_sent_cache[chap_id] = sents
             return sents
 
+        def _get_sec_toks(chap_id: int) -> set[str]:
+            if chap_id not in sec_tok_cache:
+                raw = (section_sources or {}).get(chap_id, "")
+                sec_tok_cache[chap_id] = {t for t in _toks(raw) if len(t) >= 3}
+            return sec_tok_cache[chap_id]
+
+        def _best_global_support(claim: str) -> tuple[list[str], int | None]:
+            if section_sources:
+                c_toks = {t for t in _toks(claim) if len(t) >= 3}
+                ranked_cids = sorted(
+                    section_sources.keys(),
+                    key=lambda cid: -len(c_toks & _get_sec_toks(cid)),
+                )[:2]
+                best_sup: list[str] = []
+                best_cid: int | None = None
+                cand_sents: list[str] = []
+                for cid in ranked_cids:
+                    if not (c_toks & _get_sec_toks(cid)):
+                        continue
+                    pool_c = _get_pool(cid)
+                    if pool_c:
+                        cand_sents.extend(pool_c)
+                        if best_cid is None:
+                            best_cid = cid
+                if cand_sents:
+                    best_sup = support_sentences(claim, cand_sents, k=k)
+                    if best_sup:
+                        return best_sup, best_cid
+            if default_pool:
+                return support_sentences(claim, default_pool, k=k), None
+            return [], None
+
+        def _risk_score(sent: str, idx: int, total: int) -> float:
+            sc = 0.0
+            if re.search(r"\b\d{2,4}(?:[.,]\d+)?%?\b", sent):
+                sc += 3.0
+            if re.search(r"\b[A-ZÀ-ỸĐ][a-zà-ỹđ]+\s+[A-ZÀ-ỸĐ][a-zà-ỹđ]+", sent):
+                sc += 2.0
+            if idx >= max(0, total - 3):
+                sc += 2.0
+            if idx < 2:
+                sc += 1.0
+            return sc
+
         default_pool = _get_pool(None)
         cur_cid: int | None = None
         all_jobs: list[tuple[str, str, list[str], int | None]] = []
@@ -288,16 +381,19 @@ class BookSumDecider:
                 if len(_toks(raw_sent)) < 4:
                     continue
                 claim = strip_inline_citations(raw_sent)
-                pool = _get_pool(cur_cid) if (cur_cid is not None and section_sources) else default_pool
-                if not pool:
-                    pool = default_pool
-                sup = support_sentences(claim, pool, k=k)
-                if cur_cid is not None and not sup and default_pool:
-                    sup = support_sentences(claim, default_pool, k=k)
+                sup: list[str] = []
+                resolved_cid = cur_cid
+                if cur_cid is not None and section_sources:
+                    pool = _get_pool(cur_cid)
+                    sup = support_sentences(claim, pool, k=k) if pool else []
                 if not sup:
-                    unmatched.append({"sentence": raw_sent, "claim": claim, "chapter_id": cur_cid})
+                    sup, g_cid = _best_global_support(claim)
+                    if resolved_cid is None:
+                        resolved_cid = g_cid
+                if not sup:
+                    unmatched.append({"sentence": raw_sent, "claim": claim, "chapter_id": resolved_cid})
                     continue
-                all_jobs.append((raw_sent, claim, sup, cur_cid))
+                all_jobs.append((raw_sent, claim, sup, resolved_cid))
 
         if not all_jobs:
             if unmatched:
@@ -311,12 +407,27 @@ class BookSumDecider:
                 }
             return None
 
-        # Stratified Head / Middle / Tail sampling if summary exceeds max_sentences
+        # Prioritize high-risk sentences (numbers/years/entities/conclusion) with stratified H/M/T fill
         if len(all_jobs) > max_sentences and max_sentences > 0:
-            step = len(all_jobs) / max_sentences
-            picked_idxs = sorted({min(len(all_jobs) - 1, int(i * step)) for i in range(max_sentences)})
-            if (len(all_jobs) - 1) not in picked_idxs:
-                picked_idxs[-1] = len(all_jobs) - 1
+            if prioritize_high_risk:
+                total_j = len(all_jobs)
+                scored_idx = sorted(
+                    range(total_j),
+                    key=lambda i: (-_risk_score(all_jobs[i][0], i, total_j), i),
+                )
+                risk_take = max(1, int(max_sentences * 0.65))
+                picked_set = set(scored_idx[:risk_take])
+                rem = max_sentences - len(picked_set)
+                if rem > 0:
+                    step = total_j / rem
+                    for i in range(rem):
+                        picked_set.add(min(total_j - 1, int(i * step)))
+                picked_idxs = sorted(picked_set)[:max_sentences]
+            else:
+                step = len(all_jobs) / max_sentences
+                picked_idxs = sorted({min(len(all_jobs) - 1, int(i * step)) for i in range(max_sentences)})
+                if (len(all_jobs) - 1) not in picked_idxs:
+                    picked_idxs[-1] = len(all_jobs) - 1
             jobs = [all_jobs[i] for i in picked_idxs]
         else:
             jobs = all_jobs
@@ -354,4 +465,113 @@ class BookSumDecider:
             "n_errors": n_errors,
             "low": low,
             "unmatched": unmatched[:20],
+        }
+
+    def reanchor_citations_nli(
+        self,
+        text: str,
+        evidence_map: dict[str, str],
+        *,
+        threshold: float = 0.45,
+        top_tags_per_sent: int = 3,
+    ) -> tuple[str, dict[str, Any]]:
+        """Score factual sentences against top-3 lexical candidate source blocks via NLI and re-anchor tags."""
+        if not self.enabled or not (text or "").strip() or not evidence_map:
+            return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": []}
+
+        tag_sents: dict[str, list[str]] = {}
+        tag_toks: dict[str, set[str]] = {}
+        for tag, raw in evidence_map.items():
+            if not (raw or "").strip():
+                continue
+            tag_sents[tag] = split_check_sentences(unwrap_lines(raw))
+            tag_toks[tag] = {t for t in _toks(raw) if len(t) >= 3}
+
+        if not tag_sents:
+            return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": []}
+
+        lines = _nfc(text).splitlines()
+        jobs: list[tuple[int, int, str, str, list[tuple[str, list[str]]]]] = []
+        line_sents_map: dict[int, list[str]] = {}
+        for li, ln in enumerate(lines):
+            st = ln.strip()
+            if not st or st.startswith("#") or (st.startswith("*") and st.endswith("*")):
+                continue
+            sents = split_check_sentences(st)
+            line_sents_map[li] = sents
+            for si, raw_s in enumerate(sents):
+                claim = strip_inline_citations(raw_s)
+                c_toks = {t for t in _toks(claim) if len(t) >= 3}
+                if len(c_toks) < 4:
+                    continue
+                ranked_tags = sorted(
+                    tag_sents.keys(),
+                    key=lambda tg: -len(c_toks & tag_toks[tg]),
+                )[: max(1, top_tags_per_sent)]
+                cands: list[tuple[str, list[str]]] = []
+                for tg in ranked_tags:
+                    sup = support_sentences(claim, tag_sents[tg], k=3)
+                    if sup:
+                        cands.append((tg, sup))
+                if cands:
+                    jobs.append((li, si, raw_s, claim, cands))
+
+        if not jobs:
+            return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": []}
+
+        q = {"faithful_sent": FAITHFUL_SENT_QUESTION}
+        req_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        idx_map: list[tuple[int, str, list[str]]] = []
+        for ji, (_, _, _, claim, cands) in enumerate(jobs):
+            for tg, sup in cands:
+                req_items.append(({"câu nguồn": [_nfc(s) for s in sup], "câu tóm tắt": _nfc(claim)}, q))
+                idx_map.append((ji, tg, sup))
+
+        answers = self.ask_many(req_items)
+        best_by_job: dict[int, tuple[float, str, list[str]]] = {}
+        for (ji, tg, sup), ans in zip(idx_map, answers):
+            if not ans or "faithful_sent" not in ans:
+                continue
+            p = float((ans["faithful_sent"] or {}).get("noul", 0.0))
+            if ji not in best_by_job or p > best_by_job[ji][0]:
+                best_by_job[ji] = (p, tg, sup)
+
+        reanchored = 0
+        cited_tags: list[str] = []
+        low_support: list[dict[str, Any]] = []
+        cite_strip_re = re.compile(r"\s*\[[^\]\n]{2,48}\]")
+        for ji, (li, si, raw_s, claim, _) in enumerate(jobs):
+            res_j = best_by_job.get(ji)
+            if res_j is None:
+                continue
+            best_p, best_tag, best_sup = res_j
+            if best_p < threshold:
+                low_support.append(
+                    {"sentence": raw_s, "claim": claim, "p_true": round(best_p, 4), "best_tag": best_tag, "support": best_sup}
+                )
+                continue
+            clean_s = cite_strip_re.sub("", raw_s).strip()
+            m_end = re.search(r"([.!?…]+[\"”)\]]?)$", clean_s)
+            new_s = (
+                f"{clean_s[:m_end.start()].rstrip()} [{best_tag}]{m_end.group(1)}"
+                if m_end
+                else f"{clean_s} [{best_tag}]"
+            )
+            if new_s != raw_s:
+                reanchored += 1
+            line_sents_map[li][si] = new_s
+            if best_tag not in cited_tags:
+                cited_tags.append(best_tag)
+
+        out_lines: list[str] = []
+        for li, ln in enumerate(lines):
+            if li in line_sents_map:
+                out_lines.append(" ".join(line_sents_map[li]))
+            else:
+                out_lines.append(ln)
+        return "\n".join(out_lines).strip(), {
+            "reanchored": reanchored,
+            "checked": len(jobs),
+            "low_support": low_support,
+            "cited_tags": cited_tags,
         }

@@ -13,12 +13,21 @@ import time
 from typing import Any, Callable
 
 from src.core.config import BookSumV3Config
+from src.core.decider import BookSumDecider
 from src.core.think_protocol import parse_length_request
-from src.core.verifier import call_with_retry, trim_to_complete_sentence, verify_summary
+from src.core.verifier import (
+    call_with_retry,
+    deduplicate_sentences,
+    strip_leaked_cjk,
+    trim_to_complete_sentence,
+    verify_and_reanchor_citations,
+    verify_summary,
+)
 from src.core.vllm_adapter import ContextLengthError, DualProtocolVLLMClient
 from src.indexing.bm25 import HybridRetriever, VietnameseBM25Index
 from src.indexing.models import BookIndex, IndexedChunk
 from src.indexing.store import BookIndexStore
+from src.indexing.vietnamese import tokenize_vi_search
 from src.modes.base import ModeResult
 
 _DEFAULT_NONFICTION_THEMES = [
@@ -34,7 +43,14 @@ _DEFAULT_FICTION_THEMES = [
     "Thông điệp Tư tưởng & Giá trị Tác phẩm",
 ]
 _LINE_PREFIX_RE = re.compile(r"^\s*(?:[-*•+]|\d+[.)]|#+\s*)\s*")
-_CHAP_CITE_RE = re.compile(r"(\[?\b(?:chương|phần|hồi|quyển|chapter|part)\s+(\d+|[ivxlcdm]+)\b[^\]]*\]?)", re.I)
+_CHAP_CITE_RE = re.compile(r"(\[?\b(?:chương|phần|hồi|quyển|tập|chapter|part)\s+(\d+|[ivxlcdm]+)\b[^\]]*\]?)", re.I)
+_LEADING_NUM_TITLE_RE = re.compile(r"^\s*(\d{1,2})\s*[.)]\s+\S")
+_PROMPT_LEAK_RE = re.compile(
+    r"(nguyên\s+tắc\s+khách\s+quan|<source_doc|</source_doc|văn\s+bản\s+phân\s+tích|"
+    r"thể\s+loại\s+sách|tư\s+duy\s+cốt\s+lõi\s+và\s+hệ\s+thống|</?think>|"
+    r"đây\s+là\s+văn\s+bản|tường\s+thuật\s+trung\s+lập|không\s+phán\s+xét)",
+    re.I,
+)
 _ROMAN_VAL = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 _THEME_KEYWORDS_FICTION = (
     "nhân vật", "tâm lý", "xung đột", "bối cảnh", "chủ đề", "thông điệp", "giá trị", "nghệ thuật",
@@ -61,8 +77,10 @@ def _looks_like_bare_character_name(label: str) -> bool:
     return words[0].lower() in _COMMON_SURNAMES or len(words) == 2
 
 
-def _chunk_position_label(ch: IndexedChunk, total_chunks: int) -> str:
-    """Honest relative position label for flat books lacking real numbered chapters."""
+def _chunk_position_label(ch: IndexedChunk, book_index: BookIndex | None = None, total_chunks: int = 1) -> str:
+    """Honest relative position label using whole-book page/ordinal position (fixes v3.7 `[Cuối sách]` bug)."""
+    if book_index is not None:
+        return book_index.chunk_position_label(ch)
     total = max(1, total_chunks)
     if ch.chunk_index_in_chapter <= 0 and ch.chapter_id <= max(1, total // 3):
         return "Đầu sách"
@@ -72,6 +90,58 @@ def _chunk_position_label(ch: IndexedChunk, total_chunks: int) -> str:
     if ratio <= 0.67:
         return "Giữa sách"
     return "Cuối sách"
+
+
+def _select_aspect_window(aspect: str, text: str, max_words: int = 360) -> str:
+    """Extract a focused aspect-centered window weighted by rare terms, bigrams, and numbers."""
+    words = (text or "").split()
+    if len(words) <= max_words:
+        return (text or "").strip()
+    sents = re.split(r"(?<=[.!?…])\s+", (text or "").strip())
+    if len(sents) < 4:
+        return " ".join(words[:max_words])
+    import math
+    from collections import Counter
+
+    q_toks = tokenize_vi_search(aspect)
+    q_uni = {t for t in q_toks if not t.startswith("ascii:") and "_" not in t}
+    q_bi = {t for t in q_toks if "_" in t}
+    q_nums = set(re.findall(r"\b\d{2,4}\b", aspect or ""))
+    # Local inverse document frequency across sentences in this chunk
+    df = Counter()
+    sent_feats: list[tuple[set[str], set[str], set[str]]] = []
+    for s in sents:
+        st = tokenize_vi_search(s)
+        su = {t for t in st if not t.startswith("ascii:") and "_" not in t}
+        sb = {t for t in st if "_" in t}
+        sn = set(re.findall(r"\b\d{2,4}\b", s))
+        sent_feats.append((su, sb, sn))
+        for t in (su & q_uni):
+            df[t] += 1
+    n_s = max(1, len(sents))
+    scored = []
+    for i, (su, sb, sn) in enumerate(sent_feats):
+        sc = sum(math.log(1.0 + n_s / (1.0 + df[t])) for t in (su & q_uni))
+        sc += 3.0 * len(sb & q_bi)
+        sc += 4.0 * len(sn & q_nums)
+        scored.append((sc, i))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    chosen: set[int] = set()
+    for sc, i in scored[:6]:
+        if sc <= 0.0:
+            break
+        chosen.update(j for j in (i - 1, i, i + 1) if 0 <= j < len(sents))
+    if not chosen:
+        chosen = {0, min(1, len(sents) - 1)}
+    out: list[str] = []
+    used_w = 0
+    for i in sorted(chosen):
+        sw = len(sents[i].split())
+        if out and used_w + sw > max_words:
+            break
+        out.append(sents[i])
+        used_w += sw
+    return " ".join(out) if out else " ".join(words[:max_words])
 
 
 def _parse_chap_num(token: str) -> int | None:
@@ -88,12 +158,25 @@ def _parse_chap_num(token: str) -> int | None:
     return total if total > 0 else None
 
 
-def _resolve_chunk_chap_num(ch: IndexedChunk, valid_toc_nums: set[int]) -> int:
+def _resolve_chunk_chap_num(
+    ch: IndexedChunk,
+    valid_toc_nums: set[int],
+    body_ordinal_map: dict[int, int] | None = None,
+) -> int:
     m = _CHAP_CITE_RE.search(ch.chapter_title or "")
     if m:
         parsed = _parse_chap_num(m.group(2))
         if parsed is not None and (not valid_toc_nums or parsed in valid_toc_nums):
             return parsed
+    m_lead = _LEADING_NUM_TITLE_RE.match(ch.chapter_title or "")
+    if m_lead:
+        parsed_l = int(m_lead.group(1))
+        if not valid_toc_nums or parsed_l in valid_toc_nums:
+            return parsed_l
+    if body_ordinal_map and ch.chapter_id in body_ordinal_map:
+        ord_n = body_ordinal_map[ch.chapter_id]
+        if not valid_toc_nums or ord_n in valid_toc_nums:
+            return ord_n
     if not valid_toc_nums or ch.chapter_id in valid_toc_nums:
         return ch.chapter_id
     return min(valid_toc_nums, key=lambda n: abs(n - ch.chapter_id))
@@ -105,15 +188,19 @@ def _format_chunk_for_aspect(
     chap_num: int | None = None,
     *,
     is_flat: bool = False,
+    book_index: BookIndex | None = None,
     total_chapters: int = 1,
+    aspect_query: str = "",
+    max_words: int = 360,
 ) -> str:
+    body = _select_aspect_window(aspect_query, ch.text, max_words=max_words) if aspect_query else ch.text
     if is_flat and chap_num is None:
-        pos = _chunk_position_label(ch, total_chapters)
+        pos = _chunk_position_label(ch, book_index=book_index, total_chunks=total_chapters)
         loc = f"{pos}, tr. {ch.page_start}" if include_pages else pos
-        return f"[{loc}]\n{ch.text}"
+        return f"=== NGUỒN: [{loc}] ===\n{body}"
     cid = chap_num if chap_num is not None else ch.chapter_id
     loc = f"Chương {cid}, tr. {ch.page_start}" if include_pages else f"Chương {cid}"
-    return f"[{loc} — {ch.chapter_title}]\n{ch.text}"
+    return f"=== NGUỒN: [{loc}] — {ch.chapter_title} ===\n{body}"
 
 
 def _ground_section_citations(
@@ -122,8 +209,9 @@ def _ground_section_citations(
     valid_toc_nums: set[int],
     *,
     allow_chapter_fallback: bool = True,
+    evidence_by_chap: dict[int, str] | None = None,
 ) -> tuple[str, int, set[int]]:
-    """Strip phantom citations and guarantee every aspect cites only grounded chapters."""
+    """Strip phantom citations and anchor multi-chapter evidence only when lexically supported."""
     removed = 0
     valid_pool = allowed_chaps & valid_toc_nums if valid_toc_nums else allowed_chaps
     kept_chaps: set[int] = set()
@@ -147,6 +235,28 @@ def _ground_section_citations(
             refs = ", ".join(f"[Chương {c}]" for c in sorted(valid_pool)[:4])
             cleaned = f"{cleaned}\n\n*Nguồn đối chiếu: {refs}*".strip()
             kept_chaps = set(sorted(valid_pool)[:4])
+        elif len(kept_chaps) < 2 and len(valid_pool) >= 2 and evidence_by_chap:
+            # Ground honest cross-chapter references where the body shares >=3 substantive tokens with another chapter's evidence.
+            body_toks = {
+                t for t in re.findall(r"[0-9a-zA-ZÀ-ỹ]+", cleaned.lower(), re.UNICODE) if len(t) >= 3
+            }
+            extra_hits: list[tuple[int, int]] = []
+            for cand_c in sorted(valid_pool - kept_chaps):
+                ev_txt = evidence_by_chap.get(cand_c, "")
+                if not ev_txt:
+                    continue
+                ev_toks = {
+                    t for t in re.findall(r"[0-9a-zA-ZÀ-ỹ]+", ev_txt.lower(), re.UNICODE) if len(t) >= 3
+                }
+                ov = len(body_toks & ev_toks)
+                if ov >= 3:
+                    extra_hits.append((ov, cand_c))
+            extra_hits.sort(key=lambda x: (-x[0], x[1]))
+            added = [c for _, c in extra_hits[:2]]
+            if added:
+                refs = ", ".join(f"[Chương {c}]" for c in added)
+                cleaned = f"{cleaned}\n\n*Đối chiếu thêm: {refs}*".strip()
+                kept_chaps.update(added)
 
     return cleaned, removed, kept_chaps
 
@@ -160,21 +270,80 @@ class AspectSummarizer:
         config: BookSumV3Config,
         store: BookIndexStore | None = None,
         dense_scorer: Callable[[str, list[str]], list[float]] | None = None,
+        decider: BookSumDecider | None = None,
     ) -> None:
         self.client = client
         self.config = config
         self.store = store
         self.dense_scorer = dense_scorer
+        self.decider = decider
+
+    def _dedup_themes_by_evidence(
+        self,
+        candidates: list[str],
+        book_index: BookIndex,
+        retriever: HybridRetriever | None = None,
+        *,
+        overlap_threshold: float = 0.40,
+        cosine_threshold: float = 0.82,
+        max_themes: int = 6,
+    ) -> list[str]:
+        """Filter overlapping auto-themes using evidence-chunk Jaccard + optional BGE-M3 MMR cosine."""
+        if len(candidates) <= 1:
+            return candidates
+        emb_fn = getattr(self.dense_scorer, "embed", None)
+        cand_embs: list[list[float]] = []
+        if callable(emb_fn):
+            try:
+                cand_embs = emb_fn(candidates) or []
+            except Exception:
+                cand_embs = []
+
+        def _cos(a: list[float], b: list[float]) -> float:
+            if not a or not b or len(a) != len(b):
+                return 0.0
+            return sum(x * y for x, y in zip(a, b))
+
+        ev_sets: list[set[str]] = []
+        if retriever is not None:
+            for c in candidates:
+                hits = retriever.retrieve(c, top_k=4, chapter_cap=2, allowed_roles={"body"})
+                ev_sets.append({ch.chunk_id for ch, _ in hits})
+        else:
+            ev_sets = [set() for _ in candidates]
+
+        kept_idx: list[int] = []
+        kept: list[str] = []
+        for i, cand in enumerate(candidates):
+            is_dup = False
+            for j in kept_idx:
+                if ev_sets[i] and ev_sets[j]:
+                    inter = len(ev_sets[i] & ev_sets[j])
+                    union = len(ev_sets[i] | ev_sets[j])
+                    if union > 0 and (inter / union) > overlap_threshold:
+                        is_dup = True
+                        break
+                if cand_embs and i < len(cand_embs) and j < len(cand_embs):
+                    if _cos(cand_embs[i], cand_embs[j]) > cosine_threshold:
+                        is_dup = True
+                        break
+            if not is_dup:
+                kept_idx.append(i)
+                kept.append(cand)
+            if len(kept) >= max_themes:
+                break
+        return kept
 
     def _extract_auto_themes(
         self,
         book_index: BookIndex,
         l1_cache: dict[str, str],
         call_logs: list[dict[str, Any]],
+        retriever: HybridRetriever | None = None,
     ) -> list[str]:
         body_chapters = book_index.body_chapters or book_index.chapters
         genre = book_index.metadata.genre
-        # Sample evenly across ALL body chapters (up to 24), preferring L1 notes or middle representative text.
+        # Sample evenly across ALL body chapters (up to 24), using balanced opening+middle ~180w snippets (or L1 notes)
         if len(body_chapters) > 24:
             step = len(body_chapters) / 24
             sampled = [body_chapters[min(len(body_chapters) - 1, int(i * step))] for i in range(24)]
@@ -184,11 +353,16 @@ class AspectSummarizer:
         for ch in sampled:
             cached = (l1_cache.get(f"ch_{ch.chapter_id}") or "").strip()
             if cached:
-                snippet = " ".join(cached.split()[:90])
+                snippet = " ".join(cached.split()[:140])
             else:
                 words = book_index.chapter_text(ch.chapter_id).split()
-                mid = max(0, (len(words) // 2) - 45) if len(words) > 220 else 0
-                snippet = " ".join(words[mid : mid + 90])
+                if len(words) <= 180:
+                    snippet = " ".join(words)
+                else:
+                    head_p = " ".join(words[:90])
+                    mid = max(90, (len(words) // 2) - 45)
+                    mid_p = " ".join(words[mid : mid + 90])
+                    snippet = f"{head_p} ... {mid_p}"
             overview_parts.append(f"- {ch.title}: {snippet}")
         genre_rule = (
             " Với tiểu thuyết/truyện, TUYỆT ĐỐI KHÔNG dùng tên riêng nhân vật đơn lẻ làm tên trụ cột "
@@ -198,32 +372,41 @@ class AspectSummarizer:
         )
         sys_p = (
             "Bạn là chuyên gia phân tích cấu trúc sách. Hãy rút trích ĐÚNG 4 đến 6 trụ cột kiến thức/chủ đề "
-            "lớn nhất xuyên suốt toàn cuốn sách (phá vỡ ranh giới chương, KHÔNG lặp lại tên 'Chương 1', 'Chương 2'). "
+            "(có thể đề xuất tối đa 8 ứng viên để lọc trùng trực giao), "
+            "THỰC SỰ TRỰC GIAO (KHÔNG chồng lấn phạm vi, mỗi trụ cột đại diện cho một mảng nội dung khác nhau), "
+            "bao phủ đều đầu–giữa–cuối sách (phá vỡ ranh giới chương, KHÔNG lặp lại tên 'Chương 1', 'Chương 2'). "
             f"Mỗi dòng viết đúng 1 tên trụ cột ngắn gọn (4–10 từ), đánh số 1., 2., 3., ...{genre_rule}"
         )
         user_p = f"Thể loại: {genre}\n[Tổng quan các phần]\n" + "\n".join(overview_parts)
         out = self.client.generate_structured(
             sys_p,
             user_p,
-            max_tokens=300,
+            max_tokens=720,
             temperature=0.0,
+            neutral_framing=False,
             stage="mode3_auto_themes",
             call_logs=call_logs,
         )
-        themes: list[str] = []
+        raw_themes: list[str] = []
         for raw_ln in out["text"].splitlines():
             clean = _LINE_PREFIX_RE.sub("", raw_ln).strip(" *:-")
-            if not clean or len(clean.split()) < 2:
+            if not clean or len(clean.split()) < 2 or len(clean.split()) > 14:
+                continue
+            if _PROMPT_LEAK_RE.search(clean) or "<" in clean or ">" in clean:
+                continue
+            if clean.endswith((".", "!", "?")) and len(clean.split()) >= 10:
                 continue
             if re.match(r"^(chương|chapter)\s+\d+$", clean, re.I):
                 continue
             if genre == "fiction" and _looks_like_bare_character_name(clean):
                 continue
-            if clean not in themes:
-                themes.append(clean[:90])
-            if len(themes) == 6:
+            if clean not in raw_themes:
+                raw_themes.append(clean[:90])
+            if len(raw_themes) == 8:
                 break
 
+        # Evidence-overlap / BGE-M3 MMR deduplication so adjacent pillars never summarize the same chapters
+        themes = self._dedup_themes_by_evidence(raw_themes, book_index, retriever=retriever, max_themes=6)
         defaults = _DEFAULT_FICTION_THEMES if genre == "fiction" else _DEFAULT_NONFICTION_THEMES
         for d in defaults:
             if len(themes) >= 4:
@@ -237,20 +420,54 @@ class AspectSummarizer:
         aspect: str,
         retriever: HybridRetriever,
         book_index: BookIndex,
+        *,
+        used_chunk_counts: dict[str, int] | None = None,
+        is_flat: bool = False,
+        target_k: int = 6,
     ) -> list[IndexedChunk]:
-        hits = retriever.retrieve(
+        raw_hits = retriever.retrieve(
             aspect,
-            top_k=8,
-            chapter_cap=2,
+            top_k=14,
+            chapter_cap=3,
             allowed_roles={"body"},
         )
-        chunks = [ch for ch, _ in hits]
-        body_chapters = book_index.body_chapters or book_index.chapters
+        # Stronger cross-aspect diversity penalty so adjacent aspects don't repeat identical examples!
+        if used_chunk_counts:
+            re_ranked = sorted(
+                ((ch, sc * (0.45 ** used_chunk_counts.get(ch.chunk_id, 0))) for ch, sc in raw_hits),
+                key=lambda x: -x[1],
+            )
+        else:
+            re_ranked = list(raw_hits)
 
-        # Fallback to opening/representative body chunks when lexical BM25 yields <2 chapters or empty
-        seen_ids = {c.chunk_id for c in chunks}
-        distinct_chaps = {c.chapter_id for c in chunks}
-        if (not chunks or (len(body_chapters) >= 2 and len(distinct_chaps) < 2)) and body_chapters:
+        chunks: list[IndexedChunk] = []
+        seen_ids: set[str] = set()
+        chap_counts: dict[int, int] = {}
+        for ch, _ in re_ranked:
+            if chap_counts.get(ch.chapter_id, 0) >= 2:
+                continue
+            chunks.append(ch)
+            seen_ids.add(ch.chunk_id)
+            chap_counts[ch.chapter_id] = chap_counts.get(ch.chapter_id, 0) + 1
+            if len(chunks) >= target_k:
+                break
+
+        body_chapters = book_index.body_chapters or book_index.chapters
+        body_chunks = book_index.body_chunks or book_index.chunks
+        # Guarantee multi-chapter / multi-zone coverage (head + mid + tail) whenever book has >=2 chapters or zones.
+        if is_flat and len(body_chunks) >= 2:
+            distinct_zones = {book_index.chunk_position_label(c) for c in chunks}
+            if len(distinct_zones) < 2:
+                for cand in (body_chunks[0], body_chunks[len(body_chunks) // 2], body_chunks[-1]):
+                    z = book_index.chunk_position_label(cand)
+                    if cand.chunk_id not in seen_ids and z not in distinct_zones:
+                        chunks.append(cand)
+                        seen_ids.add(cand.chunk_id)
+                        distinct_zones.add(z)
+                        if len(chunks) >= target_k or len(distinct_zones) >= 2:
+                            break
+        elif (not chunks or (len(body_chapters) >= 2 and len({c.chapter_id for c in chunks}) < 2)) and body_chapters:
+            distinct_chaps = {c.chapter_id for c in chunks}
             step = max(1, len(body_chapters) // 4)
             for ch in body_chapters[::step]:
                 ch_chunks = book_index.chunks_for_chapter(ch.chapter_id)
@@ -261,9 +478,14 @@ class AspectSummarizer:
                     chunks.append(cand)
                     seen_ids.add(cand.chunk_id)
                     distinct_chaps.add(cand.chapter_id)
-                if len(chunks) >= 8:
+                if len(chunks) >= target_k:
                     break
-        return chunks[:8]
+
+        final_chunks = chunks[:target_k]
+        if used_chunk_counts is not None:
+            for c in final_chunks:
+                used_chunk_counts[c.chunk_id] = used_chunk_counts.get(c.chunk_id, 0) + 1
+        return final_chunks
 
     def summarize(
         self,
@@ -294,14 +516,6 @@ class AspectSummarizer:
         mode_label = "aspect_custom" if custom_aspects else "aspect_auto"
         model_key = f"{self.config.think_model}|m2|{self.config.cache_version}"
         l1_cache = self.store.load_l1_cache(meta.content_sha256, model_key) if self.store else {}
-
-        aspects = list(dict.fromkeys(a.strip() for a in (custom_aspects or []) if a.strip()))[:10]
-        if not aspects:
-            aspects = self._extract_auto_themes(book_index, l1_cache, call_logs)
-
-        total_target = target_words or max(600, min(1400, len(aspects) * 200))
-        per_aspect_words = max(120, min(800, int(total_target / max(1, len(aspects)))))
-        include_pages = not meta.estimated_page
         retriever = HybridRetriever(
             bm25_index,
             book_index.chunks,
@@ -309,17 +523,31 @@ class AspectSummarizer:
             dense_mode=self.config.dense_mode,
             dense_max_pool=self.config.dense_max_pool,
         )
+
+        aspects = list(dict.fromkeys(a.strip() for a in (custom_aspects or []) if a.strip()))[:10]
+        if not aspects:
+            aspects = self._extract_auto_themes(book_index, l1_cache, call_logs, retriever=retriever)
+
+        per_asp_cfg = int(getattr(self.config, "mode3_per_aspect_words", 160) or 160)
+        total_target = target_words or max(520, min(1100, len(aspects) * per_asp_cfg))
+        per_aspect_words = max(120, min(800, int(total_target / max(1, len(aspects)))))
+        include_pages = not meta.estimated_page
         is_flat_book = meta.structure_type == "flat"
+        body_ordinal_map: dict[int, int] = {ch.chapter_id: i for i, ch in enumerate(body_chapters, 1)}
         valid_toc_nums: set[int] = set()
         if book_index.toc_headings and not is_flat_book:
             for h in book_index.toc_headings:
-                m_h = _CHAP_CITE_RE.search(h.get("title", ""))
+                h_title = str(h.get("title", ""))
+                m_h = _CHAP_CITE_RE.search(h_title)
                 if m_h:
                     parsed = _parse_chap_num(m_h.group(2))
                     if parsed is not None:
                         valid_toc_nums.add(parsed)
+                elif (m_l := _LEADING_NUM_TITLE_RE.match(h_title)):
+                    valid_toc_nums.add(int(m_l.group(1)))
                 elif isinstance(h.get("index"), int):
-                    valid_toc_nums.add(h["index"])
+                    cid_h = int(h["index"])
+                    valid_toc_nums.add(body_ordinal_map.get(cid_h, cid_h))
         elif is_flat_book and book_index.toc_headings:
             # Regression fix (`quy-trong-thanh-xuan`): on flat books without real numbered chapters,
             # only allow explicitly numbered headings found in the book itself — never synthetic 1..9!
@@ -335,9 +563,27 @@ class AspectSummarizer:
         total_chapters_n = max(1, len(body_chapters))
         use_honest_flat_labels = is_flat_book and len(valid_toc_nums) < 2
 
-        def synthesize_aspect(pair: tuple[int, str]) -> dict[str, Any]:
-            idx, asp = pair
-            ev_chunks = self._gather_evidence(asp, retriever, book_index)
+        # Pre-select diverse evidence chunks sequentially (pure local retrieval, <2ms) so aspects stay distinct
+        aspect_target_k = 6 if int(self.config.max_model_len) >= 16_000 else 4
+        used_chunk_counts: dict[str, int] = {}
+        evidence_plan: list[tuple[int, str, list[IndexedChunk]]] = [
+            (
+                idx,
+                asp,
+                self._gather_evidence(
+                    asp,
+                    retriever,
+                    book_index,
+                    used_chunk_counts=used_chunk_counts,
+                    is_flat=use_honest_flat_labels,
+                    target_k=aspect_target_k,
+                ),
+            )
+            for idx, asp in enumerate(aspects)
+        ]
+
+        def synthesize_aspect(plan_item: tuple[int, str, list[IndexedChunk]]) -> dict[str, Any]:
+            idx, asp, ev_chunks = plan_item
             if not ev_chunks:
                 return {
                     "aspect": asp,
@@ -350,31 +596,70 @@ class AspectSummarizer:
                     "removed": 0,
                 }
 
+            win_budget_total = 2600 if int(self.config.max_model_len) >= 16_000 else 1520
+            win_words = max(280, min(460, int(win_budget_total / max(1, len(ev_chunks)))))
+            siblings = [a for i_a, a in enumerate(aspects) if i_a != idx][:6]
+            sibling_note = (
+                f" Các khía cạnh khác trong bài ({'; '.join(siblings)}) sẽ được trình bày riêng — KHÔNG lặp lại nội dung hoặc ví dụ trọng tâm của các mục đó."
+                if siblings
+                else ""
+            )
             if use_honest_flat_labels:
                 chunk_cnums = [None for _ in ev_chunks]
                 allowed_chaps: set[int] = set()
+                chunk_tags = [_chunk_position_label(c, book_index=book_index, total_chunks=total_chapters_n) for c in ev_chunks]
+                uniq_tags = list(dict.fromkeys(chunk_tags))
+                tags_hint = ", ".join(f"[{t}]" for t in uniq_tags)
                 ev_text = "\n\n".join(
-                    _format_chunk_for_aspect(c, include_pages=include_pages, chap_num=None, is_flat=True, total_chapters=total_chapters_n)
+                    _format_chunk_for_aspect(
+                        c,
+                        include_pages=include_pages,
+                        chap_num=None,
+                        is_flat=True,
+                        book_index=book_index,
+                        total_chapters=total_chapters_n,
+                        aspect_query=asp,
+                        max_words=win_words,
+                    )
                     for c in ev_chunks
                 )
                 req = (
-                    f"Tổng hợp chuyên sâu khía cạnh '{asp}' bằng cách kết nối luận điểm từ các đoạn đầu, giữa và cuối sách "
-                    f"(viết mạch lạc, đi thẳng vào ý chính trước khi nêu vị trí). "
-                    f"Sách này KHÔNG chia chương đánh số: TUYỆT ĐỐI KHÔNG bịa `[Chương X]`, hãy ghi rõ vị trí như "
-                    f"`[Đầu sách]`, `[Giữa sách]`, `[Cuối sách]`, khoảng {per_aspect_words} từ."
+                    f"Tổng hợp chuyên sâu khía cạnh '{asp}' bằng cách đối chiếu các khối nguồn ({tags_hint}). "
+                    f"CHỈ dùng thông tin viết RÕ RÀNG trong các khối nguồn dưới đây; TUYỆT ĐỐI KHÔNG đưa kiến thức bên ngoài vào, "
+                    f"KHÔNG đảo ngược vai trò nhân vật hay nhầm lẫn hai đối tượng đối chiếu (ví dụ Đông y vs Tây y, lịch Julius vs Gregory). "
+                    f"BẮT BUỘC chép NGUYÊN VĂN tên nhân vật/tác giả, mốc năm, con số và quy trình/số bước (ví dụ: 3 bước, 5 nguyên tắc) từ [NGUỒN] — KHÔNG tự đổi tên, làm tròn hoặc bịa số bước. "
+                    f"Sách không chia chương đánh số: TUYỆT ĐỐI KHÔNG bịa `[Chương X]`. "
+                    f"Cuối MỖI câu dữ kiện, BẮT BUỘC gắn đúng nhãn nguồn ({tags_hint}) lấy từ CHÍNH khối nguồn chứa câu đó."
+                    f"{sibling_note} Độ dài súc tích khoảng {per_aspect_words} từ."
                 )
             else:
-                chunk_cnums = [_resolve_chunk_chap_num(c, valid_toc_nums) for c in ev_chunks]
+                chunk_cnums = [_resolve_chunk_chap_num(c, valid_toc_nums, body_ordinal_map) for c in ev_chunks]
                 allowed_chaps = set(chunk_cnums)
+                chunk_tags = [f"Chương {cnum}" for cnum in chunk_cnums]
+                uniq_tags = list(dict.fromkeys(chunk_tags))
+                allowed_tags = ", ".join(f"[{t}]" for t in uniq_tags[:8])
                 ev_text = "\n\n".join(
-                    _format_chunk_for_aspect(c, include_pages=include_pages, chap_num=cnum)
+                    _format_chunk_for_aspect(
+                        c,
+                        include_pages=include_pages,
+                        chap_num=cnum,
+                        aspect_query=asp,
+                        max_words=win_words,
+                    )
                     for c, cnum in zip(ev_chunks, chunk_cnums)
                 )
                 req = (
-                    f"Tổng hợp chuyên sâu khía cạnh '{asp}' bằng cách đối chiếu, tổng hợp luận điểm từ ÍT NHẤT 2 chương khác nhau "
-                    f"trong các trích đoạn trên (viết mạch lạc, đi thẳng vào ý chính; không kể lại câu chuyện từ đầu đến cuối). "
-                    f"BẮT BUỘC trích dẫn nguồn dạng [Chương X] sau mỗi ý chính theo đúng số chương được cung cấp, khoảng {per_aspect_words} từ."
+                    f"Tổng hợp chuyên sâu khía cạnh '{asp}' từ ÍT NHẤT 2 chương khác nhau ({allowed_tags}). "
+                    f"CHỈ dùng thông tin viết RÕ RÀNG trong các khối nguồn dưới đây; TUYỆT ĐỐI KHÔNG đưa kiến thức bên ngoài vào, "
+                    f"KHÔNG đảo ngược vai trò nhân vật hay nhầm lẫn hai đối tượng đối chiếu. "
+                    f"BẮT BUỘC chép NGUYÊN VĂN tên nhân vật/tác giả, mốc năm, con số và quy trình/số bước (ví dụ: 3 bước, 5 nguyên tắc) từ [NGUỒN] — KHÔNG tự đổi tên, làm tròn hoặc bịa số bước. "
+                    f"Cuối MỖI câu dữ kiện, BẮT BUỘC gắn đúng nhãn nguồn CHỈ dùng các chương hợp lệ ({allowed_tags}) "
+                    f"lấy từ CHÍNH khối nguồn chứa câu đó.{sibling_note} Độ dài súc tích khoảng {per_aspect_words} từ."
                 )
+            # Context-safe clamp on Vietnamese dense chunks (prevents ContextLengthError on 8K T4 & huge 32K books)
+            max_asp_words = max(800, int((int(self.config.max_model_len) - 2000) * 0.45))
+            if len(ev_text.split()) > max_asp_words:
+                ev_text = " ".join(ev_text.split()[:max_asp_words])
             def _run_gen(active_ev_text: str, stage_suffix: str) -> dict[str, Any]:
                 out_r, _ = call_with_retry(
                     lambda temp, mtoks: self.client.summarize_think(
@@ -411,34 +696,133 @@ class AspectSummarizer:
                         include_pages=include_pages,
                         chap_num=cnum,
                         is_flat=use_honest_flat_labels,
+                        book_index=book_index,
                         total_chapters=total_chapters_n,
+                        aspect_query=asp,
+                        max_words=280,
                     )
                     for c, cnum in zip(ev_chunks[:4], chunk_cnums[:4])
                 )
                 allowed_chaps = set() if use_honest_flat_labels else set(chunk_cnums[:4])
+                chunk_tags = chunk_tags[:4]
+                uniq_tags = list(dict.fromkeys(chunk_tags))
                 out = _run_gen(trimmed, "_trim")
 
-            raw_body = trim_to_complete_sentence((out.get("summary") or "").strip())
+            raw_body = trim_to_complete_sentence(
+                deduplicate_sentences(strip_leaked_cjk((out.get("summary") or "").strip(), ev_text))
+            )
             # Drop redundant leading aspect title if the model repeated it
             lines = raw_body.splitlines()
             if lines and lines[0].lstrip("#* ").lower().startswith(asp.lower()[:15]):
                 raw_body = "\n".join(lines[1:]).strip() or raw_body
-            grounded_body, removed_cnt, cited_chaps = _ground_section_citations(
-                raw_body,
-                allowed_chaps,
-                valid_toc_nums,
-                allow_chapter_fallback=(not use_honest_flat_labels),
+
+            # Build per-tag focused evidence map for NLI or deterministic sentence-level citation verification & re-anchoring
+            evidence_map: dict[str, str] = {}
+            for c_obj, tag_name in zip(ev_chunks[: len(chunk_tags)], chunk_tags):
+                snippet_txt = _select_aspect_window(asp, c_obj.text, max_words=win_words)
+                evidence_map[tag_name] = (evidence_map.get(tag_name, "") + " " + snippet_txt).strip()
+
+            use_nli_reanchor = bool(
+                self.decider is not None
+                and self.decider.enabled
+                and self.config.decider_mode != "off"
+                and raw_body
+                and evidence_map
             )
-            ev_positions = list(dict.fromkeys(_chunk_position_label(c, total_chapters_n) for c in ev_chunks))
-            cited_positions: list[str] = []
+            if use_nli_reanchor:
+                # Asymmetric NLI Verification (`jev-8b-r2`) replaces self-biased 8B self-audit!
+                nli_body, nli_stats = self.decider.reanchor_citations_nli(
+                    raw_body,
+                    evidence_map,
+                    threshold=max(0.40, float(self.config.decider_faithful_threshold) - 0.05),
+                )
+                low_sup = nli_stats.get("low_support") or []
+                if low_sup:
+                    flagged_txt = "\n".join(
+                        f"- CÂU: {x['sentence']} (p={x['p_true']})\n  NGUỒN [{x['best_tag']}]: {' | '.join(x.get('support') or [])[:450]}"
+                        for x in low_sup[:5]
+                    )
+                    rep_sys = (
+                        "Bạn là biên tập viên kiểm chứng sự thật. Sửa lại hoặc loại bỏ CHỈ các câu bị đánh dấu không được nguồn hỗ trợ, "
+                        "chép nguyên văn tên riêng, năm, con số từ [NGUỒN], giữ nguyên các câu còn lại và nhãn `[Nhãn nguồn]`. "
+                        "CHỈ trả về đoạn văn bản đã hiệu đính."
+                    )
+                    rep_usr = f"[BẢN TỔNG HỢP]\n{nli_body}\n\n[CÂU CẦN SỬA & NGUỒN]\n{flagged_txt}"
+                    try:
+                        rep_out = self.client.generate_structured(
+                            rep_sys,
+                            rep_usr,
+                            max_tokens=1024,
+                            temperature=0.0,
+                            neutral_framing=False,
+                            stage=f"mode3_nli_repair_{idx + 1}",
+                            call_logs=call_logs,
+                        )
+                        repaired = trim_to_complete_sentence(strip_leaked_cjk((rep_out.get("text") or "").strip(), ev_text))
+                        if repaired and len(repaired.split()) >= min(18, max(12, int(0.45 * max(1, len(raw_body.split()))))):
+                            nli_body = repaired
+                    except Exception:
+                        pass
+                raw_body = nli_body
+            elif raw_body and ev_text:
+                # Offline/T4 fallback (no Decider): 1-pass entity-to-source alignment self-audit
+                verify_sys = (
+                    "Bạn là biên tập viên kiểm chứng sự thật. Đối chiếu [BẢN TỔNG HỢP] với [NGUỒN GỐC] "
+                    "(mỗi khối bắt đầu bằng `=== NGUỒN: [...] ===`). Sửa NGAY hoặc xóa mọi chi tiết:\n"
+                    "1. Không có trong [NGUỒN GỐC] (kiến thức ngoài lề hoặc suy diễn).\n"
+                    "2. Sai chủ thể/nhân vật/vai trò hoặc đảo ngược quan hệ.\n"
+                    "3. Tên nhân vật/tác giả, mốc năm, số liệu hoặc số bước quy trình (ví dụ 3 bước/5 bước) không khớp NGUYÊN VĂN với [NGUỒN GỐC].\n"
+                    "4. Gắn sai nhãn `[...]` so với khối nguồn thực sự chứa chi tiết đó.\n"
+                    f"Giữ lại toàn bộ ý đúng (chép nguyên văn tên riêng, năm, con số, quy trình từ [NGUỒN GỐC]), viết mạch lạc khoảng {per_aspect_words} từ, cuối mỗi câu dữ kiện giữ đúng `[Nhãn nguồn]`. "
+                    "CHỈ trả về văn bản đã hiệu đính, không thêm giải thích meta."
+                )
+                verify_usr = f"[NGUỒN GỐC]\n{ev_text}\n\n[BẢN TỔNG HỢP]\n{raw_body}"
+                try:
+                    v_out = self.client.generate_structured(
+                        verify_sys,
+                        verify_usr,
+                        max_tokens=1024,
+                        temperature=0.0,
+                        neutral_framing=False,
+                        stage=f"mode3_verify_{idx + 1}",
+                        call_logs=call_logs,
+                    )
+                    audited = trim_to_complete_sentence(strip_leaked_cjk((v_out.get("text") or "").strip(), ev_text))
+                    if audited and len(audited.split()) >= min(18, max(12, int(0.45 * max(1, len(raw_body.split()))))):
+                        raw_body = audited
+                except Exception:
+                    pass
+
+            # Guard: keep valid multi-source `[Đầu sách]` / `[Cuối sách]` references intact for cross-section checks.
+            reanchored_body, r_stats = verify_and_reanchor_citations(
+                raw_body,
+                evidence_map,
+                allowed_tags=uniq_tags,
+                min_inline_hits=2,
+                allow_fallback_footer=True,
+            )
+            removed_cnt = int(r_stats.get("removed_invalid", 0))
+            cited_tag_names = list(r_stats.get("cited_tags") or [])
             if use_honest_flat_labels:
-                for lbl in ("Đầu sách", "Giữa sách", "Cuối sách"):
-                    if re.search(rf"\[{re.escape(lbl)}\]", grounded_body, re.I):
-                        cited_positions.append(lbl)
-                if not cited_positions:
-                    pos_tags = [f"[{p}]" for p in ev_positions[:3]]
-                    grounded_body = f"{grounded_body}\n\n*Nguồn đối chiếu: {', '.join(pos_tags)}*".strip()
-                    cited_positions = list(ev_positions[:3])
+                grounded_body = reanchored_body
+                cited_chaps: set[int] = set()
+                cited_positions = [t for t in ("Đầu sách", "Giữa sách", "Cuối sách") if t in cited_tag_names]
+            else:
+                # Final safety check strips any residual invalid chapter number not in `valid_toc_nums`
+                evidence_by_chap = {
+                    int(m.group(1)): txt
+                    for t, txt in evidence_map.items()
+                    if (m := re.match(r"^Chương\s+(\d+)$", t))
+                }
+                grounded_body, extra_rm, cited_chaps = _ground_section_citations(
+                    reanchored_body,
+                    allowed_chaps,
+                    valid_toc_nums,
+                    allow_chapter_fallback=False,
+                    evidence_by_chap=evidence_by_chap,
+                )
+                removed_cnt += extra_rm
+                cited_positions = []
             return {
                 "aspect": asp,
                 "body": grounded_body,
@@ -450,7 +834,7 @@ class AspectSummarizer:
                 "removed": removed_cnt,
             }
 
-        sections_out = self.client.map_parallel(synthesize_aspect, list(enumerate(aspects)))
+        sections_out = self.client.map_parallel(synthesize_aspect, evidence_plan)
         final_blocks = [f"## {sec['aspect']}\n{sec['body']}" for sec in sections_out]
         final_summary = "\n\n".join(final_blocks).strip()
 

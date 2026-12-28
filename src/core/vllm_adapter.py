@@ -17,7 +17,7 @@ from src.core.config import BookSumV3Config
 from src.core.think_policy import canonical_stage_group, resolve_think_mode
 from src.core.think_protocol import (
     NEUTRAL_ANALYST_NOTE,
-    build_think_messages,
+    build_think_messages_with_docs,
     clean_special,
     count_units,
     detokenize,
@@ -227,6 +227,40 @@ class DualProtocolVLLMClient:
         self.transport = transport
         self._sem = threading.BoundedSemaphore(max(1, self.config.max_concurrency))
         self._log_lock = threading.Lock()
+        self._http_lock = threading.Lock()
+        self._http_client: Any = None
+
+    def _get_http_client(self) -> Any:
+        if self._http_client is not None:
+            return self._http_client
+        with self._http_lock:
+            if self._http_client is not None:
+                return self._http_client
+            try:
+                import httpx  # type: ignore
+
+                mc = max(1, int(self.config.max_concurrency))
+                limits = httpx.Limits(
+                    max_connections=mc * 2 + 8,
+                    max_keepalive_connections=mc + 4,
+                )
+                self._http_client = httpx.Client(
+                    timeout=httpx.Timeout(float(self.config.timeout_seconds), connect=15.0),
+                    limits=limits,
+                )
+            except ImportError:
+                self._http_client = False
+            return self._http_client
+
+    def close(self) -> None:
+        with self._http_lock:
+            client = self._http_client
+            self._http_client = None
+        if client and client is not False:
+            try:
+                client.close()
+            except Exception:
+                pass
 
     @staticmethod
     def _completions_url(server: str) -> str:
@@ -297,30 +331,60 @@ class DualProtocolVLLMClient:
             else:
                 encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.config.api_key}"}
+                http_client = self._get_http_client()
                 for attempt in range(max_retries + 1):
-                    req = urllib.request.Request(target_url, data=encoded, headers=headers, method="POST")
-                    try:
-                        with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as r:
-                            resp = json.loads(r.read().decode("utf-8"))
-                        break
-                    except urllib.error.HTTPError as e:
-                        detail = e.read().decode("utf-8", errors="replace")[:500]
-                        low = detail.lower()
-                        if e.code == 400 and any(k in low for k in ("context length", "maximum context", "max_model_len", "too long", "longer than")):
-                            raise ContextLengthError(f"Context length exceeded ({target_model}): {detail}") from e
-                        if e.code in retryable_codes and attempt < max_retries:
-                            delay = backoff_base * (2 ** attempt) + random.uniform(0.0, 0.25)
-                            time.sleep(delay)
-                            continue
-                        if 400 <= e.code < 500:
-                            raise RequestError(f"HTTP {e.code}: {detail}") from e
-                        raise
-                    except (urllib.error.URLError, ConnectionResetError, TimeoutError, OSError):
-                        if attempt < max_retries:
-                            delay = backoff_base * (2 ** attempt) + random.uniform(0.0, 0.25)
-                            time.sleep(delay)
-                            continue
-                        raise
+                    if http_client and http_client is not False:
+                        try:
+                            r = http_client.post(target_url, content=encoded, headers=headers)
+                            if r.status_code >= 400:
+                                detail = r.text[:500]
+                                low = detail.lower()
+                                if r.status_code == 400 and any(k in low for k in ("context length", "maximum context", "max_model_len", "too long", "longer than")):
+                                    raise ContextLengthError(f"Context length exceeded ({target_model}): {detail}")
+                                if r.status_code in retryable_codes and attempt < max_retries:
+                                    delay = backoff_base * (2 ** attempt) + random.uniform(0.0, 0.25)
+                                    time.sleep(delay)
+                                    continue
+                                if 400 <= r.status_code < 500:
+                                    raise RequestError(f"HTTP {r.status_code}: {detail}")
+                                raise RuntimeError(f"HTTP {r.status_code}: {detail}")
+                            resp = r.json()
+                            break
+                        except (ContextLengthError, RequestError):
+                            raise
+                        except Exception as exc:
+                            # Retry transient httpx/network/timeout errors while failing cleanly on unexpected errors
+                            exc_name = type(exc).__name__.lower()
+                            is_transient = any(k in exc_name for k in ("timeout", "connect", "protocol", "network", "readerror", "writeerror", "remote")) or isinstance(exc, (ConnectionResetError, TimeoutError, OSError))
+                            if is_transient and attempt < max_retries:
+                                delay = backoff_base * (2 ** attempt) + random.uniform(0.0, 0.25)
+                                time.sleep(delay)
+                                continue
+                            raise
+                    else:
+                        req = urllib.request.Request(target_url, data=encoded, headers=headers, method="POST")
+                        try:
+                            with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as r:
+                                resp = json.loads(r.read().decode("utf-8"))
+                            break
+                        except urllib.error.HTTPError as e:
+                            detail = e.read().decode("utf-8", errors="replace")[:500]
+                            low = detail.lower()
+                            if e.code == 400 and any(k in low for k in ("context length", "maximum context", "max_model_len", "too long", "longer than")):
+                                raise ContextLengthError(f"Context length exceeded ({target_model}): {detail}") from e
+                            if e.code in retryable_codes and attempt < max_retries:
+                                delay = backoff_base * (2 ** attempt) + random.uniform(0.0, 0.25)
+                                time.sleep(delay)
+                                continue
+                            if 400 <= e.code < 500:
+                                raise RequestError(f"HTTP {e.code}: {detail}") from e
+                            raise
+                        except (urllib.error.URLError, ConnectionResetError, TimeoutError, OSError):
+                            if attempt < max_retries:
+                                delay = backoff_base * (2 ** attempt) + random.uniform(0.0, 0.25)
+                                time.sleep(delay)
+                                continue
+                            raise
         finally:
             self._sem.release()
 
@@ -331,8 +395,16 @@ class DualProtocolVLLMClient:
         content = clean_special(msg.get("content") or "")
         raw = f"<think>\n{rc}\n</think>\n\n{content}" if rc else content
         usage = resp.get("usage") or {}
-        thinking_chars = len(rc) if rc else 0
-        answer_chars = len(content)
+        if rc:
+            thinking_chars = len(rc)
+            answer_chars = len(content)
+        elif "<think>" in content.lower():
+            parsed_tel = parse_think_output(content)
+            thinking_chars = len(parsed_tel.get("think") or "")
+            answer_chars = len(parsed_tel.get("summary") or "")
+        else:
+            thinking_chars = 0
+            answer_chars = len(content)
 
         if call_logs is not None:
             with self._log_lock:
@@ -379,7 +451,7 @@ class DualProtocolVLLMClient:
     ) -> dict[str, Any]:
         think_mode = resolve_think_mode(self.config, stage, is_structured=False)
         enable_think = think_mode in ("full", "lite")
-        messages, spec = build_think_messages(
+        messages, spec, docs = build_think_messages_with_docs(
             texts,
             request=request,
             style=style,
@@ -389,16 +461,30 @@ class DualProtocolVLLMClient:
             neutral_framing=neutral_framing,
             think_mode=think_mode,
         )
+        # Optional Hybrid 90/10 routing: escalate ONLY final synthesis stages when `synth_server` is configured
+        use_synth = bool(
+            self.config.synth_server
+            and stage.startswith(("mode2_l3_", "mode3_aspect_"))
+        )
         out = self.chat(
             messages,
             temperature=temperature,
             max_tokens=max_tokens,
             enable_thinking=enable_think,
             think_mode=think_mode,
+            server=self.config.synth_server if use_synth else None,
+            model=self.config.synth_model if use_synth else None,
             stage=stage,
             call_logs=call_logs,
         )
         parsed = parse_think_output(out["raw"])
+        # Resolve GRPO `[d0_sN]` IDs back to exact verbatim source sentences (Extract-S provenance)
+        sid_to_text: dict[str, str] = {}
+        for d in docs:
+            for s_obj in d.get("sentences") or []:
+                if s_obj.get("id") and s_obj.get("text"):
+                    sid_to_text[str(s_obj["id"])] = str(s_obj["text"]).strip()
+        evidence_sents = [sid_to_text[sid] for sid in (parsed["evidence_ids"] or []) if sid in sid_to_text]
         summary = clean_special(parsed["summary"])
         arts = find_artifacts(summary)
         if parsed.get("has_unclosed_think"):
@@ -413,6 +499,7 @@ class DualProtocolVLLMClient:
             "style": parsed["style"],
             "length_plan": parsed["length_plan"],
             "evidence_ids": parsed["evidence_ids"],
+            "evidence_sentences": evidence_sents,
             "has_plan": parsed["has_think"],
             "truncated": bool(out["truncated"] or parsed.get("has_unclosed_think")),
             "length_request": spec,

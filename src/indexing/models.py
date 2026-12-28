@@ -13,10 +13,10 @@ class IndexedChapter(BaseModel):
     section_role: Literal["front_matter", "body", "back_matter", "appendix"] = "body"
     page_start: int = 1
     page_end: int = 1
-    word_count: int = 0
-    est_tokens: int = 0
     char_start: int = 0
     char_end: int = 0
+    word_count: int = 0
+    est_tokens: int = 0
     chunk_ids: list[str] = Field(default_factory=list)
 
 
@@ -29,6 +29,8 @@ class IndexedChunk(BaseModel):
     section_role: Literal["front_matter", "body", "back_matter", "appendix"] = "body"
     page_start: int = 1
     page_end: int = 1
+    char_start: int = 0
+    char_end: int = 0
     word_count: int = 0
     est_tokens: int = 0
     contextual_header: str = ""
@@ -49,6 +51,7 @@ class BookMetadata(BaseModel):
     structure_type: Literal["chaptered", "flat"] = "flat"
     has_front_back_matter: bool = False
     toc_count: int = 0
+    is_thin_or_toc_only: bool = False
 
 
 class BookIndex(BaseModel):
@@ -80,3 +83,32 @@ class BookIndex(BaseModel):
 
     def chunks_for_chapter(self, chapter_id: int) -> list[IndexedChunk]:
         return [c for c in self.chunks if c.chapter_id == chapter_id]
+
+    def chunk_position_label(self, chunk: IndexedChunk) -> str:
+        """Compute truthful relative position across the whole book (`Đầu sách` / `Giữa sách` / `Cuối sách`).
+
+        Avoids the v3.7 bug where `chunk.chapter_id / len(body_chapters)` exceeded 1.0 whenever
+        front-matter chapters preceded body chapters.
+        """
+        ratio: float | None = None
+        if self.metadata.page_count > 1 and 1 <= chunk.page_start <= self.metadata.page_count:
+            span = max(0, chunk.page_end - chunk.page_start)
+            # Only use midpoint when chunk covers < 45% of book pages; otherwise `page_start` anchors opening chunks as `Đầu sách`!
+            if span < 0.45 * self.metadata.page_count:
+                mid_page = (float(chunk.page_start) + float(max(chunk.page_start, chunk.page_end))) / 2.0
+                ratio = (mid_page - 0.5) / float(self.metadata.page_count)
+            else:
+                ratio = (float(chunk.page_start) - 0.5) / float(self.metadata.page_count)
+        if ratio is None:
+            b_chunks = self.body_chunks or self.chunks
+            n_b = max(1, len(b_chunks))
+            try:
+                idx = next(i for i, c in enumerate(b_chunks) if c.chunk_id == chunk.chunk_id)
+                ratio = (idx + 0.5) / float(n_b)
+            except StopIteration:
+                ratio = (chunk.chunk_index_in_chapter + 0.5) / float(max(1, chunk.total_chunks_in_chapter))
+        if ratio <= 0.34:
+            return "Đầu sách"
+        if ratio <= 0.67:
+            return "Giữa sách"
+        return "Cuối sách"

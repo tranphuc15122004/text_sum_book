@@ -14,7 +14,13 @@ from typing import Any, Callable
 from src.core.config import BookSumV3Config
 from src.core.decider import BookSumDecider, split_check_sentences, support_sentences
 from src.core.think_protocol import parse_length_request
-from src.core.verifier import call_with_retry, trim_to_complete_sentence, verify_summary
+from src.core.verifier import (
+    call_with_retry,
+    strip_leaked_cjk,
+    trim_to_complete_sentence,
+    verify_and_reanchor_citations,
+    verify_summary,
+)
 from src.core.vllm_adapter import DualProtocolVLLMClient
 from src.indexing.bm25 import HybridRetriever, VietnameseBM25Index
 from src.indexing.models import BookIndex, IndexedChunk
@@ -32,6 +38,7 @@ _ABSTAIN_RE = re.compile(
 )
 _SCORE_RE = re.compile(r"SCORE\s*[:：]\s*([0-3])\b", re.I)
 _CHAP_CITE_RE = re.compile(r"(\[?\b(?:chương|phần|hồi|quyển|tập|chapter|part)\s+(\d+)\b[^\]]*\]?)", re.I)
+_LEADING_NUM_TITLE_RE = re.compile(r"^\s*(\d{1,2})\s*[.)]\s+\S")
 _PAGE_NUM_RE = re.compile(r"(?:\btr\.|\btrang\b|\bp\.)\s*(\d+)", re.I)
 _FOREIGN_NAME_RE = re.compile(r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b")
 _YEAR_RE = re.compile(r"\b(1[5-9]\d{2}|20\d{2})\b")
@@ -109,7 +116,9 @@ def _missing_distinctive_entities(query: str, book_index: BookIndex) -> list[str
     return missing
 
 
-def _chunk_position_label(ch: IndexedChunk, total_chapters: int) -> str:
+def _chunk_position_label(ch: IndexedChunk, total_chapters: int, book_index: BookIndex | None = None) -> str:
+    if book_index is not None:
+        return book_index.chunk_position_label(ch)
     if total_chapters <= 1:
         total_k = max(1, ch.total_chunks_in_chapter)
         if total_k <= 1:
@@ -130,10 +139,13 @@ def _chunk_citation_tag(
     include_pages: bool,
     is_flat: bool = False,
     total_chapters: int = 1,
+    book_index: BookIndex | None = None,
 ) -> str:
     """Return truthful citation label without calling `Lời nói đầu` or flat books `[Chương 1]`."""
     title_low = (ch.chapter_title or "").lower()
-    if ch.section_role == "front_matter" or any(
+    if is_flat and ch.section_role == "front_matter":
+        base = "Đầu sách"
+    elif ch.section_role == "front_matter" or any(
         k in title_low for k in ("lời nói đầu", "mục lục", "table of contents", "lời tựa", "lời giới thiệu")
     ):
         base = ch.chapter_title.split(":")[0].strip()[:40] or "Lời nói đầu"
@@ -144,10 +156,19 @@ def _chunk_citation_tag(
     ):
         base = ch.chapter_title.split(":")[0].strip()[:40] or "Phần cuối"
     elif is_flat:
-        base = _chunk_position_label(ch, total_chapters)
+        base = _chunk_position_label(ch, total_chapters, book_index=book_index)
     else:
         m_c = _CHAP_CITE_RE.search(ch.chapter_title or "")
-        base = f"Chương {m_c.group(2)}" if m_c else f"Chương {ch.chapter_id}"
+        m_l = _LEADING_NUM_TITLE_RE.match(ch.chapter_title or "")
+        if m_c:
+            base = f"Chương {m_c.group(2)}"
+        elif m_l:
+            base = f"Chương {m_l.group(1)}"
+        elif book_index is not None and ch.section_role == "body":
+            b_ords = {bc.chapter_id: i for i, bc in enumerate(book_index.body_chapters or book_index.chapters, 1)}
+            base = f"Chương {b_ords.get(ch.chapter_id, ch.chapter_id)}"
+        else:
+            base = f"Chương {ch.chapter_id}"
     return f"{base}, tr. {ch.page_start}" if include_pages else base
 
 
@@ -157,27 +178,51 @@ def _format_evidence_chunk(
     *,
     is_flat: bool = False,
     total_chapters: int = 1,
+    book_index: BookIndex | None = None,
+    query: str = "",
+    max_chars: int = 0,
 ) -> str:
-    loc = _chunk_citation_tag(ch, include_pages=include_pages, is_flat=is_flat, total_chapters=total_chapters)
-    return f"[{loc} — {ch.chapter_title}]\n{ch.text}"
+    loc = _chunk_citation_tag(ch, include_pages=include_pages, is_flat=is_flat, total_chapters=total_chapters, book_index=book_index)
+    body = _select_query_window(query, ch.text, max_chars=max_chars) if (query and max_chars > 0) else ch.text
+    if is_flat or re.match(r"^Phần\s+\d+$", (ch.chapter_title or "").strip(), re.I):
+        return f"[{loc}]\n{body}"
+    return f"[{loc} — {ch.chapter_title}]\n{body}"
 
 
 def _select_query_window(query: str, text: str, max_chars: int = 5500) -> str:
-    """Select query-centered evidence window instead of blindly slicing `text[:2500]`."""
+    """Select IDF/bigram/number-weighted query-centered evidence window without forcing sentence 0."""
     t = (text or "").strip()
     if len(t) <= max_chars:
         return t
     sents = split_check_sentences(t)
     if not sents:
         return t[:max_chars]
-    q_toks = set(tokenize_vi_search(query))
-    scored: list[tuple[int, int]] = []
-    for i, s in enumerate(sents):
-        s_toks = set(tokenize_vi_search(s))
-        overlap = len(q_toks & s_toks)
-        scored.append((overlap, i))
-    top_idxs = [i for ov, i in sorted(scored, key=lambda x: (-x[0], x[1])) if ov > 0][:12]
-    chosen: set[int] = {0}
+    import math
+    from collections import Counter
+
+    q_toks = tokenize_vi_search(query)
+    q_uni = {tok for tok in q_toks if not tok.startswith("ascii:") and "_" not in tok}
+    q_bi = {tok for tok in q_toks if "_" in tok}
+    q_nums = set(re.findall(r"\b\d{2,4}\b", query or ""))
+    df: Counter[str] = Counter()
+    sent_feats: list[tuple[set[str], set[str], set[str]]] = []
+    for s in sents:
+        st = tokenize_vi_search(s)
+        su = {tok for tok in st if not tok.startswith("ascii:") and "_" not in tok}
+        sb = {tok for tok in st if "_" in tok}
+        sn = set(re.findall(r"\b\d{2,4}\b", s))
+        sent_feats.append((su, sb, sn))
+        for tok in (su & q_uni):
+            df[tok] += 1
+    n_s = max(1, len(sents))
+    scored: list[tuple[float, int]] = []
+    for i, (su, sb, sn) in enumerate(sent_feats):
+        sc = sum(math.log(1.0 + n_s / (1.0 + df[tok])) for tok in (su & q_uni))
+        sc += 3.5 * len(sb & q_bi)
+        sc += 5.0 * len(sn & q_nums)
+        scored.append((sc, i))
+    top_idxs = [i for sc, i in sorted(scored, key=lambda x: (-x[0], x[1])) if sc > 0.0][:10]
+    chosen: set[int] = set() if top_idxs else {0}
     for i in top_idxs:
         chosen.update(j for j in (i - 1, i, i + 1) if 0 <= j < len(sents))
     out_parts: list[str] = []
@@ -199,6 +244,7 @@ def _pack_balanced_evidence(
     include_pages: bool,
     is_flat: bool,
     total_chapters: int,
+    book_index: BookIndex | None = None,
     max_chars: int = 7200,
 ) -> str:
     """Pack supporting evidence from EVERY chunk in `evidence_chunks` (never blind `ev_text[:4500]`)."""
@@ -208,7 +254,7 @@ def _pack_balanced_evidence(
     blocks: list[str] = []
     probe = f"{query} {answer}"
     for ch in evidence_chunks:
-        loc = _chunk_citation_tag(ch, include_pages=include_pages, is_flat=is_flat, total_chapters=total_chapters)
+        loc = _chunk_citation_tag(ch, include_pages=include_pages, is_flat=is_flat, total_chapters=total_chapters, book_index=book_index)
         if len(ch.text) <= per_chunk:
             snippet = ch.text
         else:
@@ -251,7 +297,11 @@ def _audit_query_citations(
         cited_chaps.add(num)
         return tok
 
-    cleaned = _CHAP_CITE_RE.sub(_repl, summary or "")
+    def _audit_citation_str(s: str) -> str:
+        # Remove angle-bracket hallucinated placeholder around citations like `[<Chương 3>]` -> `[Chương 3]`
+        return re.sub(r"\[<([^>\n]{1,40})>\]", r"[\1]", s or "")
+
+    cleaned = _CHAP_CITE_RE.sub(_repl, _audit_citation_str(summary))
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned).strip()
 
@@ -286,6 +336,27 @@ def _audit_query_citations(
     return cleaned, citations, removed
 
 
+_MULTI_HOP_QUERY_RE = re.compile(
+    r"\b(so\s+sánh|khác\s+nhau|từ\s+đầu\s+đến\s+cuối|quá\s+trình|những\s+nguyên\s+nhân|liên\s+hệ|biến\s+đổi|chuyển\s+biến|đối\s+chiếu)\b",
+    re.I,
+)
+
+
+def _decompose_multi_hop_query(query: str) -> list[str]:
+    """Deterministically split comparative/multi-hop Vietnamese queries into 2 focused sub-queries."""
+    q = (query or "").strip()
+    m_vs = re.search(r"(.{6,})\s+(?:và|với|so\s+với|khác\s+nhau\s+giữa)\s+(.{6,})", q, re.I)
+    if m_vs:
+        left = m_vs.group(1).strip(" ,.;:?")
+        right = m_vs.group(2).strip(" ,.;:?")
+        # Strip leading comparative framing from left
+        left_clean = re.sub(r"^(?:hãy\s+)?(?:so\s+sánh|đối\s+chiếu|phân\s+biệt|nêu\s+sự\s+khác\s+nhau\s+giữa)\s+", "", left, flags=re.I).strip()
+        if len(left_clean.split()) >= 2 and len(right.split()) >= 2:
+            return [left_clean, right]
+    # Generic head-to-tail split for process/evolution queries
+    return [f"{q} mở đầu bối cảnh nguyên nhân", f"{q} diễn biến kết quả thay đổi"]
+
+
 class QuerySummarizer:
     """Mode 4 (`query`) targeted retrieval, Agentic/Hybrid synthesis, and Abstention gate."""
 
@@ -312,8 +383,9 @@ class QuerySummarizer:
             out = self.client.generate_structured(
                 sys_p,
                 f"Truy vấn: {query}",
-                max_tokens=120,
+                max_tokens=256,
                 temperature=0.0,
+                neutral_framing=False,
                 stage="mode4_query_expand",
                 call_logs=call_logs,
             )
@@ -353,11 +425,104 @@ class QuerySummarizer:
                 q_str,
                 top_k=16,
                 chapter_cap=3,
-                allowed_roles={"body", "appendix"},
+                allowed_roles={"body", "appendix", "front_matter"},
             )
             for ch, sc in hits:
+                # Skip tiny pure-TOC/copyright front_matter chunks while keeping substantive prefaces (`Lời nói đầu`).
+                t_low_fm = (ch.chapter_title or "").lower()
+                if ch.section_role == "front_matter" and (
+                    ch.word_count < 30 or any(k in t_low_fm for k in ("mục lục", "table of contents", "bản quyền"))
+                ):
+                    continue
                 chunk_map[ch.chunk_id] = ch
                 score_by_cid[ch.chunk_id] = max(score_by_cid.get(ch.chunk_id, 0.0), sc * weight)
+
+        # Rare-anchor booster: 4-digit years, multi-word capitalized proper names, and rare content bigrams
+        # (fixes `10CauNoiVanNang` 2006 preface & `CanVuong` `Trần Kỳ Anh` / `cựu thần` retrieval misses!).
+        q_years = list(dict.fromkeys(re.findall(r"\b(?:1[5-9]\d{2}|20\d{2})\b", query or "")))
+        q_names = list(dict.fromkeys(m.group(0).strip() for m in re.finditer(
+            r"\b[A-ZÀÁẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬĐÈÉẺẼẸÊẾỀỂỄỆÌÍỈĨỊÒÓỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÙÚỦŨỤƯỨỪỬỮỰỲÝỶỸỴ]"
+            r"[a-zà-ỹđ]+(?:\s+[A-ZÀÁẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬĐÈÉẺẼẸÊẾỀỂỄỆÌÍỈĨỊÒÓỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÙÚỦŨỤƯỨỪỬỮỰỲÝỶỸỴ][a-zà-ỹđ]+)+\b",
+            query or "",
+        )))
+        q_raw_bi = [t for t in tokenize_vi_search(query) if "_" in t]
+        # Compute doc-frequency of query bigrams across book chunks to isolate rare discriminative bigrams (df <= 3)
+        chunk_low_cache = {c.chunk_id: c.text.lower() for c in book_index.chunks if c.word_count >= 10}
+        rare_phrases: list[str] = []
+        for bi in q_raw_bi[:24]:
+            phrase = bi.replace("_", " ")
+            hits_c = [cid for cid, txt_l in chunk_low_cache.items() if phrase in txt_l]
+            if 1 <= len(hits_c) <= 3:
+                rare_phrases.append(phrase)
+        for ch in book_index.chunks:
+            if ch.chunk_id not in chunk_low_cache:
+                continue
+            t_low_fm = (ch.chapter_title or "").lower()
+            if ch.section_role == "front_matter" and (
+                ch.word_count < 30 or any(k in t_low_fm for k in ("mục lục", "table of contents", "bản quyền"))
+            ):
+                continue
+            txt_l = chunk_low_cache[ch.chunk_id]
+            boost = 0.0
+            for yr in q_years:
+                if yr in txt_l:
+                    boost += 4.5
+            for nm in q_names:
+                if nm.lower() in txt_l:
+                    boost += 4.5
+            for rp in rare_phrases:
+                if rp in txt_l:
+                    boost += 4.0
+            if boost > 0.0:
+                chunk_map[ch.chunk_id] = ch
+                score_by_cid[ch.chunk_id] = score_by_cid.get(ch.chunk_id, 0.0) + boost
+
+        # Deterministic explicit chapter/position reference booster (`Chương 3`, `Phần 2`, `lời nói đầu`, `chương cuối`)
+        q_low = (query or "").lower()
+        q_title_toks = {
+            t for t in tokenize_vi_search(query)
+            if "_" not in t and not t.startswith("ascii:") and len(t) >= 2
+            and t not in {"chương", "phần", "hồi", "quyển", "tập", "chapter", "part", "sách", "nội", "dung", "chính", "tác", "giả"}
+        }
+        if len(q_title_toks) >= 2:
+            for ch in book_index.chunks:
+                ch_t_low = (ch.chapter_title or "").lower()
+                if ch.section_role == "front_matter" and any(k in ch_t_low for k in ("mục lục", "table of contents", "bản quyền")):
+                    continue
+                t_toks = {
+                    t for t in tokenize_vi_search(ch.chapter_title or "")
+                    if "_" not in t and not t.startswith("ascii:") and len(t) >= 2
+                    and t not in {"chương", "phần", "hồi", "quyển", "tập", "chapter", "part", "sách", "nội", "dung", "chính", "tác", "giả"}
+                }
+                if len(q_title_toks & t_toks) >= 2:
+                    chunk_map[ch.chunk_id] = ch
+                    score_by_cid[ch.chunk_id] = score_by_cid.get(ch.chunk_id, 0.0) + 6.0
+
+        boosted_cids: list[str] = []
+        target_chap_nums = [int(m.group(1)) for m in re.finditer(r"\b(?:chương|phần|hồi|quyển|chapter|part)\s+(\d+)\b", q_low)]
+        if target_chap_nums:
+            for ch in book_index.chunks:
+                t_low = (ch.chapter_title or "").lower()
+                m_t = re.search(r"\b(?:chương|phần|hồi|quyển|chapter|part)\s+(\d+)\b", t_low)
+                t_num = int(m_t.group(1)) if m_t else ch.chapter_id
+                if t_num in target_chap_nums and ch.chunk_id not in boosted_cids:
+                    chunk_map[ch.chunk_id] = ch
+                    score_by_cid[ch.chunk_id] = max(score_by_cid.get(ch.chunk_id, 0.0), 10.0)
+                    boosted_cids.append(ch.chunk_id)
+                    if len(boosted_cids) >= 6:
+                        break
+        if any(k in q_low for k in ("lời nói đầu", "mở đầu", "giới thiệu", "đầu sách")):
+            for ch in book_index.chunks[:2]:
+                if ch.chunk_id not in boosted_cids:
+                    chunk_map[ch.chunk_id] = ch
+                    score_by_cid[ch.chunk_id] = max(score_by_cid.get(ch.chunk_id, 0.0), 8.0)
+                    boosted_cids.append(ch.chunk_id)
+        if any(k in q_low for k in ("cuối sách", "chương cuối", "kết thúc", "kết luận")):
+            for ch in book_index.chunks[-2:]:
+                if ch.chunk_id not in boosted_cids:
+                    chunk_map[ch.chunk_id] = ch
+                    score_by_cid[ch.chunk_id] = max(score_by_cid.get(ch.chunk_id, 0.0), 8.0)
+                    boosted_cids.append(ch.chunk_id)
 
         ranked_ids = sorted(score_by_cid, key=lambda cid: -score_by_cid[cid])[:top_k]
         # Safety fallback (v3.6 Bug A): if body/appendix returned <3 hits (e.g. TOC/preface question
@@ -394,17 +559,18 @@ class QuerySummarizer:
         *,
         is_flat: bool = False,
         total_chapters: int = 1,
+        book_index: BookIndex | None = None,
     ) -> list[IndexedChunk]:
         def _score_one(pair: tuple[int, IndexedChunk]) -> tuple[IndexedChunk, int]:
             idx, ch = pair
-            label = _chunk_citation_tag(ch, include_pages=False, is_flat=is_flat, total_chapters=total_chapters)
+            label = _chunk_citation_tag(ch, include_pages=False, is_flat=is_flat, total_chapters=total_chapters, book_index=book_index)
             excerpt = _select_query_window(query, ch.text, max_chars=5500)
             sys_p = (
-                "Đánh giá xem [ĐOẠN SÁCH] có chứa bằng chứng trực tiếp để trả lời [CÂU HỎI] hay không.\n"
-                "Chấm điểm 0-3 (CẨN TRỌNG với câu hỏi bẫy có từ khóa giống nhưng khác đối tượng/chi tiết):\n"
+                "Đánh giá xem [ĐOẠN SÁCH] có chứa bằng chứng để trả lời [CÂU HỎI] hay không.\n"
+                "Chấm điểm 0-3 (CẨN TRỌNG với câu hỏi bẫy hỏi thực thể/số liệu/sự kiện KHÔNG có trong đoạn):\n"
                 "0 = hoàn toàn không liên quan\n"
-                "1 = chỉ nhắc lướt từ khóa hoặc cùng chủ đề chung, KHÔNG trả lời được đúng câu hỏi\n"
-                "2 = chứa dữ kiện trực tiếp trả lời một phần câu hỏi\n"
+                "1 = chỉ nhắc lướt từ khóa hoặc lệch đối tượng, KHÔNG góp dữ kiện cho câu hỏi\n"
+                "2 = chứa dữ kiện trực tiếp trả lời một phần câu hỏi hoặc đóng góp vào câu hỏi tổng hợp nhiều phần\n"
                 "3 = chứa bằng chứng rõ ràng, trả lời trực tiếp trọng tâm câu hỏi\n"
                 "Dòng đầu BẮT BUỘC ghi đúng định dạng `SCORE: <0|1|2|3>`."
             )
@@ -412,8 +578,9 @@ class QuerySummarizer:
             out = self.client.generate_structured(
                 sys_p,
                 user_p,
-                max_tokens=96,
+                max_tokens=384,
                 temperature=0.0,
+                neutral_framing=False,
                 stage=f"mode4_rel_{idx + 1}",
                 call_logs=call_logs,
             )
@@ -427,8 +594,69 @@ class QuerySummarizer:
             return ch, sc
 
         rel_cap = max(1, min(16, int(self.config.mode4_rel_top_k)))
-        scored = self.client.map_parallel(_score_one, list(enumerate(candidates[:rel_cap])))
+        pool = candidates[:rel_cap]
+        batch_sz = max(1, int(getattr(self.config, "mode4_listwise_batch_size", 4) or 4))
+
+        if batch_sz > 1 and len(pool) > 1:
+            batches = [
+                (bi, pool[start : start + batch_sz], start)
+                for bi, start in enumerate(range(0, len(pool), batch_sz))
+            ]
+
+            def _score_batch(binfo: tuple[int, list[IndexedChunk], int]) -> list[tuple[int, IndexedChunk, int | None]]:
+                bi, items, offset = binfo
+                per_excerpt_chars = max(900, min(2200, int(6800 / len(items))))
+                blocks = []
+                for local_i, ch in enumerate(items, 1):
+                    label = _chunk_citation_tag(ch, include_pages=False, is_flat=is_flat, total_chapters=total_chapters, book_index=book_index)
+                    ex = _select_query_window(query, ch.text, max_chars=per_excerpt_chars)
+                    blocks.append(f"### Đoạn {local_i} ({label})\n{ex}")
+                sys_p = (
+                    "Chấm điểm mức độ chứa bằng chứng cho [CÂU HỎI] trên TỪNG đoạn dưới đây (0-3):\n"
+                    "0 = không liên quan | 1 = chỉ nhắc lướt/lệch đối tượng | 2 = trả lời một phần hoặc góp ý cho câu hỏi tổng hợp | 3 = trả lời trực tiếp trọng tâm.\n"
+                    "CHỈ trả về đúng từng dòng định dạng `1: <0|1|2|3>`, `2: <0|1|2|3>`, ... không thêm giải thích."
+                )
+                usr_p = f"[CÂU HỎI]\n{query}\n\n" + "\n\n".join(blocks)
+                out = self.client.generate_structured(
+                    sys_p,
+                    usr_p,
+                    max_tokens=512,
+                    temperature=0.0,
+                    neutral_framing=False,
+                    stage=f"mode4_rel_batch_{bi + 1}",
+                    call_logs=call_logs,
+                )
+                parsed: dict[int, int] = {}
+                for ln in (out.get("text") or "").splitlines():
+                    m_ln = re.match(r"^\s*(?:đoạn\s*)?(\d+)\s*[:：\-]\s*(?:score\s*[:：]\s*)?([0-3])\b", ln.strip(), re.I)
+                    if m_ln:
+                        parsed[int(m_ln.group(1))] = int(m_ln.group(2))
+                return [(offset + li - 1, items[li - 1], parsed.get(li)) for li in range(1, len(items) + 1)]
+
+            batch_outs = self.client.map_parallel(_score_batch, batches)
+            scored_map: dict[int, tuple[IndexedChunk, int]] = {}
+            missing_pairs: list[tuple[int, IndexedChunk]] = []
+            for bres in batch_outs:
+                for g_idx, ch, sc in bres:
+                    if sc is None:
+                        missing_pairs.append((g_idx, ch))
+                    else:
+                        scored_map[g_idx] = (ch, sc)
+            if missing_pairs:
+                fb_outs = self.client.map_parallel(_score_one, missing_pairs)
+                for (g_idx, _), pair_res in zip(missing_pairs, fb_outs):
+                    scored_map[g_idx] = pair_res
+            scored = [scored_map[i] for i in range(len(pool)) if i in scored_map]
+        else:
+            scored = self.client.map_parallel(_score_one, list(enumerate(pool)))
+
         kept = [(ch, sc) for ch, sc in scored if sc >= 2]
+        if not kept:
+            # Soft-relevance rescue: broad cross-book synthesis questions often get score=1 on multiple
+            # relevant chapters before synthesis decides grounded vs INSUFFICIENT_EVIDENCE.
+            soft = [(ch, sc) for ch, sc in scored if sc == 1]
+            if len(soft) >= 2:
+                kept = soft[:6]
         kept.sort(key=lambda pair: -pair[1])
         return [ch for ch, _ in kept]
 
@@ -439,12 +667,17 @@ class QuerySummarizer:
         *,
         query: str,
         use_agent: bool | None = None,
-        target_words: int = 350,
+        target_words: int | None = None,
         index_cache_hit: bool = False,
     ) -> ModeResult:
         t0 = time.perf_counter()
         call_logs: list[dict[str, Any]] = []
         meta = book_index.metadata
+        eff_target_words = int(
+            target_words
+            if target_words is not None
+            else (getattr(self.config, "mode4_default_target_words", 150) or 150)
+        )
 
         if not (query or "").strip():
             return ModeResult(
@@ -479,6 +712,20 @@ class QuerySummarizer:
                 )
 
         candidates = self._retrieve_candidates(query, book_index, bm25_index, call_logs, top_k=24)
+        # Conditional 2-Hop Query Decomposition: trigger ONLY when query is comparative/multi-hop
+        # AND initial retrieval hits < 2 chapters/zones.
+        if candidates and _MULTI_HOP_QUERY_RE.search(query or ""):
+            distinct_chaps = {c.chapter_id for c in candidates[:8]}
+            distinct_zones = {book_index.chunk_position_label(c) for c in candidates[:8]}
+            if len(distinct_chaps) < 2 and len(distinct_zones) < 2:
+                seen_cids = {c.chunk_id for c in candidates}
+                for sub_q in _decompose_multi_hop_query(query):
+                    sub_hits = self._retrieve_candidates(sub_q, book_index, bm25_index, call_logs, top_k=12)
+                    for sh in sub_hits:
+                        if sh.chunk_id not in seen_cids:
+                            candidates.append(sh)
+                            seen_cids.add(sh.chunk_id)
+                candidates = candidates[:28]
         if not candidates:
             return ModeResult(
                 mode="query",
@@ -545,39 +792,74 @@ class QuerySummarizer:
                 call_logs,
                 is_flat=is_flat_book,
                 total_chapters=total_chapters_n,
+                book_index=book_index,
             )
             if not relevant:
-                return ModeResult(
-                    mode="query",
-                    summary=ABSTENTION_MESSAGE,
-                    status_code="INSUFFICIENT_EVIDENCE",
-                    book_id=meta.book_id,
-                    book_sha256=meta.content_sha256,
-                    genre=meta.genre,
-                    route="hybrid_think_abstain",
-                    index_cache_hit=index_cache_hit,
-                    call_logs=call_logs,
-                    latency_s=round(time.perf_counter() - t0, 3),
-                    metadata={"n_candidates": len(candidates), "n_relevant": 0, "n_llm_calls": len(call_logs)},
-                )
+                if (
+                    not missing_ents
+                    and len(candidates) >= 3
+                    and re.search(
+                        r"\b(tổng hợp|so sánh|động cơ|trở ngại|mối liên hệ|vai trò|tổng quan)\b",
+                        query or "",
+                        re.I,
+                    )
+                ):
+                    relevant = candidates[:4]
+                else:
+                    return ModeResult(
+                        mode="query",
+                        summary=ABSTENTION_MESSAGE,
+                        status_code="INSUFFICIENT_EVIDENCE",
+                        book_id=meta.book_id,
+                        book_sha256=meta.content_sha256,
+                        genre=meta.genre,
+                        route="hybrid_think_abstain",
+                        index_cache_hit=index_cache_hit,
+                        call_logs=call_logs,
+                        latency_s=round(time.perf_counter() - t0, 3),
+                        metadata={"n_candidates": len(candidates), "n_relevant": 0, "n_llm_calls": len(call_logs)},
+                    )
 
-            used_evidence = relevant[:8]
+            # Focus on top 5 highest-scoring relevant chunks with query-centered windows to slash noise!
+            used_evidence = relevant[:5]
+            max_synth_ev_chars = min(9000, max(4000, int((int(self.config.max_model_len) - 1800) * 2.1)))
+            per_ev_chars = max(900, min(2200, int(max_synth_ev_chars / max(1, len(used_evidence)))))
             ev_text = "\n\n".join(
-                _format_evidence_chunk(c, include_pages=include_pages, is_flat=is_flat_book, total_chapters=total_chapters_n)
+                _format_evidence_chunk(
+                    c,
+                    include_pages=include_pages,
+                    is_flat=is_flat_book,
+                    total_chapters=total_chapters_n,
+                    book_index=book_index,
+                    query=query,
+                    max_chars=per_ev_chars,
+                )
                 for c in used_evidence
             )
-            cite_hint = "[<Nhãn nguồn>, tr. Y]" if include_pages else "[<Nhãn nguồn>]"
+            # Cap Vietnamese dense chunks conservatively by `max_model_len` (word ratio ~1.5-2.0 tok/word)
+            max_synth_ev_words = max(800, int((int(self.config.max_model_len) - 2000) * 0.45))
+            if len(ev_text.split()) > max_synth_ev_words:
+                ev_text = " ".join(ev_text.split()[:max_synth_ev_words])
+            ev_tags = list(dict.fromkeys(
+                _chunk_citation_tag(c, include_pages=include_pages, is_flat=is_flat_book, total_chapters=total_chapters_n, book_index=book_index)
+                for c in used_evidence
+            ))
+            tags_str = ", ".join(f"[{t}]" for t in ev_tags[:6])
+            concise_w = min(eff_target_words, 160)
             synth_req = (
-                f"Chỉ dựa tuyệt đối vào các trích đoạn được cung cấp, trả lời trực tiếp câu hỏi: '{query}'. "
-                f"Loại bỏ nội dung ngoài lề, trích dẫn rõ {cite_hint} theo đúng nhãn nguồn, khoảng {target_words} từ. "
-                "Nếu bằng chứng không đủ để trả lời, chỉ ghi INSUFFICIENT_EVIDENCE."
+                f"Chỉ dựa tuyệt đối vào các trích đoạn được cung cấp, trả lời TRỰC TIẾP câu hỏi: '{query}'.\n"
+                f"- Câu ĐẦU TIÊN phải trả lời thẳng trọng tâm câu hỏi.\n"
+                f"- CHỈ giữ dữ kiện phục vụ trực tiếp câu hỏi; TUYỆT ĐỐI KHÔNG tóm tắt lan man nội dung ngoài lề.\n"
+                f"- Giữ chính xác tuyệt đối tên nhân vật, đối tượng và mốc thời gian như trong trích đoạn (KHÔNG tự suy đoán hoặc đổi tên nhân vật/đối thủ).\n"
+                f"- Cuối MỖI ý chứa dữ kiện, BẮT BUỘC gắn đúng nhãn nguồn ({tags_str}) lấy từ CHÍNH đoạn trích chứa thông tin đó.\n"
+                f"- Độ dài súc tích khoảng 90–{concise_w} từ. Nếu bằng chứng hoàn toàn không đủ để trả lời, chỉ ghi INSUFFICIENT_EVIDENCE."
             )
             out, _ = call_with_retry(
                 lambda temp, mtoks: self.client.summarize_think(
                     [ev_text],
                     request=synth_req,
                     style="sach",
-                    length_text=f"khoảng {target_words} từ",
+                    length_text=f"khoảng {concise_w} từ",
                     temperature=temp,
                     max_tokens=mtoks,
                     stage="mode4_synthesis",
@@ -592,8 +874,8 @@ class QuerySummarizer:
                     max_unsupported=6,
                 ),
                 base_temperature=self.config.temperature,
-                base_max_tokens=min(self.config.max_output_tokens, 1536),
-                max_tokens_cap=min(self.config.max_output_tokens, 2304),
+                base_max_tokens=min(self.config.max_output_tokens, 1280),
+                max_tokens_cap=min(self.config.max_output_tokens, 2048),
                 max_attempts=2,
             )
             raw_answer = trim_to_complete_sentence((out.get("summary") or "").strip())
@@ -612,7 +894,7 @@ class QuerySummarizer:
                     metadata={"n_candidates": len(candidates), "n_relevant": len(used_evidence), "n_llm_calls": len(call_logs)},
                 )
 
-            # Selective System One sentence-level entailment gate (1 batched call when configured).
+            # 2-Tier Surgical System One Decider Gate (prevents 1 noisy sentence from killing a whole valid answer).
             if (
                 self.decider is not None
                 and self.decider.enabled
@@ -624,27 +906,108 @@ class QuerySummarizer:
                     default_source="\n\n".join(c.text for c in used_evidence),
                     threshold=self.config.decider_faithful_threshold,
                 )
-                if d_res is not None and d_res["min"] < self.config.decider_faithful_threshold:
-                    return ModeResult(
-                        mode="query",
-                        summary=ABSTENTION_MESSAGE,
-                        status_code="INSUFFICIENT_EVIDENCE",
-                        book_id=meta.book_id,
-                        book_sha256=meta.content_sha256,
-                        genre=meta.genre,
-                        route="decider_abstain",
-                        index_cache_hit=index_cache_hit,
-                        call_logs=call_logs,
-                        latency_s=round(time.perf_counter() - t0, 3),
-                        metadata={
-                            "n_candidates": len(candidates),
-                            "n_relevant": len(used_evidence),
-                            "decider": d_res,
-                            "n_llm_calls": len(call_logs),
-                        },
+                if d_res is not None and d_res.get("low"):
+                    n_checked = max(1, int(d_res.get("n") or 1))
+                    n_low = len(d_res["low"])
+                    mean_p = float(d_res.get("mean", 1.0))
+                    low_ratio = n_low / n_checked
+                    hard_abstain = (
+                        mean_p < float(self.config.decider_mode4_mean_threshold)
+                        or (low_ratio >= float(self.config.decider_mode4_low_ratio_threshold) and mean_p < 0.55)
                     )
+                    if hard_abstain:
+                        return ModeResult(
+                            mode="query",
+                            summary=ABSTENTION_MESSAGE,
+                            status_code="INSUFFICIENT_EVIDENCE",
+                            book_id=meta.book_id,
+                            book_sha256=meta.content_sha256,
+                            genre=meta.genre,
+                            route="decider_abstain",
+                            index_cache_hit=index_cache_hit,
+                            call_logs=call_logs,
+                            latency_s=round(time.perf_counter() - t0, 3),
+                            metadata={
+                                "n_candidates": len(candidates),
+                                "n_relevant": len(used_evidence),
+                                "decider": d_res,
+                                "n_llm_calls": len(call_logs),
+                            },
+                        )
+                    # Tier 2: 1-pass surgical repair of ONLY flagged sentences that have non-empty supporting source
+                    bad_claims = {re.sub(r"\s+", " ", (x.get("sentence") or "").strip().lower()) for x in d_res["low"]}
+                    repaired_ok = False
+                    if any(x.get("support") for x in d_res["low"]):
+                        flagged_lines = "\n".join(
+                            f"- CÂU: {x.get('sentence', '')} (p={x.get('p_true', 0)})\n  NGUỒN GỐC: {' | '.join(x.get('support') or [])[:450]}"
+                            for x in d_res["low"][:5]
+                        )
+                        rep_sys = (
+                            "Bạn là biên tập viên kiểm chứng sự thật. CHỈ sửa lại (hoặc xóa nếu không có trong nguồn) các câu bị đánh dấu "
+                            "cho trung thực tuyệt đối với NGUỒN GỐC; giữ nguyên các câu còn lại và nhãn `[...]`. CHỈ trả về câu trả lời đã sửa."
+                        )
+                        rep_usr = f"[CÂU HỎI]\n{query}\n\n[CÂU TRẢ LỜI HIỆN TẠI]\n{raw_answer}\n\n[CÂU CẦN SỬA & NGUỒN GỐC]\n{flagged_lines}"
+                        try:
+                            rep_out = self.client.generate_structured(
+                                rep_sys,
+                                rep_usr,
+                                max_tokens=768,
+                                temperature=0.0,
+                                neutral_framing=False,
+                                stage="mode4_decider_repair",
+                                call_logs=call_logs,
+                            )
+                            cand_rep = trim_to_complete_sentence((rep_out.get("text") or "").strip())
+                            cand_norm = re.sub(r"\s+", " ", cand_rep.lower())
+                            still_has_bad = any(bc and bc in cand_norm for bc in bad_claims)
+                            if cand_rep and not _is_abstention_text(cand_rep) and len(cand_rep.split()) >= 20 and not still_has_bad:
+                                raw_answer = cand_rep
+                                repaired_ok = True
+                        except Exception:
+                            repaired_ok = False
+                    if not repaired_ok:
+                        # Fallback surgical pruning: drop only flagged sentences when remaining answer stays coherent (>=20 words)
+                        kept_paras: list[str] = []
+                        for para in raw_answer.splitlines():
+                            p_s = para.strip()
+                            if not p_s:
+                                kept_paras.append("")
+                                continue
+                            p_sents = split_check_sentences(p_s)
+                            if not p_sents:
+                                kept_paras.append(p_s)
+                                continue
+                            kept_s = [
+                                s for s in p_sents
+                                if re.sub(r"\s+", " ", s.strip().lower()) not in bad_claims
+                            ]
+                            if kept_s:
+                                kept_paras.append(" ".join(kept_s))
+                        pruned = re.sub(r"\n{3,}", "\n\n", "\n".join(kept_paras)).strip()
+                        if len(pruned.split()) >= 20:
+                            raw_answer = pruned
+                        elif mean_p < 0.50:
+                            return ModeResult(
+                                mode="query",
+                                summary=ABSTENTION_MESSAGE,
+                                status_code="INSUFFICIENT_EVIDENCE",
+                                book_id=meta.book_id,
+                                book_sha256=meta.content_sha256,
+                                genre=meta.genre,
+                                route="decider_abstain",
+                                index_cache_hit=index_cache_hit,
+                                call_logs=call_logs,
+                                latency_s=round(time.perf_counter() - t0, 3),
+                                metadata={
+                                    "n_candidates": len(candidates),
+                                    "n_relevant": len(used_evidence),
+                                    "decider": d_res,
+                                    "n_llm_calls": len(call_logs),
+                                },
+                            )
 
-            # Binary Grounding Gate: balanced packing across ALL `used_evidence` chunks (never blind `ev_text[:4500]`).
+            # Binary Grounding Gate: balanced packing across ALL `used_evidence` chunks (context-safe on 8K & 32K).
+            max_grd_chars = min(7200, max(2800, int((int(self.config.max_model_len) - 1800) * 1.4)))
             packed_ev = _pack_balanced_evidence(
                 query,
                 raw_answer,
@@ -652,7 +1015,8 @@ class QuerySummarizer:
                 include_pages=include_pages,
                 is_flat=is_flat_book,
                 total_chapters=total_chapters_n,
-                max_chars=7200,
+                book_index=book_index,
+                max_chars=max_grd_chars,
             )
             hint_note = (
                 f"\nLƯU Ý: Thực thể/năm chưa thấy khớp chính xác trong sách: {', '.join(missing_ents)}."
@@ -660,23 +1024,29 @@ class QuerySummarizer:
                 else ""
             )
             grd_sys = (
-                "Bạn là kiểm duyệt viên chống bịa đặt. Trước hết hãy tìm đúng câu trong [BẰNG CHỨNG] trả lời trực tiếp [CÂU HỎI].\n"
-                "Dòng 1: trích ngắn bằng chứng trực tiếp (hoặc ghi 'KHÔNG CÓ').\n"
-                "Dòng 2: nếu bằng chứng KHÔNG trả lời trực tiếp hoặc [CÂU TRẢ LỜI] suy diễn ngoài sách, ghi `INSUFFICIENT_EVIDENCE`; "
-                "nếu được chứng minh trực tiếp rõ ràng, ghi `SUPPORTED`."
+                "Bạn là kiểm duyệt viên chống bịa đặt. Trước hết tìm câu/dữ kiện trong [BẰNG CHỨNG] hỗ trợ [CÂU TRẢ LỜI].\n"
+                "Dòng 1: trích ngắn bằng chứng phù hợp (hoặc ghi 'KHÔNG CÓ').\n"
+                "Dòng 2: BẮT BUỘC ghi `VERDICT: SUPPORTED` nếu các ý chính của [CÂU TRẢ LỜI] bám sát [BẰNG CHỨNG] và trả lời hợp lý câu hỏi "
+                "(kể cả câu hỏi tổng hợp nhiều phần), hoặc `VERDICT: INSUFFICIENT_EVIDENCE` CHỈ khi thực thể/sự kiện/số liệu được hỏi hoàn toàn không có "
+                "trong [BẰNG CHỨNG] hoặc [CÂU TRẢ LỜI] bịa đặt ngoài sách."
             )
             grd_usr = f"[CÂU HỎI]\n{query}{hint_note}\n\n[CÂU TRẢ LỜI]\n{raw_answer}\n\n[BẰNG CHỨNG]\n{packed_ev}"
             grd_out = self.client.generate_structured(
                 grd_sys,
                 grd_usr,
-                max_tokens=128,
+                max_tokens=512,
                 temperature=0.0,
+                neutral_framing=False,
                 stage="mode4_grounding_gate",
                 call_logs=call_logs,
             )
             grd_lines = [ln.strip().upper() for ln in (grd_out.get("text") or "").splitlines() if ln.strip()]
-            grd_verdict = grd_lines[-1] if grd_lines else ""
-            if any(ln.startswith("INSUFFICIENT_EVIDENCE") for ln in grd_lines) or grd_verdict.startswith("INSUFFICIENT"):
+            verdict_line = next((ln for ln in reversed(grd_lines) if "VERDICT" in ln), grd_lines[-1] if grd_lines else "")
+            if (
+                re.search(r"VERDICT\s*[:：]\s*INSUFFICIENT", verdict_line)
+                or any(ln.startswith("INSUFFICIENT_EVIDENCE") for ln in grd_lines)
+                or verdict_line.startswith("INSUFFICIENT")
+            ):
                 return ModeResult(
                     mode="query",
                     summary=ABSTENTION_MESSAGE,
@@ -691,8 +1061,32 @@ class QuerySummarizer:
                     metadata={"n_candidates": len(candidates), "n_relevant": len(used_evidence), "n_llm_calls": len(call_logs)},
                 )
 
-        grounded_summary, citations, removed_cites = _audit_query_citations(
+        ev_joined = "\n\n".join(c.text for c in used_evidence)
+        raw_answer = strip_leaked_cjk(raw_answer, ev_joined)
+        # Strip hallucinated angle-bracket tags `[<Chương 3>]` -> `[Chương 3]` before re-anchoring
+        raw_answer = re.sub(r"\[<([^>\n]{1,40})>\]", r"[\1]", raw_answer)
+        q_ev_map: dict[str, str] = {}
+        q_tags: list[str] = []
+        for c in used_evidence:
+            t_lbl = _chunk_citation_tag(
+                c,
+                include_pages=include_pages,
+                is_flat=is_flat_book,
+                total_chapters=total_chapters_n,
+                book_index=book_index,
+            )
+            if t_lbl not in q_tags:
+                q_tags.append(t_lbl)
+            q_ev_map[t_lbl] = (q_ev_map.get(t_lbl, "") + " " + _select_query_window(query, c.text, max_chars=2200)).strip()
+        reanchored_ans, _ = verify_and_reanchor_citations(
             raw_answer,
+            q_ev_map,
+            allowed_tags=q_tags,
+            min_inline_hits=2,
+            allow_fallback_footer=True,
+        )
+        grounded_summary, citations, removed_cites = _audit_query_citations(
+            reanchored_ans,
             used_evidence,
             include_pages=include_pages,
             page_count=meta.page_count,
@@ -701,11 +1095,11 @@ class QuerySummarizer:
         )
         ver = verify_summary(
             grounded_summary,
-            "\n\n".join(c.text for c in used_evidence),
+            ev_joined,
             mode="query",
             toc_headings=book_index.toc_headings,
             page_count=meta.page_count if include_pages else None,
-            length_spec=parse_length_request(f"khoảng {target_words} từ"),
+            length_spec=parse_length_request(f"khoảng {eff_target_words} từ"),
             max_unsupported=6,
         )
         return ModeResult(
@@ -717,7 +1111,7 @@ class QuerySummarizer:
             genre=meta.genre,
             route=route,
             index_cache_hit=index_cache_hit,
-            target_words=target_words,
+            target_words=eff_target_words,
             citations=citations,
             verification={"passed": ver.passed, "failed_checks": ver.failed_checks, "details": ver.details},
             call_logs=call_logs,

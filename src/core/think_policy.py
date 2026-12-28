@@ -144,6 +144,20 @@ THINK_POLICY_PRESETS: dict[str, dict[str, str]] = {
         "mode3_aspect": "lite",
         "mode4_synthesis": "full",
     },
+    # BookSum v3.8 Balanced Production Preset: fast off_clean intermediate steps with retry escalation,
+    # concise lite reasoning on primary synthesis, and full reasoning on high-stakes Mode 4 QA.
+    "v38_balanced": {
+        "mode1_gen": "lite",
+        "mode2_fast_path": "lite",
+        "mode2_l1_map": "escalate",
+        "mode2_l2_reduce": "escalate",
+        "mode2_l3_cap": "off_clean",
+        "mode2_l3_synthesis": "lite",
+        "mode2_conclusion_align": "off_clean",
+        "mode2_decider_fix": "off_clean",
+        "mode3_aspect": "lite",
+        "mode4_synthesis": "full",
+    },
 }
 
 

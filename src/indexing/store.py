@@ -6,7 +6,9 @@ import json
 import os
 import tempfile
 import threading
+from collections import OrderedDict
 from pathlib import Path
+from typing import Any
 
 from src.indexing.bm25 import VietnameseBM25Index
 from src.indexing.indexer import BookIndexer
@@ -35,11 +37,48 @@ def _atomic_write_text(path: Path, content: str) -> None:
 class BookIndexStore:
     """Caches parsed `BookIndex`, full-corpus `VietnameseBM25Index`, and per-model L1 notes by `sha256`."""
 
-    def __init__(self, cache_dir: Path | str = Path("data/book_index")) -> None:
+    def __init__(self, cache_dir: Path | str = Path("data/book_index"), max_memory_entries: int = 32) -> None:
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._locks_guard = threading.Lock()
         self._entry_locks: dict[str, threading.Lock] = {}
+        self._max_memory_entries = max(0, int(max_memory_entries))
+        self._mem_lock = threading.Lock()
+        self._mem_lru: OrderedDict[str, tuple[BookIndex, VietnameseBM25Index]] = OrderedDict()
+        self._mem_hits = 0
+        self._mem_misses = 0
+
+    def cache_stats(self) -> dict[str, Any]:
+        with self._mem_lock:
+            return {
+                "lru_entries": len(self._mem_lru),
+                "lru_capacity": self._max_memory_entries,
+                "lru_hits": self._mem_hits,
+                "lru_misses": self._mem_misses,
+            }
+
+    def get_cached_memory(self, sha256: str) -> tuple[BookIndex, VietnameseBM25Index] | None:
+        if self._max_memory_entries <= 0:
+            return None
+        key = sha256[:16]
+        with self._mem_lock:
+            hit = self._mem_lru.get(key)
+            if hit is not None:
+                self._mem_lru.move_to_end(key)
+                self._mem_hits += 1
+                return hit
+            self._mem_misses += 1
+            return None
+
+    def put_cached_memory(self, sha256: str, book_index: BookIndex, bm25: VietnameseBM25Index) -> None:
+        if self._max_memory_entries <= 0:
+            return
+        key = sha256[:16]
+        with self._mem_lock:
+            self._mem_lru[key] = (book_index, bm25)
+            self._mem_lru.move_to_end(key)
+            while len(self._mem_lru) > self._max_memory_entries:
+                self._mem_lru.popitem(last=False)
 
     def _entry_dir(self, content_sha256: str) -> Path:
         return self.cache_dir / content_sha256[:16]
@@ -90,11 +129,16 @@ class BookIndexStore:
         bm25_file = entry_dir / "bm25.json"
 
         with self._lock_for(sha[:16]):
+            if not force_rebuild:
+                mem_hit = self.get_cached_memory(sha)
+                if mem_hit is not None:
+                    return mem_hit[0], mem_hit[1], True
             if not force_rebuild and idx_file.exists() and bm25_file.exists():
                 try:
                     book_index = BookIndex.model_validate_json(idx_file.read_text(encoding="utf-8"))
                     if book_index.schema_version >= CURRENT_SCHEMA_VERSION:
                         bm25 = VietnameseBM25Index.from_dict(json.loads(bm25_file.read_text(encoding="utf-8")))
+                        self.put_cached_memory(sha, book_index, bm25)
                         return book_index, bm25, True
                 except (ValueError, KeyError, OSError):
                     pass
@@ -120,7 +164,9 @@ class BookIndexStore:
             if content_dir != entry_dir:
                 _atomic_write_text(content_dir / "index.json", idx_json)
                 _atomic_write_text(content_dir / "bm25.json", bm25_json)
+                self.put_cached_memory(book_index.metadata.content_sha256, book_index, bm25)
 
+            self.put_cached_memory(sha, book_index, bm25)
             return book_index, bm25, False
 
     def load_l1_cache(self, content_sha256: str, model_key: str) -> dict[str, str]:

@@ -1,4 +1,4 @@
-# BookSum v3.7 Local Dev / Smoke Configuration (Tesla T4 16GB)
+# BookSum v3.8 Local Dev / Verification Configuration (Tesla T4 16GB)
 think_server: "http://127.0.0.1:18001"
 think_model: "Qwen/Qwen3-4B"
 agent_server: null
@@ -7,7 +7,7 @@ api_key: "EMPTY"
 
 max_model_len: 8192
 max_concurrency: 1
-fast_path_max_tokens: 4000
+fast_path_max_tokens: 4500
 chunk_max_words: 1100
 max_output_tokens: 1024
 enable_thinking: false
@@ -21,11 +21,18 @@ index_cache_dir: "data/book_index"
 
 decider_url: null
 decider_mode4_enabled: false
-mode4_rel_top_k: 8
+decider_mode4_mean_threshold: 0.45
+decider_mode4_low_ratio_threshold: 0.60
+mode4_rel_top_k: 6
+mode4_listwise_batch_size: 3
+mode2_coalesce_max_words: 1800
+lru_cache_size: 16
 
 dense_mode: "off"
 decider_mode: "off"
 entity_guard_mode: "strict_exact"
 http_max_retries: 2
 http_backoff_base_s: 0.5
-cache_version: "v3.7"
+cache_version: "v3.8-t4"
+think_policy: "A1_all_off_clean"
+lite_think_max_tokens: 160

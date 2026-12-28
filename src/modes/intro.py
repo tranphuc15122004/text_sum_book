@@ -17,6 +17,7 @@ from src.core.verifier import (
     calibrate_length_target,
     call_with_retry,
     detect_boilerplate,
+    strip_leaked_cjk,
     trim_to_complete_sentence,
     verify_summary,
 )
@@ -36,6 +37,26 @@ _GENERIC_SPOILER_STOP = {
     "ông", "bà", "anh", "cô", "chị", "em", "nó", "họ", "mình", "cho", "với", "nhưng", "khi", "nếu", "được", "không",
     "một", "hai", "này", "đó", "của", "trong", "ngoài", "trên", "dưới", "cùng", "đã", "sẽ", "đang",
 }
+_DIALOGUE_LINE_INTRO_RE = re.compile(r'^\s*[-–—"\“\'«]')
+
+
+def _is_narrative_fable_nonfiction(book_index: BookIndex) -> bool:
+    """Detect non-fiction business fables/stories (`nguoi-gioi-khong-phai-nguoi-lam-tat-ca`) needing spoiler guards."""
+    if book_index.metadata.genre != "non_fiction":
+        return False
+    body_chs = book_index.body_chapters or book_index.chapters
+    if not body_chs:
+        return False
+    toc_text = " ".join(c.title for c in body_chs[:12]).lower()
+    if any(k in toc_text for k in ("câu chuyện", "chuyện về", "truyện", "hành trình của")):
+        return True
+    sample = "\n".join(book_index.chapter_text(c.chapter_id) for c in body_chs[:2])[:16000]
+    lines = [ln for ln in sample.splitlines() if ln.strip()]
+    if lines:
+        dial_ratio = sum(1 for ln in lines if _DIALOGUE_LINE_INTRO_RE.match(ln)) / len(lines)
+        if dial_ratio >= 0.08:
+            return True
+    return False
 
 
 def _strip_intro_boilerplate(text: str) -> str:
@@ -110,7 +131,9 @@ class IntroSummarizer:
 
         if meta.genre == "fiction":
             body_words = max(1, sum(c.word_count for c in body_chapters))
-            word_budget = max(220, min(4500, int(body_words * max_ratio)))
+            # Clamp fiction slice budget by active max_model_len (safe on T4 8K as well as B200 32K)
+            max_fic_words = min(4500, max(600, int((self.config.max_model_len - 1800) / 1.95)))
+            word_budget = max(220, min(max_fic_words, int(body_words * max_ratio)))
             kept_parts: list[str] = []
             allowed_ids: list[int] = []
             used_words = 0
@@ -156,20 +179,37 @@ class IntroSummarizer:
         if front_parts:
             parts.append("[Lời mở đầu]\n" + "\n".join(front_parts[:2]))
 
-        toc_lines = [f"- {c.title}" for c in body_chapters[:30]]
+        toc_source = body_chapters[:-2] if (_is_narrative_fable_nonfiction(book_index) and len(body_chapters) >= 4) else body_chapters
+        toc_lines = [f"- {c.title}" for c in toc_source[:30]]
         parts.append("[Mục lục các phần chính]\n" + "\n".join(toc_lines))
 
         used = sum(len(p.split()) for p in parts)
         # Clamp non-fiction/anthology slice budget by active max_model_len (safe on T4 8K too)
-        max_total_words = min(4500, max(600, int((self.config.max_model_len - 1800) / 1.55)))
+        max_total_words = min(3500, max(600, int((self.config.max_model_len - 1800) / 1.85)))
         open_budget = max(350, max_total_words - used)
-        for ch in body_chapters:
-            if open_budget <= 100:
-                break
-            wlist = book_index.chapter_text(ch.chapter_id).split()
-            take = wlist[: min(len(wlist), open_budget)]
-            parts.append(f"## {ch.title}\n{' '.join(take)}")
-            open_budget -= len(take)
+        if meta.structure_type == "flat" and len(body_chapters) >= 2:
+            # Sample Head (55%) + Middle (25%) + Tail (20%) across flat non-fiction books so intro covers full scope!
+            all_b_text = "\n\n".join(book_index.chapter_text(ch.chapter_id) for ch in body_chapters)
+            all_w = all_b_text.split()
+            if len(all_w) <= open_budget:
+                parts.append("[Nội dung chính]\n" + " ".join(all_w))
+            else:
+                h_n = int(open_budget * 0.55)
+                m_n = int(open_budget * 0.25)
+                t_n = max(100, open_budget - h_n - m_n)
+                m_start = max(h_n, (len(all_w) // 2) - (m_n // 2))
+                t_start = max(m_start + m_n, len(all_w) - t_n)
+                parts.append("[Phần đầu sách]\n" + " ".join(all_w[:h_n]))
+                parts.append("[Phần giữa sách]\n" + " ".join(all_w[m_start : m_start + m_n]))
+                parts.append("[Phần cuối sách]\n" + " ".join(all_w[t_start:]))
+        else:
+            for ch in body_chapters:
+                if open_budget <= 100:
+                    break
+                wlist = book_index.chapter_text(ch.chapter_id).split()
+                take = wlist[: min(len(wlist), open_budget)]
+                parts.append(f"## {ch.title}\n{' '.join(take)}")
+                open_budget -= len(take)
 
         if l1_cache:
             leads = []
@@ -183,29 +223,42 @@ class IntroSummarizer:
         return "\n\n".join(parts), [c.chapter_id for c in body_chapters], []
 
     @staticmethod
-    def _build_request(genre: str, target_words: int, strict_retry: bool = False) -> str:
+    def _build_request(genre: str, target_words: int, strict_retry: bool = False, is_thin: bool = False) -> str:
+        if genre == "fiction":
+            aud_not_ex = "người chỉ tìm sách hướng dẫn kỹ năng thực dụng, người thích nhịp truyện hành động dồn dập hoặc ngại tình tiết chậm"
+        elif genre == "anthology":
+            aud_not_ex = "người muốn đọc một cốt truyện liền mạch dài hơi thay vì các bài/mục độc lập"
+        else:
+            aud_not_ex = "người tìm tài liệu chuyên khảo học thuật sâu/chứng minh kỹ thuật phức tạp, hoặc người muốn đọc tiểu thuyết giải trí thay vì kiến thức/kỹ năng"
         aud = (
-            "Cuối bài BẮT BUỘC viết đúng 2 dòng định vị độc giả cụ thể theo nội dung cuốn sách "
-            "(KHÔNG viết chung chung hay dùng dấu '...'): "
-            "`**Dành cho ai:** ...` và `**Không dành cho ai:** ...`."
+            "Cuối bài BẮT BUỘC viết đúng 2 dòng định vị độc giả CỤ THỂ theo nội dung sách (KHÔNG dùng dấu '...', KHÔNG lặp lại thông tin đã kể ở trên):\n"
+            "- `**Dành cho ai:**` nêu rõ nhu cầu/sở thích/hoàn cảnh đọc phù hợp nhất với cuốn sách.\n"
+            f"- `**Không dành cho ai:**` nêu rõ KỲ VỌNG hoặc PHONG CÁCH ĐỌC không khớp (ví dụ: {aud_not_ex}) — TUYỆT ĐỐI KHÔNG chỉ phủ định lại câu 'Dành cho ai'."
         )
+        if is_thin:
+            return (
+                f"Văn bản nguồn là danh mục/mục lục ngắn. Viết bài giới thiệu khoảng {target_words} từ nêu rõ phạm vi chủ đề, "
+                f"cách sắp xếp và 2–3 mục tiêu biểu; TUYỆT ĐỐI KHÔNG bịa thêm cốt truyện hay chi tiết không có trong nguồn. {aud}"
+            )
         if genre == "fiction":
             no_spoil = (
-                "CẢNH BÁO NGHIÊM NGẶT: Viết mạch lạc, lôi cuốn về nhân vật chính, bối cảnh và biến cố mở đầu khơi gợi tò mò "
-                "(tối đa 1 câu về tác giả, KHÔNG kể tiểu sử dài dòng); "
+                "CẢNH BÁO NGHIÊM NGẶT: Mở bài cuốn hút bằng bối cảnh, nhân vật chính và xung đột/biến cố khởi đầu khơi gợi tò mò "
+                "(tối đa 1 vế ngắn về tác giả, KHÔNG kể tiểu sử dài dòng); "
+                "kiểm tra chính xác tên và vai trò nhân vật đúng như đoạn mở đầu (KHÔNG đảo vai trò hay gán nhầm chức vị); "
                 "TUYỆT ĐỐI KHÔNG tiết lộ kết cục, danh tính hung thủ, cái chết hay nút thắt cuối."
             )
             if strict_retry:
                 no_spoil += " CHỈ DỪNG Ở TÌNH HUỐNG KHỞI ĐẦU, KHÔNG ĐOÁN PHẦN KẾT."
-            return f"Viết bài giới thiệu 30s cho tiểu thuyết/truyện khoảng {target_words} từ. {no_spoil} {aud}"
+            return f"Viết bài giới thiệu 30s cho tiểu thuyết/truyện khoảng {target_words} từ (đã gồm 2 dòng độc giả). {no_spoil} {aud}"
         if genre == "anthology":
             return (
-                f"Viết bài giới thiệu 30s cho sách tuyển tập/tra cứu khoảng {target_words} từ: "
+                f"Viết bài giới thiệu 30s cho sách tuyển tập/tra cứu khoảng {target_words} từ (đã gồm 2 dòng độc giả): "
                 f"nêu phạm vi chủ đề lớn, cách sắp xếp nội dung và 2–3 ví dụ tiêu biểu (không liệt kê khô khan). {aud}"
             )
         return (
-            f"Viết bài giới thiệu 30s cho sách kỹ năng/kiến thức khoảng {target_words} từ: "
-            f"nêu bật vấn đề sách giải quyết, luận điểm độc đáo của tác giả và giá trị thực tiễn người đọc nhận được. {aud}"
+            f"Viết bài giới thiệu 30s cho sách kỹ năng/kiến thức/nghị luận khoảng {target_words} từ (đã gồm 2 dòng độc giả): "
+            f"nêu bật vấn đề cốt lõi và ĐỦ các mảng chủ đề lớn của sách, luận điểm riêng của tác giả (luôn quy chiếu 'Theo tác giả...') "
+            f"và giá trị thực tiễn người đọc nhận được. KHÔNG phóng đại vượt quá văn bản gốc. {aud}"
         )
 
     def _binary_spoiler_audit(
@@ -227,8 +280,9 @@ class IntroSummarizer:
         out = self.client.generate_structured(
             sys_p,
             user_p,
-            max_tokens=180,
+            max_tokens=512,
             temperature=0.0,
+            neutral_framing=False,
             stage="mode1_spoiler_audit",
             call_logs=call_logs,
         )
@@ -268,15 +322,22 @@ class IntroSummarizer:
 
         model_key = f"{self.config.think_model}|m2|{self.config.cache_version}"
         l1_cache = self.store.load_l1_cache(meta.content_sha256, model_key) if self.store else {}
+        body_chapters_m1 = book_index.body_chapters or book_index.chapters
+        body_words_m1 = sum(c.word_count for c in body_chapters_m1)
+        is_fable_nf = _is_narrative_fable_nonfiction(book_index)
+        needs_spoiler_guard = (meta.genre == "fiction") or is_fable_nf
+        init_head_ratio = 0.20 if (meta.genre == "fiction" and body_words_m1 < 4000) else 0.22
         sliced_text, allowed_ids, withheld_ids = self._slice_for_intro(
             book_index,
-            max_ratio=0.28,
+            max_ratio=init_head_ratio,
             l1_cache=l1_cache,
         )
 
-        length_hint = f"khoảng {target_words} từ"
+        eff_target = max(160, min(220, int(target_words)))
+        length_hint = f"khoảng {eff_target} từ"
         length_spec = parse_length_request(length_hint)
-        req_text = self._build_request(meta.genre, target_words, strict_retry=False)
+        is_thin = bool(getattr(meta, "is_thin_or_toc_only", False))
+        req_text = self._build_request(meta.genre, eff_target, strict_retry=False, is_thin=is_thin)
 
         gen_res, ver = call_with_retry(
             lambda temp, mtoks: self.client.summarize_think(
@@ -300,7 +361,7 @@ class IntroSummarizer:
                 max_unsupported=5,
             ),
             base_temperature=self.config.temperature,
-            base_max_tokens=min(self.config.max_output_tokens, 1024),
+            base_max_tokens=min(self.config.max_output_tokens, 1536),
             max_attempts=2,
             retry_on_length=True,
         )
@@ -312,7 +373,7 @@ class IntroSummarizer:
         spoiler_rewritten = False
         spoiler_audit_after_rewrite: bool | None = None
 
-        if meta.genre == "fiction" and summary and not spoiler_flagged:
+        if needs_spoiler_guard and summary and not spoiler_flagged:
             has_sp, audit_note = self._binary_spoiler_audit(summary, _ending_excerpt(book_index), call_logs)
             if has_sp is None:
                 # Fail-closed: treat inconclusive audit conservatively so we rewrite from a tighter 15% slice.
@@ -322,16 +383,16 @@ class IntroSummarizer:
                 spoiler_flagged = has_sp
 
         # Automatic stricter 15% head-slice rewrite if any spoiler or withheld chapter reference surfaced
-        if meta.genre == "fiction" and spoiler_flagged:
+        if needs_spoiler_guard and spoiler_flagged:
             strict_slice, strict_allowed, strict_withheld = self._slice_for_intro(book_index, max_ratio=0.15)
-            strict_req = self._build_request(meta.genre, target_words, strict_retry=True)
+            strict_req = self._build_request(meta.genre, eff_target, strict_retry=True, is_thin=is_thin)
             retry_out = self.client.summarize_think(
                 [strict_slice],
                 request=strict_req,
                 style="sach",
                 length_text=length_hint,
                 temperature=0.3,
-                max_tokens=min(self.config.max_output_tokens, 1024),
+                max_tokens=min(self.config.max_output_tokens, 1536),
                 stage="mode1_intro_spoiler_rewrite",
                 call_logs=call_logs,
             )
@@ -339,14 +400,14 @@ class IntroSummarizer:
             # Regression fix (`XaXomMui` 28w / `mot-nua-hon-toi` 93w): retry with calibrated length
             # if rewrite collapsed too short instead of blindly accepting a tiny stub.
             if cand_summary and len(cand_summary.split()) < 100 and meta.total_words >= 300:
-                cal_words = calibrate_length_target(target_words, target_words, len(cand_summary.split()))
+                cal_words = calibrate_length_target(eff_target, eff_target, len(cand_summary.split()))
                 retry_out2 = self.client.summarize_think(
                     [strict_slice],
-                    request=self._build_request(meta.genre, cal_words, strict_retry=True),
+                    request=self._build_request(meta.genre, cal_words, strict_retry=True, is_thin=is_thin),
                     style="sach",
                     length_text=f"khoảng {cal_words} từ",
                     temperature=0.25,
-                    max_tokens=min(self.config.max_output_tokens, 1024),
+                    max_tokens=min(self.config.max_output_tokens, 1536),
                     stage="mode1_intro_spoiler_rewrite_len",
                     call_logs=call_logs,
                 )
@@ -365,6 +426,32 @@ class IntroSummarizer:
                 spoiler_audit_after_rewrite = sp_after
                 if note_after:
                     audit_note = f"{audit_note} | post_rewrite: {note_after}".strip(" |")
+                # 2nd ultra-safe premise-only rewrite if post-rewrite audit still flags or is inconclusive
+                if sp_after is not False and meta.genre == "fiction":
+                    ultra_slice, ultra_allowed, ultra_withheld = self._slice_for_intro(book_index, max_ratio=0.12)
+                    ultra_words = max(140, min(target_words, 200))
+                    ultra_req = (
+                        f"Chỉ viết lời mở đầu giới thiệu bối cảnh và nhân vật ban đầu khoảng {ultra_words} từ. "
+                        "TUYỆT ĐỐI KHÔNG nhắc tới kết cục, chia ly, lựa chọn cuối cùng, hung thủ, đám cưới hay giải pháp cuối. "
+                        "Cuối bài ghi rõ `**Dành cho ai:** ...` và `**Không dành cho ai:** ...`."
+                    )
+                    ultra_out = self.client.summarize_think(
+                        [ultra_slice],
+                        request=ultra_req,
+                        style="sach",
+                        length_text=f"khoảng {ultra_words} từ",
+                        temperature=0.2,
+                        max_tokens=min(self.config.max_output_tokens, 1536),
+                        stage="mode1_intro_spoiler_rewrite_ultra",
+                        call_logs=call_logs,
+                    )
+                    cand_ultra = _strip_intro_boilerplate(strip_artifacts((ultra_out.get("summary") or "").strip()))
+                    if cand_ultra and len(cand_ultra.split()) >= 70:
+                        summary = trim_to_complete_sentence(cand_ultra)
+                        allowed_ids = ultra_allowed
+                        withheld_ids = ultra_withheld
+                        withheld_hits = _withheld_chapter_hits(summary, withheld_ids)
+                        retry_out = ultra_out
                 ver = verify_summary(
                     summary,
                     strict_slice,
@@ -414,16 +501,17 @@ class IntroSummarizer:
         has_not_for = bool(_AUDIENCE_NOT_FOR_RE.search(summary))
         if summary and not (has_for and has_not_for):
             aud_sys = (
-                "Dựa trên bài giới thiệu sách, viết ĐÚNG 2 dòng cụ thể định vị độc giả (KHÔNG dùng dấu '...'):\n"
-                "**Dành cho ai:** Phù hợp với <đối tượng cụ thể theo nội dung sách>.\n"
-                "**Không dành cho ai:** Không phù hợp với <đối tượng cụ thể không hợp sách>."
+                "Dựa trên bài giới thiệu sách, viết ĐÚNG 2 dòng định vị độc giả ngắn gọn, cụ thể (KHÔNG dùng dấu '...'):\n"
+                "**Dành cho ai:** <nhóm độc giả có nhu cầu/gu đọc hợp nhất với nội dung sách>.\n"
+                "**Không dành cho ai:** <người có kỳ vọng hoặc phong cách đọc khác biệt (KHÔNG chỉ lặp lại câu trên ở dạng phủ định)>."
             )
             try:
                 aud_out = self.client.generate_structured(
                     aud_sys,
                     f"[TÊN SÁCH] {meta.title}\n[THỂ LOẠI] {meta.genre}\n[BÀI GIỚI THIỆU]\n{summary}",
-                    max_tokens=180,
+                    max_tokens=384,
                     temperature=0.0,
+                    neutral_framing=False,
                     stage="mode1_audience_fix",
                     call_logs=call_logs,
                 )
@@ -454,6 +542,7 @@ class IntroSummarizer:
                 pos_after = re.sub(r"không\s+(?:dành\s+cho|phù\s+hợp\s+với)", "", summary, flags=re.I)
                 has_for = bool(_AUDIENCE_FOR_RE.search(pos_after))
                 has_not_for = bool(_AUDIENCE_NOT_FOR_RE.search(summary))
+        summary = strip_leaked_cjk(summary, sliced_text)
         route = "fiction_data_diet" if meta.genre == "fiction" else "nonfiction_toc_lead"
         return ModeResult(
             mode="intro",

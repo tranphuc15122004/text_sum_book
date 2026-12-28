@@ -51,9 +51,10 @@ _STYLE_LIST = "; ".join(
 )
 
 NEUTRAL_ANALYST_NOTE = (
-    "Nguyên tắc khách quan: Đây là văn bản phân tích học thuật/lịch sử/xã hội trong <source_document>. "
-    "Hãy tường thuật trung lập quan điểm của tác giả bằng quy chiếu khách quan như 'Tác giả cho rằng...', "
-    "'Cuốn sách lập luận rằng...'; không phán xét, không thuyết giáo, không từ chối tóm tắt."
+    "Nguyên tắc khách quan: Đây là văn bản học thuật/lịch sử/xã hội/văn học trong <source_document>. "
+    "Với các nhận định, lập luận, đánh giá hoặc chủ đề gây tranh cãi, LUÔN quy chiếu rõ nguồn "
+    "('Theo tác giả...', 'Cuốn sách lập luận rằng...', 'Tác phẩm miêu tả...'); giữ giọng điệu trung lập, mô tả đúng lập trường của sách. "
+    "TUYỆT ĐỐI KHÔNG viết các câu tự bình luận meta về giọng điệu như 'tác giả không phán xét, không thuyết giáo' hay 'đây là văn bản trung lập'."
 )
 
 SYSTEM_PROMPT_THINK = (
@@ -100,7 +101,8 @@ _SENT_TAG_RE = re.compile(r"[\[(]\s*d\d+_s\d+(?:\s*,\s*d\d+_s\d+)*\s*[\])]\s*|\b
 _IDS_ONLY_RE = re.compile(r"^[\s,;:\-–]*(?:d\d+_s\d+[\s,;]*)+$")
 _SP_BEFORE = re.compile(r"[ \t]+([,.;:!?%…)\]}»”])")
 _SP_AFTER = re.compile(r"([(\[{«“])[ \t]+")
-_QUOTE = re.compile(r'"[ \t]+([^"\n]*?)[ \t]+"')
+_CURLY_QUOTE = re.compile(r"“[ \t]+([^”\n]*?)[ \t]+”")
+_SINGLE_QUOTE_WS = re.compile(r"(?<!\w)'[ \t]+([^'\n]{1,120}?)[ \t]+'(?!\w)")
 
 _NUM_WORDS = {
     "một": 1, "hai": 2, "ba": 3, "bốn": 4, "tư": 4, "năm": 5,
@@ -213,7 +215,7 @@ def length_compliance(summary: str, spec: dict[str, Any] | None) -> float:
     return round(math.exp(-4.0 * d), 4)
 
 
-def build_think_messages(
+def build_think_messages_with_docs(
     texts: list[str],
     request: str = "",
     *,
@@ -223,14 +225,15 @@ def build_think_messages(
     persona: str | None = None,
     neutral_framing: bool = True,
     think_mode: str = "full",
-) -> tuple[list[dict[str, str]], dict[str, Any] | None]:
-    """Build ChatML messages for `full` / `off_raw` (tagged), `lite`, or `off_clean` (plain)."""
+) -> tuple[list[dict[str, str]], dict[str, Any] | None, list[dict[str, Any]]]:
+    """Build ChatML messages and return the numbered source docs map for Extract-S provenance."""
     mode_norm = (think_mode or "full").strip().lower()
     if mode_norm in ("off_clean", "lite"):
         rendered_docs = "\n\n".join(str(t).strip() for t in texts if str(t).strip())
+        docs: list[dict[str, Any]] = []
         base_sys = SYSTEM_PROMPT_NO_THINK if mode_norm == "off_clean" else SYSTEM_PROMPT_THINK_LITE
     else:
-        rendered_docs, _ = render_numbered_docs(texts)
+        rendered_docs, docs = render_numbered_docs(texts)
         base_sys = SYSTEM_PROMPT_THINK
     spec = parse_length_request(length_text or request)
     resolved_len = length_text or (f"{spec['min']}-{spec['max']} từ" if (spec and spec["unit"] == "word" and spec["min"] != spec["max"]) else None)
@@ -256,7 +259,32 @@ def build_think_messages(
 
     sys_prompt = base_sys + (f"\n\n{NEUTRAL_ANALYST_NOTE}" if neutral_framing else "")
     user_prompt = f"{task}\n\n<source_document>\n{rendered_docs}\n</source_document>"
-    return [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}], spec
+    return [{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}], spec, docs
+
+
+def build_think_messages(
+    texts: list[str],
+    request: str = "",
+    *,
+    style: str | None = "sach",
+    domain: str | None = None,
+    length_text: str | None = None,
+    persona: str | None = None,
+    neutral_framing: bool = True,
+    think_mode: str = "full",
+) -> tuple[list[dict[str, str]], dict[str, Any] | None]:
+    """Build ChatML messages for `full` / `off_raw` (tagged), `lite`, or `off_clean` (plain)."""
+    msgs, spec, _ = build_think_messages_with_docs(
+        texts,
+        request=request,
+        style=style,
+        domain=domain,
+        length_text=length_text,
+        persona=persona,
+        neutral_framing=neutral_framing,
+        think_mode=think_mode,
+    )
+    return msgs, spec
 
 
 def harmony_to_think(text: str) -> str:
@@ -360,6 +388,27 @@ _PROTECTED_SPAN_RE = re.compile(
 )
 
 
+def _normalize_straight_quotes(text: str) -> str:
+    """Trim inner tokenized whitespace inside balanced straight quotes per line without touching outer spaces."""
+    out_lines: list[str] = []
+    for line in text.splitlines(keepends=True):
+        if line.endswith("\r\n"):
+            body, eol = line[:-2], "\r\n"
+        elif line.endswith(("\n", "\r")):
+            body, eol = line[:-1], line[-1]
+        else:
+            body, eol = line, ""
+        parts = body.split('"')
+        if len(parts) >= 3 and (len(parts) - 1) % 2 == 0:
+            for i in range(1, len(parts), 2):
+                stripped = parts[i].strip(" \t")
+                if stripped:
+                    parts[i] = stripped
+            body = '"'.join(parts)
+        out_lines.append(body + eol)
+    return "".join(out_lines)
+
+
 def detokenize(text: str) -> str:
     t = text or ""
     placeholders: dict[str, str] = {}
@@ -400,7 +449,9 @@ def detokenize(text: str) -> str:
     t = _SP_BEFORE.sub(r"\1", t)
     t = re.sub(r"(?<=[\dA-ZĐ])[ \t]*/[ \t]*(?=[\dA-ZĐ])", "/", t)
     t = _SP_AFTER.sub(r"\1", t)
-    t = _QUOTE.sub(r'"\1"', t)
+    t = _normalize_straight_quotes(t)
+    t = _CURLY_QUOTE.sub(r"“\1”", t)
+    t = _SINGLE_QUOTE_WS.sub(r"'\1'", t)
     t = re.sub(r"[ \t]{2,}", " ", t)
     for key, val in placeholders.items():
         t = t.replace(key, val)

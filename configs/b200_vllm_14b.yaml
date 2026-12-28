@@ -1,0 +1,61 @@
+# BookSum v4.0 Production Configuration (GPU B200 + vLLM `summ-14b` DFlash k=7)
+# Ref: doc/report_summ_serving_8b_14b_2026-12-24.md (port 8114, speculative DFlash k=7)
+think_server: "http://localhost:8114"
+think_model: "summ-14b"
+agent_server: null
+agent_model: null
+api_key: "EMPTY"
+
+max_model_len: 32000
+max_concurrency: 12
+fast_path_max_tokens: 22000
+chunk_max_words: 2200
+max_output_tokens: 4096
+enable_thinking: true
+temperature: 0.0
+timeout_seconds: 300.0
+detokenize: true
+verify_conclusion: true
+
+# Per AGENTS.md B200 server defaults
+bge_model_path: "/workspace/storage-shared/nlp/users/phuctd8/models/bge-m3"
+# Uncomment on B200 server when marker_single is installed for scanned PDF OCR:
+# ocr_executable: "marker_single"
+index_cache_dir: "data/book_index"
+
+# Selective System One Decider (`jev-8b-r2`, :8300). Degrades gracefully if endpoint is down.
+decider_url: "http://localhost:8300"
+decider_timeout: 10.0
+decider_faithful_threshold: 0.5
+decider_mode2_min_tokens: 6000
+decider_mode4_enabled: true
+decider_mode4_mean_threshold: 0.42
+decider_mode4_low_ratio_threshold: 0.60
+
+# Mode 4 relevance cap & listwise batching (8 candidates scored in 2 parallel calls)
+mode4_rel_top_k: 8
+mode4_listwise_batch_size: 4
+
+# Mode 2 short-chapter coalescing & in-memory LRU index cache
+mode2_coalesce_max_words: 1800
+lru_cache_size: 32
+
+# BookSum v4.0 runtime & SLLM-parity flags
+dense_mode: "rrf"
+dense_max_pool: 256
+decider_mode: "selective"
+decider_max_sentences: 48
+entity_guard_mode: "strict_exact"
+http_max_retries: 3
+http_backoff_base_s: 0.75
+send_vllm_top_k: true
+ocr_per_page_min_chars: 30
+mode2_enable_l3_polish: true
+mode2_enable_extract_anchors: true
+mode3_per_aspect_words: 160
+mode4_default_target_words: 150
+cache_version: "v4.0-14b"
+
+# Think policy: "baseline" (quality ceiling test) or "v38_balanced" (latency-optimized)
+think_policy: "baseline"
+lite_think_max_tokens: 160

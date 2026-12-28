@@ -33,6 +33,16 @@ class VietnameseBM25Index:
         self.avgdl = max(1.0, avgdl)
         self.k1 = k1
         self.b = b
+        # Inverted posting list: term -> [(doc_idx, tf), ...] for O(|postings|) search
+        postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        for idx, tf in enumerate(self.doc_tf):
+            for term, freq in tf.items():
+                if freq:
+                    postings[term].append((idx, freq))
+        self._postings: dict[str, list[tuple[int, int]]] = dict(postings)
+        self._norm_lens: list[float] = [
+            self.k1 * (1.0 - self.b + self.b * (dl / self.avgdl)) for dl in self.doc_lens
+        ]
 
     @classmethod
     def build(cls, chunks: list[IndexedChunk], k1: float = 1.5, b: float = 0.75) -> "VietnameseBM25Index":
@@ -72,20 +82,23 @@ class VietnameseBM25Index:
         if not q_toks or not self.doc_ids:
             return []
 
-        scored: list[tuple[float, int, str]] = []
-        for idx, (cid, ch_id, role, tf, dl) in enumerate(
-            zip(self.doc_ids, self.doc_chapters, self.doc_roles, self.doc_tf, self.doc_lens)
-        ):
-            if allowed_roles is not None and role not in allowed_roles:
+        scores_by_idx: dict[int, float] = defaultdict(float)
+        kp1 = self.k1 + 1.0
+        for qt in q_toks:
+            posting = self._postings.get(qt)
+            if not posting:
                 continue
-            s = 0.0
-            norm_len = self.k1 * (1.0 - self.b + self.b * (dl / self.avgdl))
-            for qt in q_toks:
-                freq = tf.get(qt)
-                if freq:
-                    s += self.idf.get(qt, 0.0) * (freq * (self.k1 + 1.0)) / (freq + norm_len)
-            if s > 0.0:
-                scored.append((s, ch_id, cid))
+            idf_q = self.idf.get(qt, 0.0)
+            for idx, freq in posting:
+                if allowed_roles is not None and self.doc_roles[idx] not in allowed_roles:
+                    continue
+                scores_by_idx[idx] += idf_q * (freq * kp1) / (freq + self._norm_lens[idx])
+
+        scored: list[tuple[float, int, str]] = [
+            (s, self.doc_chapters[idx], self.doc_ids[idx])
+            for idx, s in scores_by_idx.items()
+            if s > 0.0
+        ]
 
         scored.sort(key=lambda x: -x[0])
         if chapter_cap is None or chapter_cap <= 0:

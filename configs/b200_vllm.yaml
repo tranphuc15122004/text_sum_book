@@ -1,45 +1,68 @@
-# BookSum v3.7 Production Configuration (GPU B200 + vLLM)
+# BookSum v4.0 Production Configuration (GPU B200 + vLLM `summ-8b` DFlash k=7)
 think_server: "http://localhost:8180"
 think_model: "summ-8b"
-# Unified summ-8b architecture: Mode 4 uses HybridThinkMode4 on think_server by default.
-# Optional agent_server/agent_model can still be configured if a stable agent endpoint is deployed.
+# Optional Hybrid 90/10 escalation (leave null for 100% pure summ-8b; set to :8114 / summ-14b to route ONLY final L3 / Mode 3 synthesis):
+# synth_server: "http://localhost:8114"
+# synth_model: "summ-14b"
+synth_server: null
+synth_model: null
+# Unified summ-8b architecture: Mode 4 uses HybridThinkMode4 + Listwise Relevance on think_server.
 agent_server: null
 agent_model: null
 api_key: "EMPTY"
 
 max_model_len: 32000
+# Default max_concurrency=8 (backward-compatible with v3 contract tests); override to 16/32 via V3_MAX_CONCURRENCY in scripts/b200_v38_deploy_and_test.sh
 max_concurrency: 8
-fast_path_max_tokens: 15000
+fast_path_max_tokens: 22000
 chunk_max_words: 2200
-max_output_tokens: 3072
+max_output_tokens: 4096
 enable_thinking: true
 temperature: 0.0
 timeout_seconds: 300.0
 detokenize: true
 verify_conclusion: true
 
-bge_model_path: "/workspace/storage-shared/nlp/dungdx4/BERT/bge-m3"
+# Per AGENTS.md B200 server defaults
+bge_model_path: "/workspace/storage-shared/nlp/users/phuctd8/models/bge-m3"
 # Uncomment on B200 server when marker_single is installed for scanned PDF OCR:
 # ocr_executable: "marker_single"
 index_cache_dir: "data/book_index"
 
-# Selective System One Decider (Mode 2 >=32K final check & Mode 4 grounding gate; NEVER Mode 3).
-# Set decider_url to "http://localhost:8300" when System One server is running on B200.
-decider_url: null
+# Selective System One Decider (`jev-8b-r2`, :8300). Degrades gracefully if endpoint is down.
+decider_url: "http://localhost:8300"
 decider_timeout: 10.0
 decider_faithful_threshold: 0.5
-decider_mode2_min_tokens: 32000
+decider_mode2_min_tokens: 6000
 decider_mode4_enabled: true
-mode4_rel_top_k: 8
+# v4.0 2-tier surgical Decider thresholds (prevents 1 noisy sentence from abstaining whole valid answers)
+decider_mode4_mean_threshold: 0.42
+decider_mode4_low_ratio_threshold: 0.60
 
-# BookSum v3.7 runtime & ablation flags
-dense_mode: "rescue"
+# Mode 4 relevance cap & listwise batching (8 candidates scored in 2 parallel calls instead of 8)
+mode4_rel_top_k: 8
+mode4_listwise_batch_size: 4
+
+# Mode 2 short-chapter coalescing & in-memory LRU index cache
+mode2_coalesce_max_words: 1800
+lru_cache_size: 32
+
+# BookSum v4.0 runtime & SLLM-parity flags
+dense_mode: "rrf"
 dense_max_pool: 256
 decider_mode: "selective"
-decider_max_sentences: 120
+decider_max_sentences: 48
 entity_guard_mode: "strict_exact"
 http_max_retries: 3
 http_backoff_base_s: 0.75
 send_vllm_top_k: true
 ocr_per_page_min_chars: 30
-cache_version: "v3.7"
+mode2_enable_l3_polish: true
+mode2_enable_extract_anchors: true
+mode3_per_aspect_words: 160
+mode4_default_target_words: 150
+cache_version: "v4.0"
+
+# Think policy: "baseline" (100% parity with v3.7.0) or "v38_balanced" (faster L1/L2 + retry escalation)
+think_policy: "baseline"
+lite_think_max_tokens: 160
