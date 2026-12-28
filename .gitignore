@@ -1,6 +1,16 @@
 .serena
 .*/
-data/sample
+data/sample/*
+!data/sample/general_fiction/
+data/sample/general_fiction/*
+!data/sample/general_fiction/medium_jekyll_and_hyde/
+data/sample/general_fiction/medium_jekyll_and_hyde/*
+!data/sample/general_fiction/medium_jekyll_and_hyde/source.pdf
+!data/sample/ocr_test/
+data/sample/ocr_test/*
+!data/sample/ocr_test/scanned_math_excerpt/
+data/sample/ocr_test/scanned_math_excerpt/*
+!data/sample/ocr_test/scanned_math_excerpt/source.pdf
 __pycache__/
 *.py[cod]
 .pytest_cache/
