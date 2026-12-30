@@ -411,6 +411,7 @@ class DualProtocolVLLMClient:
                 call_logs.append(
                     {
                         "call_idx": len(call_logs) + 1,
+                        "model": target_model,
                         "stage": stage,
                         "stage_group": canonical_stage_group(stage),
                         "enable_thinking": bool(think_flag),

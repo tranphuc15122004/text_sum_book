@@ -81,17 +81,25 @@ bash benchmarks/safe_baselines/run_b200_suite.sh --profile full --systems booksu
 bash benchmarks/safe_baselines/run_b200_suite.sh --profile full --systems booksum_v3 --phase score && \
 bash benchmarks/safe_baselines/run_b200_suite.sh --profile full --systems booksum_v3 --phase snapshot
 
-# 4. Arm B (khuyến nghị nếu bật summ-14b trên :8114) — Decider-Gated Cascade 8b + jev-8b-r2 -> 14b
+# 4. Arm B (Decider-Gated Cascade 8b + jev-8b-r2 -> 14b, cache_version=v4.3-hybrid)
+# Khuyến nghị dùng command turnkey (tự bật DECIDER_CASCADE=1, kiểm tra 3 endpoint, reuse manifest/probes/books, chạy all+score+snapshot+summary):
+DECIDER_URL=http://localhost:8305 \
+  bash scripts/b200_v40_deploy_and_test.sh bench_cascade
+
+# Hoặc gọi trực tiếp run_b200_suite.sh:
 export OUT_DIR=benchmarks/safe_baselines/results/booksum_eval_v43_cascade
 mkdir -p "$OUT_DIR/artifacts"
 cp benchmarks/safe_baselines/results/booksum_eval_v40_8b/{manifest.json,probes.json} "$OUT_DIR/"
 cp -a benchmarks/safe_baselines/results/booksum_eval_v40_8b/artifacts/books "$OUT_DIR/artifacts/"
 
 SYNTH_SERVER=http://localhost:8114 SYNTH_MODEL=summ-14b \
+DECIDER_URL=http://localhost:8305 \
+DECIDER_CASCADE=1 DECIDER_CASCADE_ACCEPT=3.8 V3_CACHE_VERSION=v4.3-hybrid \
   bash benchmarks/safe_baselines/run_b200_suite.sh --profile full --systems booksum_v3 --phase all && \
 SYNTH_SERVER=http://localhost:8114 SYNTH_MODEL=summ-14b \
+DECIDER_URL=http://localhost:8305 \
+DECIDER_CASCADE=1 DECIDER_CASCADE_ACCEPT=3.8 V3_CACHE_VERSION=v4.3-hybrid \
   bash benchmarks/safe_baselines/run_b200_suite.sh --profile full --systems booksum_v3 --phase score && \
-SYNTH_SERVER=http://localhost:8114 SYNTH_MODEL=summ-14b \
   bash benchmarks/safe_baselines/run_b200_suite.sh --profile full --systems booksum_v3 --phase snapshot
 ```
-*(Lưu ý cho Arm B qua `run_eval.py`: đảm bảo `decider_cascade_enabled: true` khi chạy qua API `serve_api hybrid` hoặc truyền config YAML `configs/b200_vllm_hybrid.yaml`.)*
+*(Đã bổ sung `--v3-decider-cascade` / `--v3-decider-cascade-accept` trong `run_eval.py` và env `DECIDER_CASCADE=1` / `V3_CACHE_VERSION=v4.3-hybrid` trong `run_b200_suite.sh`. Nếu không bật `DECIDER_CASCADE=1`, `synth_server` sẽ chạy chế độ Hybrid tĩnh 90/10 của v4.0.)*

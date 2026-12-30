@@ -1351,8 +1351,10 @@ def run_booksum_v3(
     fast_path_max_tokens: int = 22_000,
     synth_server: str | None = None,
     synth_model: str | None = None,
+    decider_cascade_enabled: bool = False,
+    decider_cascade_accept: float = 3.8,
 ) -> list[dict[str, Any]]:
-    """Run BookSum v3.7 across all 4 product modes (`intro`, `sequential`, `aspect`, `query`) with traces."""
+    """Run BookSum v3.7+ across all 4 product modes (`intro`, `sequential`, `aspect`, `query`) with traces."""
     if str(REPO_ROOT) not in sys.path:
         sys.path.insert(0, str(REPO_ROOT))
     from src.core.config import BookSumV3Config
@@ -1369,10 +1371,12 @@ def run_booksum_v3(
     resolved_model = model or "summ-8b"
     sys_name = f"booksum_v3:{resolved_model}"
     resolved_overrides = dict(think_stage_overrides or {})
+    cascade_active = bool(decider_cascade_enabled and synth_server)
+    base_cache_ver = "v4.3-hybrid" if cascade_active else "v4.3"
     resolved_cache_ver = (
         cache_version.strip()
         if cache_version and cache_version.strip()
-        else effective_cache_version("v4.3", think_policy, resolved_overrides)
+        else effective_cache_version(base_cache_ver, think_policy, resolved_overrides)
     )
     cfg = BookSumV3Config(
         think_server=server.rstrip("/"),
@@ -1394,6 +1398,8 @@ def run_booksum_v3(
         ocr_executable=ocr_executable,
         dense_mode=dense_mode,  # type: ignore[arg-type]
         decider_mode=decider_mode,  # type: ignore[arg-type]
+        decider_cascade_enabled=cascade_active,
+        decider_cascade_accept=float(decider_cascade_accept),
         entity_guard_mode=entity_guard_mode,  # type: ignore[arg-type]
         think_policy=think_policy,
         think_stage_overrides=resolved_overrides,
@@ -1651,9 +1657,11 @@ def main() -> None:
     ap.add_argument("--v3-dense-mode", choices=["off", "rescue", "rrf"], default="rrf", help="Dense retrieval mode for booksum_v3")
     ap.add_argument("--v3-max-tokens", type=int, default=None, help="Override --max-tokens for booksum_v3 only (keeps baselines apples-to-apples)")
     ap.add_argument("--v3-fast-path-max-tokens", type=int, default=22000, help="Fast-path single-shot token limit for booksum_v3")
-    ap.add_argument("--v3-synth-server", default=None, help="Optional Hybrid 90/10 synthesis server for Mode 2 L3 / Mode 3")
+    ap.add_argument("--v3-synth-server", default=None, help="Optional Hybrid 90/10 synthesis / cascade 14B server")
     ap.add_argument("--v3-synth-model", default="auto", help="Model ID for --v3-synth-server or 'auto' to query /v1/models")
     ap.add_argument("--v3-decider-mode", choices=["off", "selective"], default="selective", help="System One mode for booksum_v3")
+    ap.add_argument("--v3-decider-cascade", action="store_true", help="Enable v4.3 Decider-Gated 8B -> 14B cascade (requires --v3-synth-server and active Decider)")
+    ap.add_argument("--v3-decider-cascade-accept", type=float, default=3.8, help="Accept threshold for jev-8b-r2 core_mean/faithfulness in Decider-Gated cascade")
     ap.add_argument("--v3-entity-guard-mode", choices=["off", "hint_only", "strict_exact"], default="strict_exact", help="Mode 4 entity guard mode")
     ap.add_argument("--v3-ocr-executable", default=None, help="Optional OCR executable (e.g. marker_single) for booksum_v3")
     ap.add_argument("--v3-think-policy", default="baseline", help="Per-stage think ablation preset (baseline/A0, A1_all_off_clean, M2_S1_l1_off, ...)")
@@ -1779,6 +1787,13 @@ def main() -> None:
             if ("booksum_v3" in requested and args.v3_synth_server)
             else (args.v3_synth_model if args.v3_synth_model != "auto" else None)
         )
+        if args.v3_decider_cascade and "booksum_v3" in requested:
+            if not args.v3_synth_server:
+                raise SystemExit("--v3-decider-cascade requires --v3-synth-server (e.g. http://localhost:8114)")
+            if args.v3_decider_mode == "off":
+                raise SystemExit("--v3-decider-cascade cannot be combined with --v3-decider-mode off")
+            if not (args.decider_url or os.getenv("SUMM_DECIDER_URL")):
+                raise SystemExit("--v3-decider-cascade requires --decider-url or SUMM_DECIDER_URL")
 
         stream_mode = "a" if args.resume else "w"
         with results_path.open(stream_mode, encoding="utf-8") as stream_f:
@@ -1927,6 +1942,8 @@ def main() -> None:
                     fast_path_max_tokens=args.v3_fast_path_max_tokens,
                     synth_server=args.v3_synth_server,
                     synth_model=v3_synth_model,
+                    decider_cascade_enabled=args.v3_decider_cascade,
+                    decider_cascade_accept=args.v3_decider_cascade_accept,
                 )
 
             if "truncate_ss" in requested and args.anhha_server:

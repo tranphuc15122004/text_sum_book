@@ -337,3 +337,104 @@ def test_mode2_decider_fix_rejects_unimproved_or_collapsed_patch() -> None:
     res = SequentialSummarizer(BadPatchStub(), cfg, decider=d).summarize(bi)  # type: ignore[arg-type]
     assert res.metadata["decider"]["revised"] is False
     assert "Đoạn sửa bị cắt ngắn" not in res.summary
+
+
+def test_vllm_adapter_cascade_routing_and_model_call_log() -> None:
+    from src.core.vllm_adapter import DualProtocolVLLMClient
+
+    routed: list[tuple[str, str]] = []
+
+    def fake_transport(payload: dict[str, Any], url: str) -> dict[str, Any]:
+        routed.append((url, payload["model"]))
+        return {
+            "choices": [{"message": {"content": "Tóm tắt thử nghiệm."}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+        }
+
+    cfg = BookSumV3Config(
+        think_server="http://think-8b:8180",
+        think_model="summ-8b",
+        synth_server="http://synth-14b:8114",
+        synth_model="summ-14b",
+        decider_cascade_enabled=True,
+        decider_cascade_accept=3.8,
+    )
+    client = DualProtocolVLLMClient(cfg, transport=fake_transport)
+    logs: list[dict[str, Any]] = []
+    client.summarize_think(["Văn bản nguồn."], request="Tóm tắt", stage="mode3_aspect_1", call_logs=logs)
+    client.summarize_think(["Văn bản nguồn."], request="Tóm tắt", stage="mode3_aspect_1_cascade14b", force_synth=True, call_logs=logs)
+    client.summarize_think(["Văn bản nguồn."], request="Tóm tắt", stage="mode2_l3_synthesis", call_logs=logs)
+
+    # With decider_cascade_enabled=True, initial mode2_l3_* / mode3_aspect_* stay on 8B; only force_synth hits 14B!
+    assert routed == [
+        ("http://think-8b:8180/v1/chat/completions", "summ-8b"),
+        ("http://synth-14b:8114/v1/chat/completions", "summ-14b"),
+        ("http://think-8b:8180/v1/chat/completions", "summ-8b"),
+    ]
+    assert [entry["model"] for entry in logs] == ["summ-8b", "summ-14b", "summ-8b"]
+
+
+def test_run_eval_and_summarize_cascade_support(tmp_path: Any) -> None:
+    import json
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    run_eval_src = Path("benchmarks/safe_baselines/run_eval.py").read_text(encoding="utf-8")
+    assert '"--v3-decider-cascade"' in run_eval_src
+    assert '"--v3-decider-cascade-accept"' in run_eval_src
+    assert "decider_cascade_enabled=cascade_active" in run_eval_src
+    assert 'base_cache_ver = "v4.3-hybrid" if cascade_active else "v4.3"' in run_eval_src
+
+    suite_src = Path("benchmarks/safe_baselines/run_b200_suite.sh").read_text(encoding="utf-8")
+    assert "--v3-decider-cascade" in suite_src
+    assert "--v3-cache-version" in suite_src
+
+    arm_b = tmp_path / "arm_b"
+    (arm_b / "artifacts" / "traces").mkdir(parents=True)
+    (arm_b / "run_meta.json").write_text(
+        json.dumps(
+            {
+                "args": {
+                    "v3_synth_server": "http://localhost:8114",
+                    "v3_synth_model": "summ-14b",
+                    "decider_url": "http://localhost:8305",
+                    "v3_decider_cascade": True,
+                    "v3_decider_cascade_accept": 3.8,
+                    "v3_cache_version": "v4.3-hybrid",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (arm_b / "results.jsonl").write_text(
+        json.dumps({"mode": "aspect_auto", "book_id": "b1", "status": "ok", "latency_s": 12.5, "artifacts": []}) + "\n",
+        encoding="utf-8",
+    )
+    (arm_b / "artifacts" / "traces" / "t1.json").write_text(
+        json.dumps(
+            {
+                "mode": "aspect_auto",
+                "book_id": "b1",
+                "call_logs": [
+                    {"model": "summ-8b", "stage": "mode3_aspect_1", "total_tokens": 1000, "truncated": False},
+                    {"model": "summ-14b", "stage": "mode3_aspect_1_cascade14b", "total_tokens": 1400, "truncated": False},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_json = tmp_path / "summary.json"
+    proc = subprocess.run(
+        [sys.executable, "-B", "benchmarks/safe_baselines/summarize_cascade.py", "--arm-b", str(arm_b), "--json-out", str(out_json)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(out_json.read_text(encoding="utf-8"))
+    assert data["total_calls"] == 2
+    assert data["by_model_calls"] == {"summ-8b": 1, "summ-14b": 1}
+    assert data["by_model_tokens"] == {"summ-8b": 1000, "summ-14b": 1400}
+    assert data["cascade_stages"] == {"mode3_aspect_1_cascade14b": 1}
+    assert "Cascade escalations (*_cascade14b): 1" in proc.stdout
+

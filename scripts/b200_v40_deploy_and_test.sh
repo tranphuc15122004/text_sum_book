@@ -67,7 +67,7 @@ cmd_preflight() {
   echo "=== Endpoints ==="
   check_url "summ-8b (:8180)" "${THINK_SERVER_8B%/}/v1/models" || true
   check_url "summ-14b (:8114)" "${THINK_SERVER_14B%/}/v1/models" || true
-  check_url "jev-8b-r2 Decider (:8300)" "${DECIDER_URL%/}/health" || true
+  check_url "jev-8b-r2 Decider (${DECIDER_URL})" "${DECIDER_URL%/}/health" || true
   check_url "BookSum API (:8000)" "${BOOKSUM_API_URL%/}/health" || true
 
   echo "=== Assets ==="
@@ -139,8 +139,76 @@ cmd_bench_8b() {
     --think-policy "${THINK_POLICY:-baseline}"
 }
 
+cmd_bench_cascade() {
+  echo "=== BookSum v4.3 Arm B: Decider-Gated Cascade (summ-8b + jev-8b-r2 -> summ-14b) ==="
+  local synth_url="${SYNTH_SERVER:-$THINK_SERVER_14B}"
+  local synth_mod="${SYNTH_MODEL:-summ-14b}"
+  local accept_thr="${DECIDER_CASCADE_ACCEPT:-3.8}"
+  local cache_ver="${V3_CACHE_VERSION:-v4.3-hybrid}"
+  local ref_dir="${REF_DIR:-benchmarks/safe_baselines/results/booksum_eval_v40_8b}"
+  local out_dir="${OUT_DIR:-benchmarks/safe_baselines/results/booksum_eval_v43_cascade}"
+  local arm_a_dir="${ARM_A_DIR:-benchmarks/safe_baselines/results/booksum_eval_v43_8b}"
+
+  echo "  THINK_SERVER_8B=$THINK_SERVER_8B"
+  echo "  SYNTH_SERVER=$synth_url (model=$synth_mod)"
+  echo "  DECIDER_URL=$DECIDER_URL (accept=$accept_thr)"
+  echo "  V3_CACHE_VERSION=$cache_ver"
+  echo "  REF_DIR=$ref_dir"
+  echo "  OUT_DIR=$out_dir"
+
+  check_url "summ-8b" "${THINK_SERVER_8B%/}/v1/models"
+  check_url "summ-14b" "${synth_url%/}/v1/models"
+  check_url "jev-8b-r2 Decider" "${DECIDER_URL%/}/health"
+
+  mkdir -p "$out_dir/artifacts"
+  if [[ ! -f "$out_dir/manifest.json" || ! -f "$out_dir/probes.json" ]]; then
+    if [[ ! -f "$ref_dir/manifest.json" || ! -f "$ref_dir/probes.json" ]]; then
+      echo "ERROR: Frozen manifest/probes missing in REF_DIR=${ref_dir}. Set REF_DIR to booksum_eval_v40_8b or booksum_eval_v43_8b." >&2
+      exit 1
+    fi
+    cp "$ref_dir/manifest.json" "$ref_dir/probes.json" "$out_dir/"
+  fi
+  if [[ ! -d "$out_dir/artifacts/books" && -d "$ref_dir/artifacts/books" ]]; then
+    cp -a "$ref_dir/artifacts/books" "$out_dir/artifacts/"
+  fi
+
+  local run_env=(
+    SAFE_DIR="$SAFE_DIR"
+    CONTROVERSIAL_DIR="$CONTROVERSIAL_DIR"
+    BGE_M3_PATH="$BGE_M3_PATH"
+    THINK_SERVER="$THINK_SERVER_8B"
+    SYNTH_SERVER="$synth_url"
+    SYNTH_MODEL="$synth_mod"
+    DECIDER_URL="$DECIDER_URL"
+    DECIDER_CASCADE=1
+    DECIDER_CASCADE_ACCEPT="$accept_thr"
+    V3_CACHE_VERSION="$cache_ver"
+    BOOKSUM_API_URL="$BOOKSUM_API_URL"
+    EXPECTED_MODEL="summ-8b"
+    V3_MAX_TOKENS="$V3_MAX_TOKENS"
+    V3_DENSE_MODE="$V3_DENSE_MODE"
+    V3_FAST_PATH_MAX_TOKENS="$V3_FAST_PATH_MAX_TOKENS"
+    OUT_DIR="$out_dir"
+    PROBES_PATH="$out_dir/probes.json"
+    V3_MAX_CONCURRENCY="${V3_MAX_CONCURRENCY:-16}"
+  )
+
+  env "${run_env[@]}" bash benchmarks/safe_baselines/run_b200_suite.sh \
+    --profile "${PROFILE:-full}" --systems "booksum_v3" --think-policy "${THINK_POLICY:-baseline}" --phase all
+  env "${run_env[@]}" bash benchmarks/safe_baselines/run_b200_suite.sh \
+    --profile "${PROFILE:-full}" --systems "booksum_v3" --think-policy "${THINK_POLICY:-baseline}" --phase score
+  env "${run_env[@]}" bash benchmarks/safe_baselines/run_b200_suite.sh \
+    --profile "${PROFILE:-full}" --systems "booksum_v3" --think-policy "${THINK_POLICY:-baseline}" --phase snapshot
+
+  if [[ -d "$arm_a_dir" ]]; then
+    python3 -B benchmarks/safe_baselines/summarize_cascade.py --arm-b "$out_dir" --arm-a "$arm_a_dir"
+  else
+    python3 -B benchmarks/safe_baselines/summarize_cascade.py --arm-b "$out_dir"
+  fi
+}
+
 cmd_bench_hybrid() {
-  echo "=== BookSum v4.0 Full B200 Hybrid 90/10 Benchmark (summ-8b :8180 + summ-14b :8114 synthesis) ==="
+  echo "=== BookSum v4.0 Static Hybrid 90/10 Benchmark (summ-8b :8180 + summ-14b :8114 synthesis, DECIDER_CASCADE=0) ==="
   check_url "summ-14b (:8114)" "${THINK_SERVER_14B%/}/v1/models"
   local out_dir="${OUT_DIR:-benchmarks/safe_baselines/results/booksum_eval_v40_hybrid}"
   local probes_arg="${PROBES_PATH:-}"
@@ -245,7 +313,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1]).resolve()
 out_zip = Path(sys.argv[2]).resolve()
-exclude_parts = {".git", ".venv", "__pycache__", ".pytest_cache", ".serena", "output", "node_modules", "server_artifacts"}
+exclude_parts = {".git", ".venv", "__pycache__", ".pytest_cache", ".serena", "output", "node_modules", "server_artifacts", "datagen"}
 keep_sample_files = {
     "data/sample/general_fiction/medium_jekyll_and_hyde/source.pdf",
     "data/sample/ocr_test/scanned_math_excerpt/source.pdf",
@@ -277,6 +345,7 @@ case "$CMD" in
   serve_api)      cmd_serve_api "$@" ;;
   smoke)          cmd_smoke "$@" ;;
   bench_8b)       cmd_bench_8b "$@" ;;
+  bench_cascade)  cmd_bench_cascade "$@" ;;
   bench_hybrid)   cmd_bench_hybrid "$@" ;;
   bench_14b)      cmd_bench_14b "$@" ;;
   ablation_think) cmd_ablation_think "$@" ;;
@@ -289,7 +358,8 @@ Commands:
   serve_api [8b|hybrid|14b] Launch BookSum v4.0 REST API server on port 8000
   smoke                    Run 8-book smoke + API acceptance test on summ-8b
   bench_8b                 Full 40-book B200 benchmark (5 systems, summ-8b :8180)
-  bench_hybrid             Full 40-book B200 Hybrid 90/10 benchmark (summ-8b :8180 + summ-14b :8114 synthesis)
+  bench_cascade            Arm B v4.3 Decider-Gated Cascade (summ-8b + jev-8b-r2 -> summ-14b, cache=v4.3-hybrid)
+  bench_hybrid             Legacy v4.0 static Hybrid 90/10 benchmark (DECIDER_CASCADE=0; L3/Mode3 direct to 14B)
   bench_14b                Full 40-book B200 benchmark (booksum_v3 on summ-14b :8114 DFlash k=7)
   ablation_think           Compare think_policy=baseline vs v38_balanced on summ-8b
   package_zip [path]       Create clean zip archive for B200 `unzip -o` deploy (default /tmp/text_sum_book_v40_deploy.zip)
