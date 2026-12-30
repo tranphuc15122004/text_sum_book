@@ -19,6 +19,8 @@ from typing import Any
 
 VERSION = "summ-decide-1"
 
+SCORE_1_5 = ["1 - rất kém", "2 - kém", "3 - trung bình", "4 - tốt", "5 - rất tốt"]
+
 FAITHFUL_SENT_QUESTION: dict[str, str] = {
     "type": "noul",
     "instructions": (
@@ -27,14 +29,93 @@ FAITHFUL_SENT_QUESTION: dict[str, str] = {
     ),
 }
 
+# Exact Vietnamese schema matching `baselines/summ_infer/summ_agent/decide.py` (`VERSION = "summ-decide-1"`)
+JUDGE_QUESTIONS: dict[str, dict[str, Any]] = {
+    "coverage": {
+        "type": "score",
+        "instructions": (
+            "Mức đầy đủ: bản tóm tắt nêu đủ các ý chính của văn bản nguồn "
+            "(đối chiếu bản tham chiếu nếu có)."
+        ),
+        "criteria": SCORE_1_5,
+    },
+    "faithfulness": {
+        "type": "score",
+        "instructions": (
+            "Mức trung thực: mọi thông tin đều đúng với văn bản nguồn, không "
+            "bịa, không sai số liệu, tên riêng."
+        ),
+        "criteria": SCORE_1_5,
+    },
+    "fluency": {
+        "type": "score",
+        "instructions": "Mức tự nhiên: tiếng Việt mạch lạc, không lặp.",
+        "criteria": SCORE_1_5,
+    },
+}
+
 _SENT_RE = re.compile(r"(?<=[.!?…])\s+(?=[\"“(\[]?[A-ZÀ-Ỹ0-9Đ])")
 _WORD_RE = re.compile(r"\w+", re.U)
 _CHAP_CITE_STRIP_RE = re.compile(
-    r"\s*\[(?:chương|phần|hồi|quyển|tập|chapter|part)\s+[^\]]{1,40}\]",
+    r"\s*\[\s*(?:"
+    r"S\d+(?:\s*[,;]\s*S\d+)*"
+    r"|(?:chương|phần|hồi|quyển|tập|chapter|part)\s+[^\]]{1,40}"
+    r"|(?:đầu|giữa|cuối)\s+sách(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|(?:phần\s+)?mở\s+đầu(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|lời\s+(?:mở\s+đầu|nói\s+đầu|tựa|tác\s+giả|giới\s+thiệu|kết)(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|kết\s+luận(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|mục\s+lục(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|bản\s+quyền(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|phụ\s+lục[^\]]{0,36}"
+    r")\s*\]",
     re.I,
 )
+_ALL_CITE_BRACKET_RE = re.compile(
+    r"\s*\[\s*(?:"
+    r"S\d+(?:\s*[,;]\s*S\d+)*"
+    r"|(?:chương|phần|hồi|quyển|tập|chapter|part)\s*(?:\d+|[ivxlcdm]+)(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|(?:đầu|giữa|cuối)\s+sách(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|(?:phần\s+)?mở\s+đầu(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|lời\s+(?:mở\s+đầu|nói\s+đầu|tựa|tác\s+giả|giới\s+thiệu|kết)(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|kết\s+luận(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|mục\s+lục(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|bản\s+quyền(?:\s*,\s*(?:tr\.|trang)\s*\d+)?"
+    r"|phụ\s+lục[^\]]{0,36}"
+    r")\s*\]",
+    re.I,
+)
+_PROPER_OR_NUM_RE = re.compile(r"\b(?:[A-ZÀ-ỸĐ][a-zà-ỹđ]+(?:\s+[A-ZÀ-ỸĐ][a-zà-ỹđ]+)*|\d{2,4}(?:[.,]\d+)?)\b")
 _MD_HEAD_RE = re.compile(r"^\s*#{1,4}\s+(.+?)\s*$")
 _HEAD_NUM_RE = re.compile(r"\b(?:chương|phần|hồi|quyển|tập|chapter|part)\s+(\d+)\b", re.I)
+
+
+def _cap_text(text: str, n: int) -> str:
+    t = _nfc(text)
+    return t if len(t) <= n else t[:n].rsplit(" ", 1)[0] + " …"
+
+
+def score_level(ans: dict[str, Any] | None) -> float | None:
+    """Convert `jev-8b-r2` score output (expected index `0..4`) to `1..5` scale."""
+    if not ans:
+        return None
+    try:
+        return 1.0 + float(ans.get("score", 0.0))
+    except (TypeError, ValueError):
+        return None
+
+
+def split_claims(sentence: str) -> list[str]:
+    """Split semicolon-enumerated sentences (`>= 3` clauses) into atomic claims (mirrors `decide.py:claims_of`)."""
+    c = strip_inline_citations(sentence)
+    parts = [x.strip() for x in re.split(r";\s+", c) if x.strip()]
+    if len(parts) < 3:
+        return [c]
+    lead, first = "", parts[0]
+    if ":" in first:
+        lead, first = [x.strip() for x in first.split(":", 1)]
+    items = [first] + parts[1:]
+    out = [(f"{lead}: {it}" if lead else it).rstrip(".") + "." for it in items if len(_toks(it)) >= 3]
+    return out or [c]
 
 
 def _nfc(text: str) -> str:
@@ -104,8 +185,8 @@ def support_sentences(
     sentence: str,
     source_sents: list[str],
     *,
-    k: int = 3,
-    max_chars: int = 1600,
+    k: int = 5,
+    max_chars: int = 2000,
 ) -> list[str]:
     """Greedy coverage-based evidence sentence selection (numbers weighted 3x, preserves source order)."""
     q = _toks(sentence)
@@ -153,9 +234,12 @@ def support_sentences(
 
 
 def strip_inline_citations(sentence: str) -> str:
-    """Remove `[Chương X]` / `[Chương X, tr. Y]` labels before NLI check (mirrors `decide.py:claim_of`)."""
-    cleaned = _CHAP_CITE_STRIP_RE.sub("", _nfc(sentence).replace("**", "")).strip()
-    return cleaned if len(_toks(cleaned)) >= 3 else _nfc(sentence).replace("**", "").strip()
+    """Remove `[S1]`, `[S1, S2]`, `[Chương X]`, `[Đầu sách]`, `[Phần mở đầu]` labels before NLI check."""
+    raw = _nfc(sentence).replace("**", "")
+    cleaned = _CHAP_CITE_STRIP_RE.sub("", raw)
+    cleaned = re.sub(r"\s+([.,;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    return cleaned if len(_toks(cleaned)) >= 3 else raw.strip()
 
 
 class BookSumDecider:
@@ -263,6 +347,73 @@ class BookSumDecider:
         with ThreadPoolExecutor(max_workers=min(16, len(items))) as pool:
             return list(pool.map(lambda it: self.ask(*it), items))
 
+    def _build_judge_state(
+        self,
+        source: str,
+        summary: str,
+        *,
+        style: str | None = None,
+        note: str | None = None,
+        max_source: int = 12000,
+    ) -> dict[str, str]:
+        st: dict[str, str] = {"văn bản nguồn": _cap_text(source, max_source)}
+        if style:
+            st["văn phong yêu cầu"] = _nfc(style)
+        if note:
+            st["ghi chú"] = _nfc(note).strip()
+        st["bản tóm tắt"] = _cap_text(summary, 6000)
+        return st
+
+    @staticmethod
+    def _parse_judge_answers(ans: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not ans:
+            return None
+        cov = score_level(ans.get("coverage"))
+        faith = score_level(ans.get("faithfulness"))
+        flu = score_level(ans.get("fluency"))
+        if cov is None or faith is None or flu is None:
+            return None
+        return {
+            "coverage": round(cov, 3),
+            "faithfulness": round(faith, 3),
+            "fluency": round(flu, 3),
+            "mean": round((cov + faith + flu) / 3.0, 3),
+            "core_mean": round((cov + faith) / 2.0, 3),
+        }
+
+    def judge_summary(
+        self,
+        source: str,
+        summary: str,
+        *,
+        style: str | None = None,
+        note: str | None = None,
+        max_source: int = 12000,
+    ) -> dict[str, Any] | None:
+        """Score summary quality (1..5 scale) via trained `jev-8b-r2` `coverage`/`faithfulness`/`fluency`."""
+        if not self.enabled or not (source or "").strip() or not (summary or "").strip():
+            return None
+        st = self._build_judge_state(source, summary, style=style, note=note, max_source=max_source)
+        return self._parse_judge_answers(self.ask(st, JUDGE_QUESTIONS))
+
+    def judge_pair(
+        self,
+        source: str,
+        cand_a: str,
+        cand_b: str,
+        *,
+        max_source: int = 12000,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Score two candidate summaries against the same source in a single parallel batch."""
+        if not self.enabled or not (source or "").strip():
+            return None, None
+        st_a = self._build_judge_state(source, cand_a, max_source=max_source)
+        st_b = self._build_judge_state(source, cand_b, max_source=max_source)
+        outs = self.ask_many([(st_a, JUDGE_QUESTIONS), (st_b, JUDGE_QUESTIONS)])
+        if len(outs) < 2:
+            return None, None
+        return self._parse_judge_answers(outs[0]), self._parse_judge_answers(outs[1])
+
     def faithful_check_scoped(
         self,
         summary: str,
@@ -271,7 +422,7 @@ class BookSumDecider:
         chapter_titles: dict[int, str] | None = None,
         default_source: str = "",
         threshold: float = 0.5,
-        k: int = 3,
+        k: int = 5,
         max_sentences: int = 48,
         prioritize_high_risk: bool = True,
     ) -> dict[str, Any] | None:
@@ -380,20 +531,20 @@ class BookSumDecider:
             for raw_sent in split_check_sentences(line):
                 if len(_toks(raw_sent)) < 4:
                     continue
-                claim = strip_inline_citations(raw_sent)
-                sup: list[str] = []
-                resolved_cid = cur_cid
-                if cur_cid is not None and section_sources:
-                    pool = _get_pool(cur_cid)
-                    sup = support_sentences(claim, pool, k=k) if pool else []
-                if not sup:
-                    sup, g_cid = _best_global_support(claim)
-                    if resolved_cid is None:
-                        resolved_cid = g_cid
-                if not sup:
-                    unmatched.append({"sentence": raw_sent, "claim": claim, "chapter_id": resolved_cid})
-                    continue
-                all_jobs.append((raw_sent, claim, sup, resolved_cid))
+                for claim in split_claims(raw_sent):
+                    sup: list[str] = []
+                    resolved_cid = cur_cid
+                    if cur_cid is not None and section_sources:
+                        pool = _get_pool(cur_cid)
+                        sup = support_sentences(claim, pool, k=k) if pool else []
+                    if not sup:
+                        sup, g_cid = _best_global_support(claim)
+                        if resolved_cid is None:
+                            resolved_cid = g_cid
+                    if not sup:
+                        unmatched.append({"sentence": raw_sent, "claim": claim, "chapter_id": resolved_cid})
+                        continue
+                    all_jobs.append((raw_sent, claim, sup, resolved_cid))
 
         if not all_jobs:
             if unmatched:
@@ -473,30 +624,51 @@ class BookSumDecider:
         evidence_map: dict[str, str],
         *,
         threshold: float = 0.45,
-        top_tags_per_sent: int = 3,
+        top_tags_per_sent: int = 6,
         reanchor_margin: float = 0.12,
+        k: int = 5,
+        preserve_multi_tags: bool = True,
     ) -> tuple[str, dict[str, Any]]:
-        """Score factual sentences against lexical top-K + original inline tag via NLI; stick to valid orig tag unless margin beats it."""
+        """Score factual sentences against ALL candidate slots/tags (when <=6) via NLI, preserving multi-source tags."""
         if not self.enabled or not (text or "").strip() or not evidence_map:
-            return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": []}
+            return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": [], "verified_by_nli": False}
 
         tag_sents: dict[str, list[str]] = {}
         tag_toks: dict[str, set[str]] = {}
+        tag_proper_toks: dict[str, set[str]] = {}
         norm_to_tag: dict[str, str] = {}
         for tag, raw in evidence_map.items():
             if not (raw or "").strip():
                 continue
             tag_sents[tag] = split_check_sentences(unwrap_lines(raw))
             tag_toks[tag] = {t for t in _toks(raw) if len(t) >= 3}
+            tag_proper_toks[tag] = {
+                m.group(0).strip().lower()
+                for m in _PROPER_OR_NUM_RE.finditer(_nfc(raw))
+                if len(m.group(0).strip()) >= 2
+            }
             norm_to_tag[re.sub(r"\s+", " ", tag.strip().lower()).split(",")[0].strip()] = tag
 
         if not tag_sents:
-            return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": []}
+            return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": [], "verified_by_nli": False}
+
+        def _extract_orig_tags(sent_str: str) -> list[str]:
+            found: list[str] = []
+            for m_orig in _ALL_CITE_BRACKET_RE.finditer(sent_str):
+                inner = m_orig.group(0).strip().strip("[]").strip()
+                parts = [p.strip() for p in re.split(r"[,;]", inner) if p.strip()]
+                for p in parts:
+                    key_o = re.sub(r"\s+", " ", p.lower()).split(",")[0].strip()
+                    canon_o = norm_to_tag.get(key_o)
+                    if canon_o is None and key_o.upper() in {tg.upper() for tg in tag_sents}:
+                        canon_o = next(tg for tg in tag_sents if tg.upper() == key_o.upper())
+                    if canon_o is not None and canon_o not in found:
+                        found.append(canon_o)
+            return found
 
         lines = _nfc(text).splitlines()
-        jobs: list[tuple[int, int, str, str, list[tuple[str, list[str]]], str | None]] = []
+        jobs: list[tuple[int, int, str, str, list[tuple[str, list[str]]], list[str], set[str]]] = []
         line_sents_map: dict[int, list[str]] = {}
-        inline_tag_re = re.compile(r"\[([^\]\n]{2,48})\]")
         for li, ln in enumerate(lines):
             st = ln.strip()
             if not st or st.startswith("#") or (st.startswith("*") and st.endswith("*")):
@@ -508,33 +680,39 @@ class BookSumDecider:
                 c_toks = {t for t in _toks(claim) if len(t) >= 3}
                 if len(c_toks) < 4:
                     continue
-                orig_tag: str | None = None
-                for m_orig in inline_tag_re.finditer(raw_s):
-                    key_o = re.sub(r"\s+", " ", m_orig.group(1).strip().lower()).split(",")[0].strip()
-                    if key_o in norm_to_tag:
-                        orig_tag = norm_to_tag[key_o]
-                        break
-                ranked_tags = sorted(
-                    tag_sents.keys(),
-                    key=lambda tg: -len(c_toks & tag_toks[tg]),
-                )[: max(1, top_tags_per_sent)]
-                if orig_tag and orig_tag not in ranked_tags:
-                    ranked_tags.append(orig_tag)
+                c_proper = {
+                    m.group(0).strip().lower()
+                    for m in _PROPER_OR_NUM_RE.finditer(claim)
+                    if len(m.group(0).strip()) >= 2
+                }
+                orig_tags = _extract_orig_tags(raw_s)
+                # When evidence map is compact (<= max(6, top_tags_per_sent)), score ALL tags so
+                # rare proper names (e.g. `Shirley`/`Vicky` in Ch.9) are never dropped behind generic chapters!
+                if len(tag_sents) <= max(6, top_tags_per_sent):
+                    ranked_tags = list(tag_sents.keys())
+                else:
+                    ranked_tags = sorted(
+                        tag_sents.keys(),
+                        key=lambda tg: -(len(c_toks & tag_toks[tg]) + 3 * len(c_proper & tag_proper_toks[tg])),
+                    )[: max(1, top_tags_per_sent)]
+                for ot in orig_tags:
+                    if ot not in ranked_tags:
+                        ranked_tags.append(ot)
                 cands: list[tuple[str, list[str]]] = []
                 for tg in ranked_tags:
-                    sup = support_sentences(claim, tag_sents[tg], k=3)
+                    sup = support_sentences(claim, tag_sents[tg], k=k)
                     if sup:
                         cands.append((tg, sup))
                 if cands:
-                    jobs.append((li, si, raw_s, claim, cands, orig_tag))
+                    jobs.append((li, si, raw_s, claim, cands, orig_tags, c_toks | c_proper))
 
         if not jobs:
-            return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": []}
+            return (text or "").strip(), {"reanchored": 0, "checked": 0, "low_support": [], "cited_tags": [], "verified_by_nli": False}
 
         q = {"faithful_sent": FAITHFUL_SENT_QUESTION}
         req_items: list[tuple[dict[str, Any], dict[str, Any]]] = []
         idx_map: list[tuple[int, str, list[str]]] = []
-        for ji, (_, _, _, claim, cands, _) in enumerate(jobs):
+        for ji, (_, _, _, claim, cands, _, _) in enumerate(jobs):
             for tg, sup in cands:
                 req_items.append(({"câu nguồn": [_nfc(s) for s in sup], "câu tóm tắt": _nfc(claim)}, q))
                 idx_map.append((ji, tg, sup))
@@ -550,34 +728,67 @@ class BookSumDecider:
         reanchored = 0
         cited_tags: list[str] = []
         low_support: list[dict[str, Any]] = []
-        cite_strip_re = re.compile(r"\s*\[[^\]\n]{2,48}\]")
-        for ji, (li, si, raw_s, claim, _, orig_tag) in enumerate(jobs):
+        any_scored = False
+        for ji, (li, si, raw_s, claim, _, orig_tags, claim_feats) in enumerate(jobs):
             tag_scores = by_job.get(ji)
             if not tag_scores:
                 continue
-            best_tag, (best_p, best_sup) = max(tag_scores.items(), key=lambda kv: kv[1][0])
-            # Stick to an already-valid inline tag unless another tag clearly beats it by >= reanchor_margin
-            if orig_tag and orig_tag in tag_scores:
-                orig_p, orig_sup = tag_scores[orig_tag]
-                if orig_p >= threshold and (best_p - orig_p) < reanchor_margin:
-                    best_tag, best_p, best_sup = orig_tag, orig_p, orig_sup
+            any_scored = True
+            ranked_scores = sorted(tag_scores.items(), key=lambda kv: -kv[1][0])
+            best_tag, (best_p, best_sup) = ranked_scores[0]
             if best_p < threshold:
                 low_support.append(
                     {"sentence": raw_s, "claim": claim, "p_true": round(best_p, 4), "best_tag": best_tag, "support": best_sup}
                 )
                 continue
-            clean_s = cite_strip_re.sub("", raw_s).strip()
+
+            chosen_tags: list[str] = []
+            if preserve_multi_tags and len(orig_tags) >= 2:
+                kept_orig = [ot for ot in orig_tags if ot in tag_scores and tag_scores[ot][0] >= threshold]
+                chosen_tags = kept_orig[:2] if kept_orig else [best_tag]
+            elif orig_tags and orig_tags[0] in tag_scores:
+                orig_tag = orig_tags[0]
+                orig_p, _ = tag_scores[orig_tag]
+                if orig_p >= threshold and (best_p - orig_p) < reanchor_margin:
+                    chosen_tags = [orig_tag]
+                else:
+                    chosen_tags = [best_tag]
+            else:
+                chosen_tags = [best_tag]
+
+            # Multi-source synthesis enrichment: attach runner-up tag when it covers >=2 distinct claim tokens
+            if preserve_multi_tags and len(chosen_tags) == 1 and len(ranked_scores) >= 2:
+                primary_tag = chosen_tags[0]
+                prim_p = tag_scores[primary_tag][0]
+                prim_feats = tag_toks[primary_tag] | tag_proper_toks[primary_tag]
+                missing_feats = claim_feats - prim_feats
+                if len(missing_feats) >= 2:
+                    for sec_tag, (sec_p, _) in ranked_scores:
+                        if sec_tag == primary_tag:
+                            continue
+                        if sec_p < max(threshold + 0.20, prim_p - 0.05):
+                            continue
+                        sec_feats = tag_toks[sec_tag] | tag_proper_toks[sec_tag]
+                        if len(missing_feats & sec_feats) >= 2:
+                            chosen_tags.append(sec_tag)
+                            break
+
+            tag_suffix = " ".join(f"[{tg}]" for tg in chosen_tags)
+            clean_s = _ALL_CITE_BRACKET_RE.sub("", raw_s)
+            clean_s = re.sub(r"\s+([.,;:!?])", r"\1", clean_s)
+            clean_s = re.sub(r"[ \t]{2,}", " ", clean_s).strip()
             m_end = re.search(r"([.!?…]+[\"”)\]]?)$", clean_s)
             new_s = (
-                f"{clean_s[:m_end.start()].rstrip()} [{best_tag}]{m_end.group(1)}"
+                f"{clean_s[:m_end.start()].rstrip()} {tag_suffix}{m_end.group(1)}"
                 if m_end
-                else f"{clean_s} [{best_tag}]"
+                else f"{clean_s} {tag_suffix}"
             )
             if new_s != raw_s:
                 reanchored += 1
             line_sents_map[li][si] = new_s
-            if best_tag not in cited_tags:
-                cited_tags.append(best_tag)
+            for tg in chosen_tags:
+                if tg not in cited_tags:
+                    cited_tags.append(tg)
 
         out_lines: list[str] = []
         for li, ln in enumerate(lines):
@@ -590,4 +801,5 @@ class BookSumDecider:
             "checked": len(jobs),
             "low_support": low_support,
             "cited_tags": cited_tags,
+            "verified_by_nli": any_scored,
         }

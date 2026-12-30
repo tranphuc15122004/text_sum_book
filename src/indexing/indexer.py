@@ -286,7 +286,15 @@ class BookIndexer:
                     return True
             if len(words) >= 8 and stripped.rstrip().endswith((".", "”", "\"", "’", ",")) and ":" not in stripped[:22]:
                 return True
-            if len(words) >= 7 and _DIRECTIVE_VERB_RE.search(stripped) and ":" not in stripped[:22]:
+            has_explicit_sep = bool(
+                re.match(r"^(?:chương|phần|hồi|quyển|tập|chapter|part)\s+(?:\d+|[ivxlcdm]+)\s*[:.\-–—]\s*\S", stripped, re.I)
+            )
+            if (
+                len(words) >= 7
+                and _DIRECTIVE_VERB_RE.search(stripped)
+                and ":" not in stripped[:22]
+                and not (has_explicit_sep and len(words) <= 16 and not stripped.endswith((".", "”", "\"", ";", ",")))
+            ):
                 return True
             if tail and not tail.lstrip().startswith((":", "-", "–", "—", ".")) and _PROSE_AFTER_PART_RE.match(tail):
                 return True
@@ -744,6 +752,29 @@ class BookIndexer:
                 s["role"] = "body"
             body_count = sum(1 for s in sections if s["role"] == "body")
 
+        # Collapse lopsided 2-chapter numbered false splits (e.g. `cua-tiem-hanh-phuc`: 332w vs 47,376w
+        # without explicit `Chương`/`Phần` headings) into a flat body so `_partition_flat_body` balances chunks.
+        body_secs_final = [s for s in sections if s["role"] == "body"]
+        if len(body_secs_final) == 2:
+            w0, w1 = len(body_secs_final[0]["text"].split()), len(body_secs_final[1]["text"].split())
+            tot_2 = max(1, w0 + w1)
+            no_explicit_kw = all(_CHAP_NUM_PREFIX_RE.match(s["title"]) is None for s in body_secs_final)
+            if no_explicit_kw and (max(w0, w1) / tot_2) >= 0.92 and min(w0, w1) < 600 and tot_2 >= 3000:
+                merged_2 = {
+                    "title": "Nội dung chính",
+                    "role": "body",
+                    "start": body_secs_final[0]["start"],
+                    "end": body_secs_final[1]["end"],
+                    "text": f"{body_secs_final[0]['text']}\n\n{body_secs_final[1]['text']}".strip(),
+                }
+                non_body_2 = [s for s in sections if s["role"] != "body"]
+                sections = (
+                    [s for s in non_body_2 if s["start"] < merged_2["start"]]
+                    + [merged_2]
+                    + [s for s in non_body_2 if s["start"] >= merged_2["start"]]
+                )
+                body_count = 1
+
         if body_count >= 2:
             return sections, "chaptered"
         return sections, "flat"
@@ -770,6 +801,22 @@ class BookIndexer:
             if len(paras) < 2:
                 paras = split_sentences(sec["text"])
                 sep = " "
+            # Recursively split any oversized paragraph (e.g. a 47K-word single-newline block after a short `\n\n` intro!)
+            expanded_paras: list[str] = []
+            for p_item in paras:
+                if len(p_item.split()) <= max_sec_words:
+                    expanded_paras.append(p_item)
+                else:
+                    sub_lns = [ln.strip() for ln in p_item.split("\n") if ln.strip()]
+                    if len(sub_lns) >= 2:
+                        for ln in sub_lns:
+                            if len(ln.split()) <= max_sec_words:
+                                expanded_paras.append(ln)
+                            else:
+                                expanded_paras.extend(split_sentences(ln))
+                    else:
+                        expanded_paras.extend(split_sentences(p_item))
+            paras = expanded_paras
             buf: list[str] = []
             buf_w = 0
             cur_start = sec["start"]

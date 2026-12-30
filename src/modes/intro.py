@@ -11,6 +11,7 @@ import time
 from typing import Any
 
 from src.core.config import BookSumV3Config
+from src.core.decider import BookSumDecider
 from src.core.think_protocol import parse_length_request, strip_artifacts
 from src.core.verifier import (
     BOILERPLATE_PATTERNS,
@@ -95,6 +96,58 @@ def _withheld_chapter_hits(summary: str, withheld_ids: list[int]) -> list[int]:
     return hits
 
 
+_ENDING_RESOLUTION_RE = re.compile(
+    r"(nghiền\s+nát|bị\s+giết|qua\s+đời|hy\s+sinh|kết\s+hôn|cưới\s+nhau|chia\s+ly|ly\s+hôn|"
+    r"bắt\s+giữ|bị\s+bắt|tự\s+sát|thú\s+nhận|hung\s+thủ|thắng\s+cuộc|chiến\s+thắng|giải\s+cứu|"
+    r"biến\s+[^.!?\n]{1,40}\s+thành|lò\s+nướng\s+bánh|đám\s+cưới)",
+    re.I,
+)
+_INTRO_WORD_STOP = frozenset(
+    {
+        "của", "và", "là", "những", "các", "một", "trong", "cho", "với", "này", "đó", "được",
+        "không", "cũng", "nhưng", "khi", "từ", "đến", "về", "thì", "mà", "rất", "đã", "đang",
+        "sẽ", "lại", "nên", "vì", "hay", "hoặc", "rằng", "để", "vào", "ra", "trên", "dưới",
+        "có", "người", "cô", "anh", "cậu", "ông", "bà", "họ", "nó", "mình", "như", "sau", "trước",
+    }
+)
+
+
+def _detect_ending_phrase_overlap(summary: str, ending_txt: str, tail_words: int = 350) -> list[str]:
+    """Detect leaked ending resolution phrases verbatim from the final ~350 words of a book."""
+    s_low = re.sub(r"\s+", " ", (summary or "").lower()).strip()
+    e_words = (ending_txt or "").split()
+    if not s_low or not e_words:
+        return []
+    tail_txt = " ".join(e_words[-tail_words:])
+    t_low = tail_txt.lower()
+    hits: list[str] = []
+
+    # 1. Distinctive resolution verbs/phrases appearing in BOTH the true ending and the intro
+    for m in _ENDING_RESOLUTION_RE.finditer(t_low):
+        phrase = m.group(0).strip()
+        if phrase in s_low and phrase not in hits:
+            hits.append(phrase)
+
+    # 2. Content-rich 3-gram verbatim overlap against the final 350 words
+    s_toks = re.findall(r"[0-9a-zA-ZÀ-ỹđ]+", s_low, re.UNICODE)
+    t_toks = re.findall(r"[0-9a-zA-ZÀ-ỹđ]+", t_low, re.UNICODE)
+    t_3grams: set[str] = set()
+    for i in range(len(t_toks) - 2):
+        g = t_toks[i : i + 3]
+        if sum(1 for w in g if len(w) >= 3 and w not in _INTRO_WORD_STOP) >= 2:
+            t_3grams.add(" ".join(g))
+    for i in range(len(s_toks) - 2):
+        g_str = " ".join(s_toks[i : i + 3])
+        if g_str in t_3grams and g_str not in hits:
+            hits.append(g_str)
+
+    # Trigger when >=2 distinct content 3-grams overlap or >=1 unmistakable resolution phrase overlaps
+    res_hits = [h for h in hits if _ENDING_RESOLUTION_RE.search(h)]
+    if res_hits or len(hits) >= 2:
+        return hits[:6]
+    return []
+
+
 def _ending_excerpt(book_index: BookIndex, max_words: int = 900) -> str:
     body_chapters = book_index.body_chapters or book_index.chapters
     if not body_chapters:
@@ -112,10 +165,12 @@ class IntroSummarizer:
         client: DualProtocolVLLMClient,
         config: BookSumV3Config,
         store: BookIndexStore | None = None,
+        decider: BookSumDecider | None = None,
     ) -> None:
         self.client = client
         self.config = config
         self.store = store
+        self.decider = decider
 
     def _slice_for_intro(
         self,
@@ -276,7 +331,8 @@ class IntroSummarizer:
             )
         return (
             f"Viết bài giới thiệu 30s cho sách kỹ năng/kiến thức/nghị luận khoảng {target_words} từ (đã gồm 2 dòng độc giả): "
-            f"mở bằng 1 câu dẫn (hook) nêu vấn đề cốt lõi, sau đó gom thành 2–3 trụ cột giá trị chính (TUYỆT ĐỐI KHÔNG liệt kê tuần tự 'Chương 1..., Chương 2...'), "
+            f"mở bằng 1 câu dẫn (hook) nêu vấn đề cốt lõi, sau đó gom thành 2–3 trụ cột giá trị chính "
+            f"(TUYỆT ĐỐI KHÔNG liệt kê tuần tự 'Chương 1..., Chương 2...', KHÔNG sa đà kể chi tiết 1–2 vụ án/ví dụ dài thay cho giá trị bao quát của cả cuốn sách), "
             f"phân biệt rõ TÁC GIẢ CHÍNH với người viết Lời nói đầu/Lời tựa, chép chính xác số liệu/tỷ lệ từ nguồn, "
             f"luôn quy chiếu quan điểm riêng bằng 'Theo tác giả...' và nêu rõ lợi ích thực tiễn người đọc nhận được. KHÔNG phóng đại vượt quá văn bản gốc. {aud}"
         )
@@ -393,8 +449,16 @@ class IntroSummarizer:
         spoiler_rewritten = False
         spoiler_audit_after_rewrite: bool | None = None
 
+        ending_txt_cached = _ending_excerpt(book_index) if needs_spoiler_guard else ""
+        ending_overlap_hits: list[str] = []
+        if needs_spoiler_guard and summary and ending_txt_cached:
+            ending_overlap_hits = _detect_ending_phrase_overlap(summary, ending_txt_cached)
+            if ending_overlap_hits:
+                spoiler_flagged = True
+                audit_note = f"ending_phrase_overlap: {ending_overlap_hits}"
+
         if needs_spoiler_guard and summary and not spoiler_flagged:
-            has_sp, audit_note = self._binary_spoiler_audit(summary, _ending_excerpt(book_index), call_logs)
+            has_sp, audit_note = self._binary_spoiler_audit(summary, ending_txt_cached, call_logs)
             if has_sp is None:
                 # Fail-closed: treat inconclusive audit conservatively so we rewrite from a tighter 15% slice.
                 audit_inconclusive = True
@@ -406,6 +470,12 @@ class IntroSummarizer:
         if needs_spoiler_guard and spoiler_flagged:
             strict_slice, strict_allowed, strict_withheld = self._slice_for_intro(book_index, max_ratio=0.15)
             strict_req = self._build_request(meta.genre, eff_target, strict_retry=True, is_thin=is_thin)
+            if ending_overlap_hits:
+                strict_req += (
+                    " TUYỆT ĐỐI CẤM nhắc tới các chi tiết/cụm từ tiết lộ kết cục sau: "
+                    + ", ".join(f"'{p}'" for p in ending_overlap_hits[:4])
+                    + "."
+                )
             retry_out = self.client.summarize_think(
                 [strict_slice],
                 request=strict_req,
@@ -563,6 +633,126 @@ class IntroSummarizer:
                 has_for = bool(_AUDIENCE_FOR_RE.search(pos_after))
                 has_not_for = bool(_AUDIENCE_NOT_FOR_RE.search(summary))
         summary = strip_leaked_cjk(summary, sliced_text)
+
+        # System One Decider verification (+ optional 14B cascade) for factual fidelity (e.g. wrong Pareto ratios)
+        intro_decider_meta: dict[str, Any] | None = None
+        if (
+            self.decider is not None
+            and self.decider.enabled
+            and self.config.decider_mode != "off"
+            and summary
+        ):
+            support_k = int(getattr(self.config, "decider_support_k", 5) or 5)
+            d_intro = self.decider.faithful_check_scoped(
+                summary,
+                default_source=sliced_text,
+                threshold=self.config.decider_faithful_threshold,
+                k=support_k,
+                max_sentences=20,
+            )
+            j_intro = self.decider.judge_summary(sliced_text, summary)
+            if d_intro is not None or j_intro is not None:
+                old_low_list = (d_intro or {}).get("low") or []
+                old_low_n = len(old_low_list)
+                old_core = float((j_intro or {}).get("core_mean", 0.0)) if j_intro is not None else None
+                intro_decider_meta = {
+                    "n_low": old_low_n,
+                    "mean": (d_intro or {}).get("mean"),
+                    "judge": j_intro,
+                    "revised": False,
+                    "cascaded": False,
+                }
+                accept_thr = float(getattr(self.config, "decider_cascade_accept", 3.8) or 3.8)
+                can_cascade = bool(
+                    self.config.synth_server
+                    and getattr(self.config, "decider_cascade_enabled", False)
+                    and ((old_core is not None and old_core < accept_thr) or old_low_n > 0)
+                )
+                if can_cascade:
+                    try:
+                        c14_out = self.client.summarize_think(
+                            [sliced_text],
+                            request=req_text,
+                            style="sach",
+                            length_text=length_hint,
+                            temperature=self.config.temperature,
+                            max_tokens=min(self.config.max_output_tokens, 1536),
+                            force_synth=True,
+                            stage="mode1_intro_cascade14b",
+                            call_logs=call_logs,
+                        )
+                        cand_14 = trim_to_complete_sentence(
+                            strip_leaked_cjk(_strip_intro_boilerplate(strip_artifacts((c14_out.get("summary") or "").strip())), sliced_text)
+                        )
+                        if cand_14 and len(cand_14.split()) >= 70:
+                            sp_bad_14 = bool(needs_spoiler_guard and ending_txt_cached and _detect_ending_phrase_overlap(cand_14, ending_txt_cached))
+                            if not sp_bad_14:
+                                d_14 = self.decider.faithful_check_scoped(
+                                    cand_14,
+                                    default_source=sliced_text,
+                                    threshold=self.config.decider_faithful_threshold,
+                                    k=support_k,
+                                    max_sentences=20,
+                                )
+                                j_14 = self.decider.judge_summary(sliced_text, cand_14)
+                                new_low_n = len((d_14 or {}).get("low") or [])
+                                new_core = float((j_14 or {}).get("core_mean", 0.0)) if j_14 is not None else None
+                                improved = (
+                                    (new_core is not None and old_core is not None and new_core > old_core)
+                                    or (new_low_n < old_low_n)
+                                )
+                                if improved:
+                                    summary = cand_14
+                                    old_low_list = (d_14 or {}).get("low") or []
+                                    old_low_n = new_low_n
+                                    old_core = new_core
+                                    intro_decider_meta["revised"] = True
+                                    intro_decider_meta["cascaded"] = True
+                                    intro_decider_meta["n_low"] = new_low_n
+                                    intro_decider_meta["judge"] = j_14
+                    except Exception:
+                        pass
+                elif old_low_list:
+                    flagged_txt = "\n".join(
+                        f"- CÂU: {x['sentence']} (p={x['p_true']})\n  NGUỒN GỐC: {' | '.join(x.get('support') or [])[:600]}"
+                        for x in old_low_list[:4]
+                    )
+                    rep_sys = (
+                        "Bạn là biên tập viên kiểm chứng sự thật. CHỈ sửa lại (hoặc lược bỏ chi tiết sai) các câu bị đánh dấu "
+                        "cho trung thực tuyệt đối với NGUỒN GỐC (số liệu, tỷ lệ, tên riêng, vai trò tác giả). "
+                        "Giữ nguyên 2 dòng `**Dành cho ai:**` và `**Không dành cho ai:**`, không tiết lộ kết cục. "
+                        "CHỈ trả về bài giới thiệu đã hiệu đính."
+                    )
+                    rep_usr = f"[BÀI GIỚI THIỆU]\n{summary}\n\n[CÂU CẦN SỬA & NGUỒN GỐC]\n{flagged_txt}"
+                    try:
+                        rep_out = self.client.generate_structured(
+                            rep_sys,
+                            rep_usr,
+                            max_tokens=1024,
+                            temperature=0.0,
+                            neutral_framing=False,
+                            stage="mode1_decider_repair",
+                            call_logs=call_logs,
+                        )
+                        cand_rep = trim_to_complete_sentence(
+                            strip_leaked_cjk(_strip_intro_boilerplate(strip_artifacts((rep_out.get("text") or "").strip())), sliced_text)
+                        )
+                        if cand_rep and len(cand_rep.split()) >= max(70, int(0.75 * len(summary.split()))):
+                            sp_bad_rep = bool(needs_spoiler_guard and ending_txt_cached and _detect_ending_phrase_overlap(cand_rep, ending_txt_cached))
+                            d_rep = self.decider.faithful_check_scoped(
+                                cand_rep,
+                                default_source=sliced_text,
+                                threshold=self.config.decider_faithful_threshold,
+                                k=support_k,
+                                max_sentences=20,
+                            )
+                            if (not sp_bad_rep) and d_rep is not None and len(d_rep.get("low") or []) < old_low_n:
+                                summary = cand_rep
+                                intro_decider_meta["revised"] = True
+                                intro_decider_meta["n_low"] = len(d_rep.get("low") or [])
+                    except Exception:
+                        pass
+
         route = "fiction_data_diet" if meta.genre == "fiction" else "nonfiction_toc_lead"
         return ModeResult(
             mode="intro",
@@ -590,6 +780,8 @@ class IntroSummarizer:
                 "spoiler_rewritten": spoiler_rewritten,
                 "audit_inconclusive": audit_inconclusive,
                 "spoiler_audit_after_rewrite": spoiler_audit_after_rewrite,
+                "ending_overlap_hits": ending_overlap_hits,
                 "n_llm_calls": len(call_logs),
+                **({"decider": intro_decider_meta} if intro_decider_meta is not None else {}),
             },
         )

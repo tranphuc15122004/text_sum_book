@@ -67,7 +67,7 @@ def strip_leaked_cjk(text: str, source_text: str = "") -> str:
 _REANCHOR_TAG_INNER_RE = re.compile(
     r"^(?:S\d+|(?:chương|phần|hồi|quyển|tập|chapter|part)\s*(?:\d+|[ivxlcdm]+)|đầu\s+sách|giữa\s+sách|cuối\s+sách|"
     r"phần\s+mở\s+đầu|mở\s+đầu|lời\s+mở\s+đầu|lời\s+nói\s+đầu|lời\s+tựa|lời\s+tác\s+giả|lời\s+giới\s+thiệu|"
-    r"kết\s+luận|lời\s+kết|mục\s+lục|phụ\s+lục|phần\s+cuối)(?:\s*,\s*(?:tr\.|trang)\s*\d+)?$",
+    r"bản\s+quyền|kết\s+luận|lời\s+kết|mục\s+lục|phụ\s+lục|phần\s+cuối)(?:\s*,\s*(?:tr\.|trang)\s*\d+)?$",
     re.I,
 )
 _SLOT_REF_RE = re.compile(r"\[\s*(S\d+(?:\s*[,;]\s*S\d+)*)\s*\]", re.I)
@@ -250,6 +250,7 @@ def verify_and_reanchor_citations(
     *,
     min_inline_hits: int = 3,
     allow_fallback_footer: bool = True,
+    reanchor_existing: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """Deterministically verify and re-anchor sentence-level `[Chương X]` / `[Đầu sách]` citations.
 
@@ -357,21 +358,22 @@ def verify_and_reanchor_citations(
                         continue
                     cur_sc, cur_hits = sc_map.get(canon, (0.0, 0))
                     # Only re-anchor when the cited tag has almost ZERO lexical overlap (<=1) while another
-                    # tag strongly matches (>=3 hits and >=2.0x score). Avoid wiping valid paired citations
-                    # like `[Đầu sách] và [Cuối sách]` on short sentences!
-                    if (
-                        best_tag != canon
-                        and best_hits >= max(3, min_inline_hits)
-                        and cur_hits == 0
-                        and best_sc >= max(2.5, 2.0 * max(0.5, cur_sc))
-                    ):
-                        canon = best_tag
-                        inner = best_tag
-                        reanchored += 1
-                    elif best_tag != canon and cur_hits == 1 and best_hits >= 4 and best_sc >= 2.2 * max(1.0, cur_sc):
-                        canon = best_tag
-                        inner = best_tag
-                        reanchored += 1
+                    # tag strongly matches (>=3 hits and >=2.0x score). When `reanchor_existing=False`
+                    # (already verified by `jev-8b-r2` NLI), never overwrite valid inline tags lexically.
+                    if reanchor_existing:
+                        if (
+                            best_tag != canon
+                            and best_hits >= max(3, min_inline_hits)
+                            and cur_hits == 0
+                            and best_sc >= max(2.5, 2.0 * max(0.5, cur_sc))
+                        ):
+                            canon = best_tag
+                            inner = best_tag
+                            reanchored += 1
+                        elif best_tag != canon and cur_hits == 1 and best_hits >= 4 and best_sc >= 2.2 * max(1.0, cur_sc):
+                            canon = best_tag
+                            inner = best_tag
+                            reanchored += 1
                     if canon not in sent_kept_tags:
                         parts.append(f"[{inner}]")
                         sent_kept_tags.add(canon)

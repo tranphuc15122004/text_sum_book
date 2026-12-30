@@ -424,7 +424,7 @@ def test_mode3_evidence_overlap_dedup_and_nli_path(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(
         decider,
         "reanchor_citations_nli",
-        lambda txt, ev, threshold=0.45: (txt.replace("[Chương 2]", "[Chương 1]"), {"reanchored": 1, "checked": 1, "low_support": [], "cited_tags": ["Chương 1"]}),
+        lambda txt, ev, threshold=0.45, **_: (txt.replace("[Chương 2]", "[Chương 1]"), {"reanchored": 1, "checked": 1, "low_support": [], "cited_tags": ["Chương 1"]}),
     )
     stages: list[str] = []
 
@@ -643,7 +643,7 @@ def test_hybrid_b200_yaml_config_loads_cleanly() -> None:
     assert cfg.dense_mode == "rrf"
     assert cfg.max_output_tokens == 4096
     assert cfg.fast_path_max_tokens == 22000
-    assert cfg.cache_version == "v4.1-hybrid"
+    assert cfg.cache_version == "v4.3-hybrid"
 
 
 def test_pairwise_frontier_hydrates_b200_results_and_filters_system(tmp_path: Path) -> None:

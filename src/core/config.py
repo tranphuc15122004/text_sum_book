@@ -46,6 +46,9 @@ class BookSumV3Config:
     decider_mode4_enabled: bool = True
     decider_mode4_mean_threshold: float = 0.42
     decider_mode4_low_ratio_threshold: float = 0.60
+    decider_support_k: int = 5
+    decider_cascade_enabled: bool = False
+    decider_cascade_accept: float = 3.8
 
     # Mode 4 relevance cap & listwise batching (8 candidates in 2 batched calls).
     mode4_rel_top_k: int = 8
@@ -69,7 +72,7 @@ class BookSumV3Config:
     http_backoff_base_s: float = 0.75
     send_vllm_top_k: bool = True
     ocr_per_page_min_chars: int = 30
-    cache_version: str = "v4.1"
+    cache_version: str = "v4.3"
     max_upload_bytes: int = 50 * 1024 * 1024
 
     # Per-stage Think Ablation / Adaptive Thinking Policy

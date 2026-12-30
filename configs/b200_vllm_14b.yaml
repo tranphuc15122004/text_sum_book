@@ -31,6 +31,9 @@ decider_mode2_min_tokens: 6000
 decider_mode4_enabled: true
 decider_mode4_mean_threshold: 0.42
 decider_mode4_low_ratio_threshold: 0.60
+decider_support_k: 5
+decider_cascade_enabled: false
+decider_cascade_accept: 3.8
 
 # Mode 4 relevance cap & listwise batching (8 candidates scored in 2 parallel calls)
 mode4_rel_top_k: 8
@@ -54,7 +57,7 @@ mode2_enable_l3_polish: true
 mode2_enable_extract_anchors: true
 mode3_per_aspect_words: 160
 mode4_default_target_words: 150
-cache_version: "v4.1-14b"
+cache_version: "v4.3-14b"
 
 # Think policy: "baseline" (quality ceiling test) or "v38_balanced" (latency-optimized)
 think_policy: "baseline"

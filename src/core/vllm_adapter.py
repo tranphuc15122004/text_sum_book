@@ -446,6 +446,7 @@ class DualProtocolVLLMClient:
         temperature: float | None = None,
         max_tokens: int | None = None,
         neutral_framing: bool = True,
+        force_synth: bool = False,
         stage: str = "think",
         call_logs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
@@ -461,10 +462,18 @@ class DualProtocolVLLMClient:
             neutral_framing=neutral_framing,
             think_mode=think_mode,
         )
-        # Optional Hybrid 90/10 routing: escalate ONLY final synthesis stages when `synth_server` is configured
+        # Hybrid routing: explicit `force_synth=True` always escalates to `synth_server`;
+        # when `decider_cascade_enabled=True`, keep initial pass on `think_server` so Decider gates escalation;
+        # otherwise keep legacy static 90/10 routing on `mode2_l3_*` / `mode3_aspect_*`.
         use_synth = bool(
             self.config.synth_server
-            and stage.startswith(("mode2_l3_", "mode3_aspect_"))
+            and (
+                force_synth
+                or (
+                    not self.config.decider_cascade_enabled
+                    and stage.startswith(("mode2_l3_", "mode3_aspect_"))
+                )
+            )
         )
         out = self.chat(
             messages,
@@ -520,6 +529,7 @@ class DualProtocolVLLMClient:
         temperature: float = 0.0,
         enable_thinking: bool = False,
         neutral_framing: bool = True,
+        force_synth: bool = False,
         stage: str = "structured",
         call_logs: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
@@ -540,12 +550,15 @@ class DualProtocolVLLMClient:
             )
             eff_max_tokens = max_tokens + max(0, int(self.config.lite_think_max_tokens))
         sys_full = f"{sys_eff}\n\n{NEUTRAL_ANALYST_NOTE}" if neutral_framing else sys_eff
+        use_synth = bool(force_synth and self.config.synth_server)
         out = self.chat(
             [{"role": "system", "content": sys_full}, {"role": "user", "content": user_prompt}],
             temperature=temperature,
             max_tokens=eff_max_tokens,
             enable_thinking=eff_enable,
             think_mode=think_mode,
+            server=self.config.synth_server if use_synth else None,
+            model=self.config.synth_model if use_synth else None,
             stage=stage,
             call_logs=call_logs,
         )

@@ -1372,7 +1372,7 @@ def run_booksum_v3(
     resolved_cache_ver = (
         cache_version.strip()
         if cache_version and cache_version.strip()
-        else effective_cache_version("v4.0", think_policy, resolved_overrides)
+        else effective_cache_version("v4.3", think_policy, resolved_overrides)
     )
     cfg = BookSumV3Config(
         think_server=server.rstrip("/"),
@@ -1410,7 +1410,7 @@ def run_booksum_v3(
     )
 
     seq_engine = SequentialSummarizer(client, cfg, store=mode_store, decider=comps.decider)
-    intro_engine = IntroSummarizer(client, cfg, store=mode_store)
+    intro_engine = IntroSummarizer(client, cfg, store=mode_store, decider=comps.decider)
     aspect_engine = AspectSummarizer(client, cfg, store=mode_store, dense_scorer=comps.dense_scorer, decider=comps.decider)
     query_engine = QuerySummarizer(client, cfg, store=mode_store, dense_scorer=comps.dense_scorer, decider=comps.decider)
 

@@ -292,7 +292,7 @@ class SequentialSummarizer:
             if parsed_len_any and parsed_len_any.get("unit") == "word":
                 tw_raw = int(parsed_len_any.get("value") or parsed_len_any.get("max") or 0)
                 eff_base_mtoks = (
-                    min(int(self.config.max_output_tokens), 4096, max(1280, int(tw_raw * 2.4 + 750)))
+                    min(int(self.config.max_output_tokens), 4096, max(1536, int(tw_raw * 3.0 + 1000)))
                     if tw_raw > 0
                     else min(int(self.config.max_output_tokens), 4096)
                 )
@@ -928,13 +928,85 @@ class SequentialSummarizer:
                 polish_ok = (
                     bool(polished)
                     and not is_degenerate(polished)
-                    and len(polished.split()) >= max(80, int(0.68 * resolved_target))
+                    and len(polished.split()) >= max(80, int(0.80 * resolved_target))
                     and (not is_chaptered or _check_headings_preserved(polished, titles_list, min_ratio=0.95))
                 )
                 if polish_ok:
-                    final_summary = polished
-                    last_artifacts = synth_res.get("artifacts") or []
-                    last_truncated = bool(synth_res.get("truncated"))
+                    chosen_summary = polished
+                    chosen_res = synth_res
+                    # Decision-model Draft-vs-Polish gate (+ optional Decider-gated 14B cascade)
+                    if (
+                        self.decider is not None
+                        and self.decider.enabled
+                        and self.config.decider_mode != "off"
+                    ):
+                        fb_len = len(full_body_text)
+                        if fb_len <= 12000:
+                            src_digest = full_body_text
+                        else:
+                            mid_p = max(4000, (fb_len // 2) - 2000)
+                            src_digest = (
+                                f"{full_body_text[:4000]}\n...\n"
+                                f"{full_body_text[mid_p : mid_p + 4000]}\n...\n"
+                                f"{full_body_text[-4000:]}"
+                            )
+                        j_draft, j_pol = self.decider.judge_pair(src_digest, draft_md, polished)
+                        if j_draft is not None and j_pol is not None:
+                            pol_degraded = (
+                                j_pol["coverage"] < j_draft["coverage"] - 0.5
+                                or j_pol["faithfulness"] < j_draft["faithfulness"] - 0.5
+                            )
+                            accept_thr = float(getattr(self.config, "decider_cascade_accept", 3.8) or 3.8)
+                            can_cascade = bool(
+                                self.config.synth_server
+                                and getattr(self.config, "decider_cascade_enabled", False)
+                                and (pol_degraded or j_pol["core_mean"] < accept_thr)
+                            )
+                            if can_cascade:
+                                try:
+                                    c14_res = self.client.summarize_think(
+                                        [polish_input],
+                                        request=synth_req,
+                                        style="sach",
+                                        length_text=length_hint,
+                                        temperature=self.config.temperature,
+                                        max_tokens=min(int(self.config.max_output_tokens), 4096),
+                                        force_synth=True,
+                                        stage="mode2_l3_cascade14b",
+                                        call_logs=call_logs,
+                                    )
+                                    c14_pol = _strip_boilerplate(strip_artifacts(c14_res.get("summary") or ""))
+                                    if not is_chaptered:
+                                        c14_pol = _strip_synthetic_part_headings(c14_pol)
+                                    c14_ok = (
+                                        bool(c14_pol)
+                                        and not is_degenerate(c14_pol)
+                                        and len(c14_pol.split()) >= max(80, int(0.80 * resolved_target))
+                                        and (not is_chaptered or _check_headings_preserved(c14_pol, titles_list, min_ratio=0.95))
+                                    )
+                                    if c14_ok:
+                                        j_14 = self.decider.judge_summary(src_digest, c14_pol)
+                                        if j_14 is not None:
+                                            best_name, best_sc = max(
+                                                [("draft", j_draft["core_mean"]), ("pol8", j_pol["core_mean"]), ("pol14", j_14["core_mean"])],
+                                                key=lambda kv: kv[1],
+                                            )
+                                            if best_name == "pol14":
+                                                chosen_summary = c14_pol
+                                                chosen_res = c14_res
+                                            elif best_name == "draft":
+                                                chosen_summary = trim_to_complete_sentence(deduplicate_sentences(draft_md, jaccard_threshold=0.68))
+                                                chosen_res = {}
+                                except Exception:
+                                    if pol_degraded:
+                                        chosen_summary = trim_to_complete_sentence(deduplicate_sentences(draft_md, jaccard_threshold=0.68))
+                                        chosen_res = {}
+                            elif pol_degraded:
+                                chosen_summary = trim_to_complete_sentence(deduplicate_sentences(draft_md, jaccard_threshold=0.68))
+                                chosen_res = {}
+                    final_summary = chosen_summary
+                    last_artifacts = chosen_res.get("artifacts") or []
+                    last_truncated = bool(chosen_res.get("truncated"))
                 else:
                     # Fallback guard: keep deterministic heading-ordered draft with tighter deduplication
                     final_summary = trim_to_complete_sentence(deduplicate_sentences(draft_md, jaccard_threshold=0.68))
@@ -989,7 +1061,7 @@ class SequentialSummarizer:
                     if (
                         (not is_chaptered)
                         and len(a_body.split()) >= act_target
-                        and len(txt_a.split()) < max(120, int(0.50 * act_target))
+                        and len(txt_a.split()) < max(120, int(0.78 * act_target))
                     ):
                         return trim_to_complete_sentence(deduplicate_sentences(a_body, jaccard_threshold=0.72)), False
                     return txt_a, act_trunc
@@ -1100,12 +1172,14 @@ class SequentialSummarizer:
             # Selective System One check: full-book section lookup (never blind final 12K chars on flat books!).
             chap_sources = {ch.chapter_id: book_index.chapter_text(ch.chapter_id) for ch in body_chapters}
             chap_titles = {ch.chapter_id: ch.title for ch in body_chapters}
+            support_k = int(getattr(self.config, "decider_support_k", 5) or 5)
             d_check = self.decider.faithful_check_scoped(
                 final_summary,
                 section_sources=chap_sources,
                 chapter_titles=chap_titles,
                 default_source="",
                 threshold=self.config.decider_faithful_threshold,
+                k=support_k,
                 max_sentences=self.config.decider_max_sentences,
                 prioritize_high_risk=True,
             )
@@ -1120,7 +1194,7 @@ class SequentialSummarizer:
                     "revised": False,
                 }
                 if d_check["low"]:
-                    # Surgical section-level patching (up to 4 affected sections in parallel) instead of rewriting the whole book!
+                    # Surgical section-level patching (up to 4 affected sections in parallel) with verify-before-accept!
                     md_secs = _split_md_sections_preserve(final_summary)
                     flagged_items = d_check["low"][:12]
                     affected_idxs: list[int] = []
@@ -1140,8 +1214,10 @@ class SequentialSummarizer:
 
                         def _patch_one_sec(si: int) -> tuple[int, str, str | None]:
                             s_head, s_body = md_secs[si]
+                            old_low_cnt = len(items_by_sec[si])
+                            old_sec_mean = sum(float(x.get("p_true", 0.0)) for x in items_by_sec[si]) / max(1, old_low_cnt)
                             s_flagged = "\n".join(
-                                f"- CÂU: {x['sentence']} (p={x['p_true']})\n  NGUỒN GỐC: {' | '.join(x.get('support') or [])[:450]}"
+                                f"- CÂU: {x['sentence']} (p={x['p_true']})\n  NGUỒN GỐC: {' | '.join(x.get('support') or [])[:600]}"
                                 for x in items_by_sec[si]
                             )
                             s_target = max(60, len(s_body.split()))
@@ -1159,8 +1235,20 @@ class SequentialSummarizer:
                                 s_head.lstrip("# ").strip(),
                                 _strip_boilerplate(strip_artifacts(rev.get("summary") or "")),
                             )
-                            if cand_sec and not is_degenerate(cand_sec) and len(cand_sec.split()) >= int(0.6 * max(1, s_target)):
-                                return si, s_head, cand_sec
+                            if cand_sec and not is_degenerate(cand_sec) and len(cand_sec.split()) >= int(0.78 * max(1, s_target)):
+                                re_chk = self.decider.faithful_check_scoped(
+                                    f"{s_head}\n{cand_sec}",
+                                    section_sources=chap_sources,
+                                    chapter_titles=chap_titles,
+                                    threshold=self.config.decider_faithful_threshold,
+                                    k=support_k,
+                                    max_sentences=16,
+                                )
+                                if re_chk is not None and (
+                                    len(re_chk.get("low") or []) < old_low_cnt
+                                    or float(re_chk.get("mean", 0.0)) > old_sec_mean + 0.03
+                                ):
+                                    return si, s_head, cand_sec
                             return si, s_head, None
 
                         for si, s_head, cand_sec in self.client.map_parallel(_patch_one_sec, target_sis):
@@ -1170,8 +1258,9 @@ class SequentialSummarizer:
                         if decider_meta["revised"]:
                             final_summary = "\n\n".join(f"{h}\n{b}" if h else b for h, b in patched_secs if b.strip())
                     else:
+                        old_low_all = len(d_check["low"])
                         flagged_lines = [
-                            f"- CÂU: {x['sentence']} (p={x['p_true']})\n  NGUỒN GỐC: {' | '.join(x.get('support') or [])[:450]}"
+                            f"- CÂU: {x['sentence']} (p={x['p_true']})\n  NGUỒN GỐC: {' | '.join(x.get('support') or [])[:600]}"
                             for x in flagged_items
                         ]
                         rev = self._summarize_with_split(
@@ -1185,9 +1274,18 @@ class SequentialSummarizer:
                             call_logs=call_logs,
                         )
                         cand_txt = trim_to_complete_sentence(_strip_boilerplate(strip_artifacts(rev.get("summary") or "")))
-                        if cand_txt and not is_degenerate(cand_txt) and len(cand_txt.split()) >= int(0.75 * len(final_summary.split())):
-                            final_summary = cand_txt
-                            decider_meta["revised"] = True
+                        if cand_txt and not is_degenerate(cand_txt) and len(cand_txt.split()) >= int(0.85 * len(final_summary.split())):
+                            re_chk_all = self.decider.faithful_check_scoped(
+                                cand_txt,
+                                section_sources=chap_sources,
+                                chapter_titles=chap_titles,
+                                threshold=self.config.decider_faithful_threshold,
+                                k=support_k,
+                                max_sentences=self.config.decider_max_sentences,
+                            )
+                            if re_chk_all is not None and len(re_chk_all.get("low") or []) < old_low_all:
+                                final_summary = cand_txt
+                                decider_meta["revised"] = True
                     if decider_meta["revised"]:
                         final_summary = trim_to_complete_sentence(
                             deduplicate_sentences(strip_leaked_cjk(_strip_boilerplate(final_summary), full_body_text))

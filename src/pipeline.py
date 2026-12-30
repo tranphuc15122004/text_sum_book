@@ -82,7 +82,7 @@ def summarize_book_v3(
         )
 
     if normalized_mode == "intro":
-        return IntroSummarizer(vllm, cfg, store=idx_store).summarize(
+        return IntroSummarizer(vllm, cfg, store=idx_store, decider=comps.decider).summarize(
             book_index,
             target_words=target_words or 210,
             spoiler_keywords=spoiler_keywords,
@@ -91,7 +91,13 @@ def summarize_book_v3(
 
     if normalized_mode in ("aspect", "aspect_auto", "aspect_custom"):
         aspects = custom_aspects if normalized_mode != "aspect_auto" else None
-        return AspectSummarizer(vllm, cfg, store=idx_store, dense_scorer=comps.dense_scorer).summarize(
+        return AspectSummarizer(
+            vllm,
+            cfg,
+            store=idx_store,
+            dense_scorer=comps.dense_scorer,
+            decider=comps.decider,
+        ).summarize(
             book_index,
             bm25_index,
             custom_aspects=aspects,

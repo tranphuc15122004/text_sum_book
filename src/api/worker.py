@@ -306,7 +306,7 @@ class BookSumAPIService:
                 index_cache_hit=cache_hit,
             )
         if m == "intro":
-            return IntroSummarizer(self.client, self.config, store=self.store).summarize(
+            return IntroSummarizer(self.client, self.config, store=self.store, decider=self.decider).summarize(
                 book_index,
                 target_words=target_words or 210,
                 spoiler_keywords=params.get("spoiler_keywords"),
