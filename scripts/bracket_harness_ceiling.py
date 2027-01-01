@@ -161,9 +161,18 @@ def _hydrate_map(results_path: Path) -> dict[tuple[str, str, str, str], dict[str
 def _read_book(raw_books_dir: Path, book_id: str, book_name: str) -> str:
     for cand in (raw_books_dir / f"{book_id}.txt", raw_books_dir / book_name, raw_books_dir / f"{book_name}.txt"):
         if cand.is_file():
-            return cand.read_text(encoding="utf-8", errors="replace")
+            txt = cand.read_text(encoding="utf-8", errors="replace").strip()
+            if txt:
+                return txt
     hits = list(raw_books_dir.glob(f"{book_id}*.txt"))
-    return hits[0].read_text(encoding="utf-8", errors="replace") if hits else ""
+    if hits:
+        txt = hits[0].read_text(encoding="utf-8", errors="replace").strip()
+        if txt:
+            return txt
+    raise FileNotFoundError(
+        f"Book text not found for book_id={book_id!r}, book_name={book_name!r} in {raw_books_dir} "
+        "(hint: use <run_dir>/judge_bundle/raw_books, NOT <run_dir>/artifacts/books)."
+    )
 
 
 def _build_full_context_prompt(row: dict[str, Any], book_text: str) -> str:
