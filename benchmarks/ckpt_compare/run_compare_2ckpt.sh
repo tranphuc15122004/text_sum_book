@@ -264,7 +264,9 @@ run_one_checkpoint() {
 
 phase_score() {
   echo "=== [Track D] Statistical Merge, BGE Coverage, Metrics, Report & Judge Bundles ==="
-  python3 -B "$SCRIPT_DIR/merge_and_stats.py" merge --out-dir "$OUT_DIR"
+  local merge_flags=()
+  is_true "${ALLOW_INCOMPLETE:-0}" && merge_flags+=(--allow-incomplete --skip-validate)
+  python3 -B "$SCRIPT_DIR/merge_and_stats.py" merge --out-dir "$OUT_DIR" "${merge_flags[@]}"
   if [[ -d "$BGE_M3_PATH" ]]; then
     "$BGE_PYTHON" -B "$HARNESS/bge_coverage.py" --out-dir "$OUT_DIR" --model-path "$BGE_M3_PATH"
     python3 -B "$HARNESS/validate_run.py" bge --out-dir "$OUT_DIR"

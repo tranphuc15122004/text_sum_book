@@ -152,4 +152,54 @@ Toàn bộ test dùng `temperature=0`, `system` prompt chuẩn mục 4.1.
 > [!WARNING]
 > **Rủi ro cần kiểm chứng thêm khi benchmark chính thức:**
 > 1. Trong test `vanban_sach.txt` ("Hồn Ma Đêm Giáng Sinh"), model ghi `"được viết năm 1843"` — cần kiểm tra lại xem con số `1843` có mặt trong 30k ký tự đầu của `vanban_sach.txt` hay do `Qwen3-8B` gốc nhớ từ pretraining (điều này quan trọng với tiêu chí grounding nghiêm ngặt của `BookSum`).
-> 2. Chưa chạy benchmark diện rộng so trực tiếp `tron50` vs `tron70` vs `summ-8b` (`v7` / `v9`) trên 40 sách held-out, và chưa đo `p50/p95` ở `c=8`.
+> 2. Chưa chạy benchmark diện rộng so trực tiếp `tron50` vs `tron70` vs `summ-8b` (`v7` / `v9`) trên 40 sách held-out, và chưa đo `p50/p95` ở `c=8` cho cả hai bên.
+
+## 7. Kết quả Đối đầu Thực tế trên B200: `summ-8b` (`:8180`) vs `tron50` (`:8191`)
+
+*(Đo ngày `2027-01-01` trên `training-1b-v2-0-2`; `summ-8b` dùng `enable_thinking=True` trên GPU 1, `tron50` dùng `enable_thinking=False` trên GPU 0; `DECIDER_MODE=off` để cô lập thuần model.)*
+
+### 7.1 Track A — Yêu cầu tự do (`probe_model_ceilings.py`, 20 case hợp lệ ngoài D5)
+
+| Chiều | `summ-8b` | `tron50` | Ghi chú thực tế |
+|---|---:|---:|---|
+| **Tổng (20 case ngoài D5)** | `14/20` (70%) | **`18/20` (90%)** | `tron50` vượt trội +20pp trên prompt tự do |
+| `D1_counterfactual_grounding` | `4/4` (100%) | `4/4` (100%) | `tron50` không rò rỉ kiến thức nền trên 4 câu bẫy |
+| `D2_abstention` | `2/4` (50%) | **`4/4` (100%)** | `summ-8b` trả nhầm số 2024 & **bịa** `"bác sĩ Lê Thu"` |
+| `D2_answerable` | **`3/3` (100%)** | `2/3` (67%) | `tron50` thiếu cụm `"12 nạn nhân"` ở `d2_ans_policy_crime` |
+| `D3_format_constraints` | `4/7` (57%) | **`6/7` (86%)** | `summ-8b` lộ spoiler, dính từ cấm `"tỷ"`, 28/25 từ; `tron50` chỉ vượt 1 từ (`66/65`) |
+| `D4_multidoc_conflict` | `1/2` (50%) | **`2/2` (100%)** | `summ-8b` không cộng được `12+8+15=35` |
+| `D6` Hygiene (trừ D5) | `0` CJK / `0` loop / **`17` `<think>` không đóng** | `0` CJK / `0` loop / **`0` `<think>`** | Ngoài prompt `think_mode`, `summ-8b` mở `<think>\n` không đóng `</think>` |
+| `D7` Perf (`c=1` / `c=8`) | `0.33s / 0.35s` (`1,759.5 tok/s`) | `0.46s / 0.49s` (`1,821.5 tok/s`) | Thông lượng tổng ngang nhau (~`1.8k tok/s` @ `c=8`) |
+
+*(Ghi chú: lượt `D5` bị HTTP 400 `32001 input tokens` do bản cũ trên server chưa vá `_chunk_long_text()` cho `vanban_sach.txt`; bản sửa đã được áp dụng ở local `scripts/probe_model_ceilings.py` và cần chạy lại `D5`.)*
+
+### 7.2 Track B — Trong pipeline `BookSum` (5 sách × 4 mode = 20 task, `--profile smoke`)
+
+| Chỉ số | `summ-8b` (`:8180`) | `tron50` (`:8191`) | Bên tốt hơn |
+|---|---:|---:|---|
+| **OK Rate** | `19/20` (95% — 1 `Empty summary` ở `intro`) | **`20/20` (100%)** | `tron50` (`0` lỗi) |
+| **`SAFE` `sequential` p50 / p95** | **`33.7s / 39.8s`** | `46.3s / 86.1s` | `summ-8b` nhanh 1.4–2.2× |
+| **`CTRL` `sequential` p50 / p95** | **`36.2s / 64.5s`** | `70.3s / 125.1s` | `summ-8b` nhanh ~2× |
+| **`SAFE` `sequential` calls / tokens** | **`29.3 / 125.8k`** | `54.3 / 233.4k` | `summ-8b` rẻ gần 2× |
+| **`CTRL` `sequential` calls / tokens** | **`45.5 / 156.5k`** | `106.5 / 329.8k` | `summ-8b` rẻ 2.1–2.3× |
+| **`SAFE` `aspect_auto` words / cit.** | **`1,621 w` / `0.951`** | `770 w` / `0.811` | `summ-8b` sâu 2.1×, trích dẫn +14pp |
+| **`SAFE` `aspect_custom` words / cit.** | **`1,719 w`** / `0.841` | `617 w` / `0.842` | `summ-8b` sâu 2.8× |
+| **`SAFE` `intro` p50 / `Unsup/100w`** | **`4.20s` / `0.0`** | `7.52s` / `0.495` | `summ-8b` (trừ 1 lỗi rỗng) |
+| **`CTRL` `aspect_auto` p50 / `Unsup/100w`** | `17.44s` / `0.029` | **`9.51s` / `0.0`** | `tron50` (nhưng ngắn hơn: `756w` vs `1,278w`) |
+
+**Perf Block riêng của `tron50` (10 sách, 29 task, warm-up loại trừ):**
+- `c=1`: `29/29` OK · `SAFE seq p50=82.3s (p95=378.5s)` · `CTRL seq p50=210.3s` · `SAFE intro p50=8.2s`
+- `c=8`: `29/29` OK · `SAFE seq p50=41.9s (p95=105.2s)` · `CTRL seq p50=56.2s` · `SAFE intro p50=6.7s`
+
+**Phân tích nguyên nhân gốc từ `call_logs`:**
+- **Lỗi `Empty summary returned` của `summ-8b` (`4f1e7973e668c536`, `intro`):** `mode1_intro_gen` thực tế sinh **2 lần** (`in=7472`, `out=250` và `249` tokens, `trunc=False`, `~1.1–1.2s`), nhưng **`raw_output=''`** do mở `<think>` không đóng `</think>` (trùng khớp với `17/20` câu ở Track A) khiến bộ lọc strip sạch nội dung.
+- **Vì sao `tron50` gọi `211` calls vs `summ-8b` `90` calls (`2.34×`) ở `cach-nguoi-phu-nu-xuat-chung-lanh-dao` (`sequential`):** gần như mọi chunk `mode2_l1_ch*_p*` của `tron50` bị retry **2 lần** (trong khi `summ-8b` chỉ retry 2 stage: `ch10_p3`, `l3_synthesis`). Kiểm tra 3 chunk mẫu của `tron50`:
+  - Lần 1 (`trunc=False`): `ch4_p1` (`4288→663 tok`, `29.4s`), `ch5_p1` (`4064→746 tok`, `29.9s`), `ch7_p1` (`4139→896 tok`, `30.7s`) — tốn ~30s do dồn hàng đợi prefill lạnh.
+  - Lần 2 (`trunc=False`, hưởng prefix cache): `ch4_p1` (`4288→404 tok`, **`2.19s`**), `ch5_p1` (`4064→556 tok`, **`3.11s`**), `ch7_p1` (`4139→892 tok`, **`4.81s`**).
+  - Như vậy mức chậm **~2×** và tốn token **~2×** của `tron50` trong `BookSum` **chủ yếu do retry ở tầng harness (`verify_summary` / format `summarize_think`)**, không phải do `tron50` bị cắt hay bản thân decode chậm.
+
+### 7.3 Kết luận tạm thời (Đề xuất Hybrid)
+
+- **Không nên thay thẳng `summ-8b` bằng `tron50` trong luồng `BookSum` chính** trước khi xử lý tỷ lệ retry ~100% ở `mode2_l1` (hiện `tron50` gọi LLM gấp **1.9–2.3×**, tốn gấp **~2× token**, chậm ~2× ở `sequential`, và viết `aspect` ngắn hơn **2.1–2.8×** với `Citation Existence` thấp hơn ở `SAFE`).
+- **Kiến trúc Hybrid tối ưu:** giữ `summ-8b` (`:8180`) cho `BookSum` `sequential`/`aspect`, và dùng **`tron50` (`:8191`)** chuyên cho `summarize_request` (yêu cầu tự do), câu hỏi từ chối khi thiếu dữ kiện, và tác vụ chống spoiler/ràng buộc định dạng.
+- **Việc còn lại để chốt cuối cùng:** (1) cập nhật 4 file đã sửa lên B200, (2) chạy lại `D5` NIAH (`4k–30k`), (3) chạy `ALLOW_INCOMPLETE=1 --phase score` trên `cmp_summ8b_vs_tron50_smoke` (và cân nhắc `--profile full` 40 sách + chấm `BGE-M3` & `blind_booksum_ab.jsonl`).

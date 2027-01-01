@@ -315,14 +315,50 @@ def _check_json_keys(ans: str, keys: list[str], required_values: dict[str, str] 
     return True, "ok"
 
 
+def _chunk_long_text(text: str, chunk_chars: int = 550) -> list[str]:
+    """Split arbitrary Vietnamese prose (even single-line/no-blank-line files) into bounded chunks."""
+    chunks: list[str] = []
+    for raw_p in re.split(r"\n+", text):
+        p = raw_p.strip()
+        if not p:
+            continue
+        if len(p) <= chunk_chars:
+            chunks.append(p)
+            continue
+        # Break oversized blocks on sentence boundaries, then hard-wrap if still huge
+        buf = ""
+        for sent in re.split(r"(?<=[.!?…])\s+", p):
+            if not sent:
+                continue
+            if len(sent) > chunk_chars:
+                if buf:
+                    chunks.append(buf.strip())
+                    buf = ""
+                for i in range(0, len(sent), chunk_chars):
+                    piece = sent[i : i + chunk_chars].strip()
+                    if piece:
+                        chunks.append(piece)
+            elif len(buf) + len(sent) + 1 <= chunk_chars:
+                buf = f"{buf} {sent}".strip()
+            else:
+                if buf:
+                    chunks.append(buf.strip())
+                buf = sent
+        if buf:
+            chunks.append(buf.strip())
+    return [c for c in chunks if len(c) >= 40]
+
+
 def _build_haystack(approx_tokens: int, seed: int, book_text: str | None) -> list[str]:
-    """Generate deterministic Vietnamese paragraphs totaling ~approx_tokens."""
+    """Generate deterministic Vietnamese paragraphs strictly bounded to ~approx_tokens."""
     rng = random.Random(seed)
-    target_chars = approx_tokens * 3  # conservative Vietnamese ~3 chars/token
+    # Measured on B200 with vanban_sach.txt (30k chars = 9,271 tok -> 3.23 chars/tok);
+    # use 2.8 chars/tok to stay safely below max_model_len=32000 even at the 30k tier.
+    target_chars = int(approx_tokens * 2.8)
     if book_text and len(book_text.strip()) > 2000:
-        paras = [p.strip() for p in re.split(r"\n\s*\n", book_text) if len(p.strip()) >= 80]
+        paras = _chunk_long_text(book_text, chunk_chars=550)
         if not paras:
-            paras = [book_text[i : i + 600].strip() for i in range(0, len(book_text), 600)]
+            paras = [book_text[i : i + 550].strip() for i in range(0, len(book_text), 550) if book_text[i : i + 550].strip()]
     else:
         templates = [
             "Trong báo cáo định kỳ quý {q}, phòng kế hoạch ghi nhận lượng văn bản hành chính cần xử lý tăng nhẹ so với cùng kỳ. Các tổ công tác đã rà soát lại danh mục hồ sơ tồn đọng và thống nhất lịch kiểm tra thực địa tại các xã vùng ven nhằm đảm bảo tiến độ giải ngân chung của huyện.",
@@ -343,8 +379,15 @@ def _build_haystack(approx_tokens: int, seed: int, book_text: str | None) -> lis
     idx = 0
     while total < target_chars:
         p = paras[idx % len(paras)]
-        out.append(p)
-        total += len(p) + 2
+        remain = target_chars - total
+        if remain <= 0:
+            break
+        if len(p) > remain and out:
+            break
+        piece = p[:remain].strip() if len(p) > remain else p
+        if piece:
+            out.append(piece)
+            total += len(piece) + 2
         idx += 1
     rng.shuffle(out) if not book_text else None
     return out

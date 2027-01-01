@@ -236,7 +236,7 @@ def summarize_perf(out: Path, model_id: str, rounds: int) -> dict[str, Any]:
     return res
 
 
-def merge_runs(out: Path, skip_validate: bool = False) -> dict[str, Any]:
+def merge_runs(out: Path, skip_validate: bool = False, allow_incomplete: bool = False) -> dict[str, Any]:
     cfg = json.loads((out / "compare_config.json").read_text(encoding="utf-8"))
     model_a = cfg["model_a"]
     model_b = cfg["model_b"]
@@ -253,19 +253,21 @@ def merge_runs(out: Path, skip_validate: bool = False) -> dict[str, Any]:
     for m in (model_a, model_b):
         mid = m["id"]
         mdir = out / "checkpoints" / mid
-        if not (mdir / ".done").is_file():
+        if not allow_incomplete and not (mdir / ".done").is_file():
             raise ValueError(f"Checkpoint run not completed: {mid} ({mdir / '.done'} missing)")
         qdir = mdir / "quality"
-        if not skip_validate:
+        if not (qdir / "results.jsonl").is_file():
+            raise ValueError(f"Missing quality results: {qdir / 'results.jsonl'}")
+        if not skip_validate and not allow_incomplete:
             validate_results(qdir, manifest, [f"booksum_v3:{mid}"], list(QUALITY_MODES), exact=True)
         for rno in range(1, rounds + 1):
             for c in (1, 8):
                 pdir = out / "perf" / mid / f"c{c}_r{rno}"
                 if not pdir.is_dir():
                     continue
-                if not (pdir / ".done").is_file():
+                if not allow_incomplete and not (pdir / ".done").is_file():
                     raise ValueError(f"Incomplete perf block: {pdir}")
-                if not skip_validate:
+                if not skip_validate and not allow_incomplete:
                     validate_results(pdir, perf_manifest, [f"booksum_v3:{mid}"], list(PERF_MODES), exact=True)
         merged_lines.extend(ln for ln in (qdir / "results.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip())
         if (qdir / "artifacts" / "traces").is_dir():
@@ -622,12 +624,13 @@ def main() -> None:
     pm = sub.add_parser("merge", help="Merge checkpoint quality runs into arena-compatible layout")
     pm.add_argument("--out-dir", type=Path, required=True)
     pm.add_argument("--skip-validate", action="store_true")
+    pm.add_argument("--allow-incomplete", action="store_true", help="Merge partial runs missing .done (still requires quality/results.jsonl)")
     pr = sub.add_parser("report", help="Compute paired statistics & render compare_report.md")
     pr.add_argument("--out-dir", type=Path, required=True)
     args = ap.parse_args()
     out = args.out_dir.resolve()
     if args.cmd == "merge":
-        merge_runs(out, skip_validate=args.skip_validate)
+        merge_runs(out, skip_validate=args.skip_validate, allow_incomplete=args.allow_incomplete)
     else:
         build_stats_and_report(out)
 
