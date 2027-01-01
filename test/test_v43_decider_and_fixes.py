@@ -384,7 +384,7 @@ def test_run_eval_and_summarize_cascade_support(tmp_path: Any) -> None:
     assert '"--v3-decider-cascade"' in run_eval_src
     assert '"--v3-decider-cascade-accept"' in run_eval_src
     assert "decider_cascade_enabled=cascade_active" in run_eval_src
-    assert 'base_cache_ver = "v4.3-hybrid" if cascade_active else "v4.3"' in run_eval_src
+    assert 'base_cache_ver = "v4.4-hybrid" if cascade_active else "v4.4"' in run_eval_src
 
     suite_src = Path("benchmarks/safe_baselines/run_b200_suite.sh").read_text(encoding="utf-8")
     assert "--v3-decider-cascade" in suite_src

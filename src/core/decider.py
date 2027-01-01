@@ -749,7 +749,12 @@ class BookSumDecider:
             elif orig_tags and orig_tags[0] in tag_scores:
                 orig_tag = orig_tags[0]
                 orig_p, _ = tag_scores[orig_tag]
-                if orig_p >= threshold and (best_p - orig_p) < reanchor_margin:
+                orig_feats = tag_toks[orig_tag] | tag_proper_toks[orig_tag]
+                best_feats = tag_toks[best_tag] | tag_proper_toks[best_tag]
+                orig_ov = len(claim_feats & orig_feats)
+                best_ov = len(claim_feats & best_feats)
+                eff_margin = 0.03 if (orig_ov == 0 and best_ov >= 2) else reanchor_margin
+                if orig_p >= threshold and (best_p - orig_p) < eff_margin:
                     chosen_tags = [orig_tag]
                 else:
                     chosen_tags = [best_tag]

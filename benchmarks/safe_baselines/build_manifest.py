@@ -16,7 +16,10 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from metrics import build_book_profile, sha256_text
+try:
+    from benchmarks.safe_baselines.metrics import build_book_profile, sha256_text
+except ImportError:
+    from metrics import build_book_profile, sha256_text
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

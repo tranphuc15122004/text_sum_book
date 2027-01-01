@@ -3,11 +3,12 @@
 **Chẩn đoán định lượng, kiểm toán thống kê ghép cặp & các insight trọng yếu để bứt phá chất lượng tóm tắt**
 
 - **Ngày lập báo cáo:** `2026-12-30`
-- **Phạm vi đối chiếu chính (apples-to-apples trên B200):** `4` đợt chạy `booksum_v3:summ-8b` trên **cùng 40 sách held-out** (`165` `sample_uid` ghép cặp, tổng `660` lượt chạy + `660` phiếu **Luna Judge v2 `v2_full_context`** + `660` full traces + `160` đo phủ `BGE-M3`):
+- **Phạm vi đối chiếu chính (apples-to-apples trên B200):** `5` đợt chạy `booksum_v3:summ-8b` trên **cùng 40 sách held-out** (`165` `sample_uid` ghép cặp, tổng `825` lượt chạy + `825` phiếu **Luna Judge v2 `v2_full_context`** + `825` full traces + `200` đo phủ `BGE-M3`):
   - `v3.7` ([booksum_eval_v37_rejudge_v2](file:///home/tuantb/textsum_book/output/booksum_eval_v37_rejudge_v2/summary_report.md)) — mốc nền chấm lại bằng Luna v2
   - `v4.0` ([booksum_eval_v40_8b](file:///home/tuantb/textsum_book/output/booksum_eval_v40_8b/summary_report.md)) — kèm `4` baseline cùng B200 (`825` runs) & pairwise `n=30` vs `gpt-6-luna`
   - `v4.2` ([booksum_eval_v42_8b](file:///home/tuantb/textsum_book/output/booksum_eval_v42_8b/summary_report.md)) — `decider=:8300` *(lưu ý kỹ thuật mục 2.2)*
-  - `v4.3` ([booksum_eval_v43_8b](file:///home/tuantb/textsum_book/output/booksum_eval_v43_8b/summary_report.md)) — **Arm A** thuần `summ-8b` + `jev-8b-r2` tại `:8305` (`v3_synth_server=null`, `cascaded=0`)
+  - `v4.3-A` ([booksum_eval_v43_8b](file:///home/tuantb/textsum_book/output/booksum_eval_v43_8b/summary_report.md)) — **Arm A** thuần `summ-8b` + `jev-8b-r2` tại `:8305` (`v3_synth_server=null`, `cascaded=0`)
+  - `v4.3-B` ([booksum_eval_v43_cascade](file:///home/tuantb/textsum_book/output/booksum_eval_v43_cascade/summary_report.md)) — **Arm B** Decider-Gated Cascade (`summ-8b :8180 + jev-8b-r2 :8305 → summ-14b :8114`, `accept=3.8`, `cache_ver=v4.3-hybrid`; [báo cáo chi tiết 3 trang](file:///home/tuantb/textsum_book/doc/report/BookSum_v4.3_ArmB_Cascade_Evaluation_Report.pdf))
 - **Dữ liệu bổ trợ (tách riêng, không trộn vào delta B200):** `Checkpoint Arena` (`summ-0.6b → 8b`, `660` runs, [báo cáo Arena](file:///home/tuantb/textsum_book/doc/report/BookSum_v3.7_Checkpoint_Arena_Report.md)) và chuỗi kiểm thử `T4` (`v3.8`, `v3.9-R1/R2`, `v4.0-R1/R2`).
 - **Tài liệu & mã nguồn liên quan:** [v3.8](file:///home/tuantb/textsum_book/doc/report/BookSum_v3.8_Production_Upgrade_and_T4_Verification.md) · [v3.9](file:///home/tuantb/textsum_book/doc/report/BookSum_v3.9_8B_Production_Excellence_Report.md) · [v4.0](file:///home/tuantb/textsum_book/doc/report/BookSum_v4.0_SLLM_Parity_Report.md) · [v4.2](file:///home/tuantb/textsum_book/doc/report/BookSum_v4.2_B200_Forensic_and_Frontier_Report.md) · [v4.3](file:///home/tuantb/textsum_book/doc/report/BookSum_v4.3_Inheritance_and_Decider_Architecture.md).
 
@@ -27,8 +28,9 @@ Qua chu kỳ phát triển từ **v3.7 đến v4.3**, BookSum đã hoàn thành 
    - `mode1_decider_repair` chạy trên `14/25` sách (+`2.06s` độ trễ toàn mode, `+71%`), **giúp rõ ở `CONSTROVERSIAL`** (`IQ +0.40, F +0.80, GA +0.40`) nhưng **phản tác dụng ở `SAFE`** (`IQ -0.33, F -0.11, GA +0.00`, `+2.99s`).
 4. **Cần cảnh báo về `aspect_auto faithfulness` ở `v4.3` (`2.70 → 2.40, p=0.031*, +0/=14/-6`):** Sau khi bật `reanchor_existing=False` khi NLI đã chấm (`aspect.py:954`), không có sách nào tăng mà có 6 sách giảm `Faithfulness` (trộn lẫn ảo giác 8B và gán nhầm chương). Cần **A/B cô lập `reanchor_existing`** trước khi giữ làm mặc định.
 5. **Bộ đo hiện tại đang *che giấu thành công thật* ở Mode 4 và *khuếch đại nhiễu* ở split nhỏ:** Khi loại bỏ `10/20` câu `unanswerable` bị rò rỉ nguyên văn/gần nguyên văn từ chính sách gốc (*diagnostic hậu kiểm, không sửa ngưỡng Release Gate*), **`Abstention F1` của `v4.3` vọt từ `0.600` lên `0.900`** (`TA = 9/10 [90%]`, `FA = 1/40 [2.5%]`, `LEAKED = 0/10` bị từ chối nhầm!). Đồng thời `9/15` sách `SAFE` có `manifest.chapter_count == 0`, và ở `CTRL` (`n=5`), **1 cuốn sách xoay chuyển `20 pp`** (`MDE_80% = 50–61 pp`).
+6. **Kết quả chốt Arm B Cascade (`v4.3-B`, `8B → 14B`):** Routing thực tế đạt **`93.9% summ-8b / 6.1% summ-14b`** (`+538K` tok, `+8.0%`). **`summ-14b` thắng rõ ở Mode 3** (`casc=1, n=35`: **`Cross-Chapter +0.343*, p=0.0027`**, **`Citation Acc +0.371*, p=0.0068`**, `+2` gate `Luna Neutrality`), nhưng tổng gate Arm B tạm tụt `46 → 44` vì bug `intro.py:630-710` làm mất **"Dành cho ai / Không dành cho ai"** ở `9/9` ca chọn `14B` (**`audience_clarity -1.444*, p=0.0156`**, mất **`-4` gates** Mode 1), còn `query`/`sequential` có **`0/100` ca escalate**. Đồng thời tách text **byte-identical** giữa Arm A & B phát hiện **độ trôi `gpt-6-luna` giữa 2 phiên là `±0.15–0.30`** (`22%–39%` đổi điểm).
 
-> **Khuyến nghị hành động chốt:** Sửa ngay 3 bug P0 (1 ngày) + làm sạch bộ probe `v2`, sau đó **dừng vá prompt tuần tự trên `summ-8b`** để chạy thí nghiệm quyết định giữa **Arm B Cascade (`8b + jev-8b-r2 → summ-14b`)** và **SFT/GRPO có mục tiêu cho 8B** (tập trung gán vai/đối thoại, tổng hợp xuyên chương có rào đón, và trích dẫn ranh giới chương).
+> **Khuyến nghị hành động chốt:** Sửa ngay **4 bug P0** (thêm vá `intro.py` sau `cand_14`), chuẩn hóa **chấm pairwise mù `AB/BA`** thay cho pointwise khác phiên, chuyển Mode 3 sang **gọi thẳng `summ-14b`** (bỏ nháp `8B` để kéo `p50 16.0s → ~9–10s`), xây `eval_v2_clean`, và chuyển trọng tâm **từ vá prompt `8B` sang SFT/GRPO có mục tiêu (P3)** + đối chứng pairwise vs DeepSeek thật.
 
 ---
 
@@ -41,16 +43,17 @@ Qua chu kỳ phát triển từ **v3.7 đến v4.3**, BookSum đã hoàn thành 
 | **`v3.7` (rejudge v2)** | `eb7213c1f8` | `2514158811` | `165` | `165` | `165` | `:8300` | `v3.7` | `null` | `125/165` |
 | **`v4.0` (B200 8B)** | `1b7c974923` | `5b8c3f11c2` | `165` | `165` | `165` | `:8300` | `v4.0` | `null` | `125/165` |
 | **`v4.2` (B200 8B)** | `1b7c974923` | `5b8c3f11c2` | `165` | `165` | `165` | `:8300` | **`v4.0`** *(lưu ý)* | `null` | `125/165` |
-| **`v4.3` (Arm A 8B)** | `1b7c974923` | `5b8c3f11c2` | `165` | `165` | `165` | **`:8305`** | `v4.3` | `null` | `125/165` |
+| **`v4.3-A` (Arm A 8B)** | `1b7c974923` | `5b8c3f11c2` | `165` | `165` | `165` | **`:8305`** | `v4.3` | `null` | `125/165` |
+| **`v4.3-B` (Arm B Cascade)** | `1b7c974923` | `5b8c3f11c2` | `165` | `165` | `165` | **`:8305`** | `v4.3-hybrid` | `:8114 (summ-14b)` | `125/165` |
 
-- **Độ khớp ghép cặp:** `40/40` `book_id` và `165/165` khóa `(split, mode, book_id, probe_id)` trùng khớp hoàn toàn giữa cả 4 đợt chạy; `0` khác biệt `genre` hay `chapter_count` giữa `manifest` `v3.7` và `v4.0/4.2/4.3`.
-- **Cùng trọng tài:** Toàn bộ `660` phiếu đều dùng **`gpt-6-luna` với rubric `v2_full_context`** (`full_text` cho `30/40` sách, `12` lát cắt đều cho `10` siêu sách `>65K`, `intro_head_excerpt` cho `40/40` sách, chặn chấm ảo trích dẫn rỗng).
+- **Độ khớp ghép cặp:** `40/40` `book_id` và `165/165` khóa `(split, mode, book_id, probe_id)` trùng khớp hoàn toàn giữa cả **5** đợt chạy; `0` khác biệt `genre` hay `chapter_count` giữa `manifest` `v3.7` và `v4.0/4.2/4.3-A/4.3-B`.
+- **Cùng trọng tài:** Toàn bộ **`825`** phiếu đều dùng **`gpt-6-luna` với rubric `v2_full_context`** (`full_text` cho `30/40` sách, `12` lát cắt đều cho `10` siêu sách `>65K`, `intro_head_excerpt` cho `40/40` sách, chặn chấm ảo trích dẫn rỗng).
 
 ### 2.2. Hai điểm minh bạch bắt buộc ghi nhận (Ranh giới diễn giải)
 
 1. **Dấu vân tay `v4.2`:** Dù `results.jsonl` của `booksum_eval_v42_8b` ghi `v3_cache_version='v4.0'` (do chưa bump hoặc dùng cấu hình cache cũ khi deploy), log trace xác nhận `v4.2` **đã thực thi mã mới hơn `v4.0`** (xuất hiện stage `mode3_nli_repair_5`, nhãn `[Phần N]` xuất hiện ở Mode 3: `0 → 11 / 6`, `phantom_citations_removed` giảm `14 → 4`, thời gian chạy `2026-12-29 19:48–20:53`). Tuy vậy, việc `cache_version` trùng `v4.0` có nguy cơ làm tái sử dụng nhầm cache `index` cũ trên máy B200.
-2. **`v4.3` hiện mới là Arm A (thuần `summ-8b`):** Trong `run_meta.json` của `booksum_eval_v43_8b`, `v3_synth_server = null` và `cascaded = 0/25`. Ngoài ra `decider_url` đổi sang `:8305` (so với `:8300` ở `v3.7–v4.2`). Vì vậy, báo cáo này **chưa đánh giá nhánh Cascade `8b → 14b` (Arm B)** — nhánh đó vẫn cần một đợt chạy đối chứng riêng.
-3. **Biến số thời gian thực thi:** `sum_lat` là tổng `latency_s` từng request (`1358s → 1899s → 1880s → 1913s`), khác với tổng `latency_s` trong `call_logs` (cao hơn do các lời gọi song song trong Mode 2/3/4). Ở `v3.7`, `thinking_chars=0` là do lỗi telemetry cũ chưa bóc `<think>` inline (đã sửa từ `v3.8`, nên `think>0` nhảy `0 → 150/153/156` trên `165` lượt).
+2. **Phân tách `v4.3-A` vs `v4.3-B` & độ trôi judge:** Trong `booksum_eval_v43_8b` (Arm A), `v3_synth_server = null` và `cascaded = 0/25`. Đợt **`booksum_eval_v43_cascade` (Arm B)** đã bổ sung đầy đủ `--v3-decider-cascade` (`accept=3.8`, `v3_cache_version=v4.3-hybrid`, ghi rõ `call_logs[*].model`), đạt tỷ lệ `summ-8b` `93.9%` / `summ-14b` `6.1%` calls. Hai đợt `v4.3` đều dùng `decider_url=:8305` (so với `:8300` ở `v3.7–v4.2`). Lưu ý độ trôi `gpt-6-luna` giữa hai phiên được đo trực tiếp trên các bản tóm tắt trùng text 100% tại **Insight 8**.
+3. **Biến số thời gian thực thi:** `sum_lat` là tổng `latency_s` từng request (`1358s → 1899s → 1880s → 1913s → 2328s`), khác với tổng `latency_s` trong `call_logs` (cao hơn do các lời gọi song song trong Mode 2/3/4). Ở `v3.7`, `thinking_chars=0` là do lỗi telemetry cũ chưa bóc `<think>` inline (đã sửa từ `v3.8`, nên `think>0` nhảy `0 → 150/153/156` trên `165` lượt).
 
 ---
 
@@ -63,7 +66,8 @@ Qua chu kỳ phát triển từ **v3.7 đến v4.3**, BookSum đã hoàn thành 
 | **v3.9** *(27/12)* | Tối ưu cho mô hình 7B/8B cục bộ | OCR/CamelCase tiếng Việt, gắn subtitle chương trần, `verify_and_reanchor_citations()`, `mode3_verify`, `toc_only_single_shot`, cứu câu hỏi tổng hợp rộng Mode 4 | T4 `Qwen2.5-7B-4bit` (`46/46` Luna): `Clean 100%`, `AbstF1 1.00`, `Spoiler 0%`, `DROPPED_BODY 0/40` |
 | **v4.0** *(27–28/12)* | Phá trần "mù" chunk dài & mất neo trích dẫn | **BGE-M3 cửa sổ câu chồng lấn + MaxSim**, **Shallow Anchored Pyramid + `Extract-S`**, **Decider quét toàn sách**, **Evidence-Overlap + MMR + `reanchor_citations_nli`**, `_recover_chapters_from_toc()`, tùy chọn hybrid `synth_server` | T4 R1/R2 + **B200 đầy đủ (`825` runs)**: **`46/86` PASS**, `#1` Mode 2 ở `23/40` sách (`57.5%`), pairwise vs `gpt-6-luna` `0W/1T/29L` |
 | **v4.1–v4.2** *(28–29/12)* | Chống 8B tự bịa số chương & kiểm toán bộ đo | Canonical `BookIndex` helpers, **Opaque Slot-ID `[S1..Sk] → [Chương X]`** (Mode 3/4), tách vai trò lời tựa Mode 1, bibliographic rescue + false-premise refusal Mode 4, `audit_probes.py` | **B200 (`165` runs)**: **`44/86` PASS**, `SAFE/intro Avg 4.10`, `Unsup/100w` `aspect_*` giảm mạnh, `CTRL/query FA 0.20` |
-| **v4.3** *(29–30/12)* | Khai thác tối đa Decision Model `jev-8b-r2` & vá 7 lỗi trace v4.2 | `decider.py` (`k=5`, strip đủ tag, `reanchor_existing=False`), tách `Phần` vs `Chương` Mode 3, vá `Thuatbanhang Ch.17` & `cua-tiem`, **Draft-vs-Polish Gate (`judge_pair`)** Mode 2, `meta_unanswerable_abstain` Mode 4, nối `decider` vào Mode 1, chuẩn bị Cascade `8b → 14b` | **B200 Arm A (`165` runs)**: **`46/86` PASS**, `CTRL/query FA = 0.00 (PASS)`, `SAFE/intro 5/6 PASS`, phát sinh 2 tác dụng phụ mới ở Mode 1/3 (mục 5.4) |
+| **v4.3-A** *(29–30/12)* | Khai thác tối đa Decision Model `jev-8b-r2` & vá 7 lỗi trace v4.2 | `decider.py` (`k=5`, strip đủ tag, `reanchor_existing=False`), tách `Phần` vs `Chương` Mode 3, vá `Thuatbanhang Ch.17` & `cua-tiem`, **Draft-vs-Polish Gate (`judge_pair`)** Mode 2, `meta_unanswerable_abstain` Mode 4, nối `decider` vào Mode 1 | **B200 Arm A (`165` runs)**: **`46/86` PASS**, `CTRL/query FA = 0.00 (PASS)`, `SAFE/intro 5/6 PASS`, phát sinh 2 tác dụng phụ mới ở Mode 1/3 (mục 5.4) |
+| **v4.3-B** *(30/12)* | Kiểm chứng **Decider-Gated Cascade (`8B + jev-8b-r2 → 14B`)** | Bổ sung cờ `--v3-decider-cascade`, ghi `call_logs[*].model`, `cache_ver=v4.3-hybrid`, ngưỡng `accept=3.8`, công cụ `summarize_cascade.py` | **B200 Arm B (`165` runs)**: `44/86` PASS (**Mode 3 `+2` Neutrality**, **`Cross-Ch +0.34*` / `CiteAcc +0.37*`**; Mode 1 `-4` gates do bug mất audience ở `9/9` ca `14B`; `query/seq 0/100` escalate) |
 
 ---
 
@@ -74,16 +78,16 @@ Qua chu kỳ phát triển từ **v3.7 đến v4.3**, BookSum đã hoàn thành 
 
 ### 4.1. Tổng quan chỉ số vận hành & Release Gates (`booksum_v3:summ-8b`, `N=165`/đợt)
 
-| Chỉ số toàn cục | `v3.7` (rj v2) | `v4.0` | `v4.2`* | `v4.3` (Arm A) | Thay đổi `v3.7 → v4.3` |
-|---|---:|---:|---:|---:|---|
-| **Release Gates PASS / 86** | `42` | **`46`** | `44` | **`46`** | **`+4` cổng** (`+8` vs `summ_infer`/`truncate_ss`, `+18` vs `anhha_think`) |
-| **OK Rate / Clean Rate** | `100% / 100%` | `100% / 100%` | `100% / 100%` | `100% / 100%` | Ổn định tuyệt đối ở cả 5 bucket `<4K → >128K` |
-| **Lượt dính CJK / Boilerplate** | `6 / 7` | **`0 / 1`** | **`0 / 1`** | `0 / 2` | CJK bị triệt tiêu **100%** |
-| **Tổng token (`165` lượt)** | `7.61M` | **`6.50M`** | `6.69M` | `6.75M` | **`-0.86M` (`-11.3%`)** |
-| **Tổng lời gọi LLM (`call_logs`)** | `1,919` | `1,993` | `1,942` | `1,990` | `+3.7%` (do thêm bước verify/repair) |
-| **Chạm trần `length` (`call_logs`)** | `190` (`9.90%`) | `100` (`5.02%`) | `95` (`4.89%`) | **`83` (`4.17%`)** | **`-57.9%` tỷ lệ** (nhưng `67/83` nằm ở `mode4_rel`) |
-| **Traces có `decider` dict** | `33/165` | `32/165` | `32/165` | **`56/165`** | Mở rộng sang toàn bộ `25` lượt Mode 1 `intro` |
-| **Tổng `sum_lat` (tuần tự)** | `1,358s` | `1,899s` | `1,880s` | `1,913s` | `+40.9%` (chủ yếu do tăng chất lượng Mode 2 L3 + Mode 1 repair) |
+| Chỉ số toàn cục | `v3.7` (rj v2) | `v4.0` | `v4.2`* | `v4.3-A` | `v4.3-B` | Thay đổi `v3.7 → v4.3-B` |
+|---|---:|---:|---:|---:|---:|---|
+| **Release Gates PASS / 86** | `42` | **`46`** | `44` | **`46`** | `44` | **`+2`** (`46` nếu vá bug `intro`) |
+| **OK Rate / Clean Rate** | `100% / 100%` | `100% / 100%` | `100% / 100%` | `100% / 100%` | `100% / 100%` | Ổn định tuyệt đối ở cả 5 bucket |
+| **Lượt dính CJK / Boilerplate** | `6 / 7` | **`0 / 1`** | **`0 / 1`** | `0 / 2` | `0 / 2` | CJK bị triệt tiêu **100%** |
+| **Tổng token (`165` lượt)** | `7.61M` | **`6.50M`** | `6.69M` | `6.75M` | `7.29M` | **`-0.32M` (`-4.2%`)** (`14B: 0.57M`) |
+| **Tổng lời gọi LLM (`call_logs`)** | `1,919` | `1,993` | `1,942` | `1,990` | `2,089` | `+8.9%` (`14B: 127` / `6.1%`) |
+| **Chạm trần `length` (`call_logs`)** | `190` (`9.90%`) | `100` (`5.02%`) | `95` (`4.89%`) | **`83` (`4.17%`)** | `88` (`4.21%`) | **`-57.5%` tỷ lệ** (`mode4_rel: 67/88`) |
+| **Traces có `decider` dict** | `33/165` | `32/165` | `32/165` | `56/165` | **`57/165`** | Gồm `25/25` Mode 1 `intro` |
+| **Tổng `sum_lat` (tuần tự)** | `1,358s` | `1,899s` | `1,880s` | `1,913s` | `2,328s` | `+415s` vs `v4.3-A` (chủ yếu Mode 3 `14B`) |
 
 ### 4.2. So sánh với 4 baseline kiến trúc khác trên cùng B200 (`v4.0`, Luna Judge v2)
 
@@ -128,18 +132,20 @@ Qua chu kỳ phát triển từ **v3.7 đến v4.3**, BookSum đã hoàn thành 
 
 ### 4.4. Bảng điểm chi tiết 10 ô `(Split, Mode)` (`Luna Judge v2` & Gate)
 
-| Split / Mode | `v3.7` (rj v2) | `v4.0` | `v4.2`* | `v4.3` (Arm A) | Gate `v4.3` (P/F) |
-|---|---|---|---|---|---|
-| `SAFE / intro` (`IQ / GA / Sp%`) | `3.40 / 3.75 / 5.0%` | `3.55 / 3.85 / 0.0%` | **`3.70`** `/ 3.95 / 0.0%` | `3.60 /` **`≥4.0 PASS`** `/ 0.0%` | **`5 / 1`** |
-| `CTRL / intro` (`IQ / GA / Sp%`) | `2.00 / 2.00 / 20.0%` | **`3.00 / 3.00`** `/ 20.0%` | `2.60 / 2.60 / 20.0%` | **`3.00 / 3.00`** `/ 20.0%` | `5 / 3` |
-| `SAFE / sequential` (`C / F / R / V`) | `3.03 / 2.57 / 2.73 / 2.80` | **`3.67`** `/ 2.90 / 3.07 / 3.13` | `3.23 /` **`2.93 / 3.30 / 3.33`** | `3.30 / 2.83 / 3.10 / 3.30` | `6 / 4` |
-| `CTRL / sequential` (`C / F / R / V / N`) | `2.40 / 2.00 / 1.90 / 2.00 / 3.30` | **`3.10`** `/ 2.50 / 2.90 / 3.00 /` **`3.40`** | `2.70 /` **`3.10 / 3.20 / 3.30`** `/ 3.20` | `2.90 / 2.70 / 3.10 /` **`3.30`** `/ 3.10` | `6 / 6` |
-| `SAFE / aspect_auto` (`Cov / Cite / CiteEx`) | `3.13 / 2.07 / 0.883` | `3.27 /` **`2.40`** `/ 0.821` | `3.20 / 2.20 /` **`0.857`** | **`3.33`** `/ 2.27 / 0.756` | `3 / 4` |
-| `CTRL / aspect_auto` (`Cov / Cite / F`) | `2.40 / 1.60 / —` | **`2.80`** `/ 1.80 / 2.20` | `2.60 / 1.80 /` **`2.20`** | `2.60 / 1.80 / 1.80` | `5 / 4` |
-| `SAFE / aspect_custom` (`Cov / Cite / CiteEx`) | `2.93 / 2.33 / 0.823` | `3.07 / 2.27 / 0.791` | **`3.20`** `/ 2.33 /` **`0.839`** | `3.00 /` **`2.47`** `/ 0.776` | `3 / 4` |
-| `CTRL / aspect_custom` (`Cov / Cite / F`) | `2.20 /` **`2.40`** `/ —` | `2.60 / 1.80 /` **`2.20`** | `2.60 / 2.00 /` **`2.20`** | **`2.80`** `/ 1.60 / 2.00` | `5 / 4` |
-| `SAFE / query` (`Rel / F / Cite / FA`) | `2.49 / 2.84 / 2.36 / —` | `3.36 / 3.58 /` **`3.29`** `/ 0.00` | **`3.44`** `/ 3.51 / 3.11 / 0.03` | `3.36 /` **`3.60`** `/ 3.02 / 0.03` | `3 / 5` |
-| `CTRL / query` (`Rel / F / Cite / FA`) | `2.73 / 3.00 / 2.40 / —` | `2.80 / 2.87 / 2.60 / 0.40` | **`3.00`** `/ 3.00 / 2.60 / 0.20` | `2.87 /` **`3.07`** `/ 2.53 /` **`0.00`** | **`5 / 5`** |
+| Split / Mode | `v3.7` (rj v2) | `v4.0` | `v4.2`* | `v4.3-A` | `v4.3-B` (Casc) | Gate `A→B` |
+|---|---|---|---|---|---|---|
+| `SAFE / intro` (`IQ/GA/Sp%`) | `3.40/3.75/5%` | `3.55/3.85/0%` | **`3.70`**`/3.95/0%` | `3.60/≥4.0/0%` | `3.65/3.85/5%` | `5/1 → 2/4` |
+| `CTRL / intro` (`IQ/GA/Sp%`) | `2.00/2.00/20%` | **`3.00/3.00`**`/20%` | `2.60/2.60/20%` | **`3.00/3.00`**`/20%` | `2.80/3.00/20%` | `5/3 → 4/4` |
+| `SAFE / seq` (`C/F/R/V`) | `3.03/2.57/2.73/2.80` | **`3.67`**`/2.90/3.07/3.13` | `3.23/2.93/3.30/3.33` | `3.30/2.83/3.10/3.30` | `3.50/3.27/3.20/3.30`† | `6/4 → 6/4` |
+| `CTRL / seq` (`C/F/R/V/N`) | `2.40/2.00/1.90/2.00/3.30` | `3.10/2.50/2.90/3.00/3.40` | `2.70/`**`3.10`**`/3.20/3.30/3.20` | `2.90/2.70/3.10/3.30/3.10` | `3.10/2.80/3.00/3.00/3.30`† | `6/6 → 6/6` |
+| `SAFE / aa` (`Cov/Cite/CiteEx`) | `3.13/2.07/0.883` | `3.27/2.40/0.821` | `3.20/2.20/`**`0.857`** | **`3.33`**`/2.27/0.756` | `3.13/`**`2.53`**`/0.747` | `3/4 → 3/4` |
+| `CTRL / aa` (`Cov/Cite/F`) | `2.40/1.60/—` | `2.80/1.80/2.20` | `2.60/1.80/`**`2.20`** | `2.60/1.80/1.80` | **`3.00/2.60`**`/2.00` | `5/4 →` **`6/3`** |
+| `SAFE / ac` (`Cov/Cite/CiteEx`) | `2.93/2.33/0.823` | `3.07/2.27/0.791` | `3.20/2.33/`**`0.839`** | `3.00/2.47/0.776` | **`3.27/2.53`**`/0.777` | `3/4 → 3/4` |
+| `CTRL / ac` (`Cov/Cite/F`) | `2.20/`**`2.40`**`/—` | `2.60/1.80/2.20` | `2.60/2.00/2.20` | `2.80/1.60/2.00` | `2.80/2.00/2.00` | `5/4 →` **`6/3`** |
+| `SAFE / query` (`Rel/F/Cite/FA`) | `2.49/2.84/2.36/—` | `3.36/3.58/3.29/0.00` | `3.44/3.51/3.11/0.03` | `3.36/`**`3.60`**`/3.02/0.03` | `3.49/3.56/3.20/0.03`† | `3/5 → 3/5` |
+| `CTRL / query` (`Rel/F/Cite/FA`) | `2.73/3.00/2.40/—` | `2.80/2.87/2.60/0.40` | `3.00/3.00/2.60/0.20` | `2.87/3.07/2.53/`**`0.00`** | `3.13/3.27/2.73/`**`0.00`**† | `5/5 → 5/5` |
+
+*† Lưu ý: `sequential` và `query` ở `v4.3-B` có **`0` call `14B`** — dao động so với `v4.3-A` phản ánh độ trôi judge `gpt-6-luna` giữa 2 phiên + jitter batching GPU (chi tiết Insight 8).*
 
 ---
 
@@ -267,27 +273,41 @@ Chuỗi biến động Mode 2 (`v4.0 → v4.2 → v4.3`) phơi bày rõ bài to�
 
 ---
 
+### Insight 8 — Kết quả thực nghiệm Arm B Cascade (`8B → 14B`) & Độ trôi `gpt-6-luna` giữa 2 phiên
+
+![Hình 6 — So sánh Paired Arm B vs Arm A và độ trôi judge gpt-6-luna](figures/v43_arm_b/fig1_armb_paired_and_drift.png)
+
+- **Phân bổ routing lệch mạnh giữa các mode (`1,962` calls `8B` [93.9%] vs `127` calls `14B` [6.1%], `+538K` tok):** `aspect_auto 18/20` (`p50 6.67→15.97s`, `×2.4`), `aspect_custom 17/20` (`p50 3.89→11.42s`, `×2.9`), `intro 15/25` (`9` picked, `p50 5.01→7.02s`), nhưng **`query 0/60` và `sequential 0/40`** (chứng minh `accept=3.8` trên `jev-8b-r2` quá dễ tay ở Mode 2/4).
+- **`14B` tạo đỉnh mới ở Mode 3 (`casc_called=True`, `n=35`):** `Cross-Chapter Synthesis` **`3.286 → 3.629 (+0.343*, p=0.0027, 14W/19T/2L)`**, `Citation Accuracy` **`2.171 → 2.543 (+0.371*, p=0.0068, 14W/18T/3L)`**, `Faithfulness` `2.486 → 2.657 (+0.171, p=0.0578, 8W/25T/2L)`, đồng thời **mới vượt `Luna Neutrality`** trên cả `CTRL/aspect_auto` & `CTRL/aspect_custom` (`+2` gates). Tuy nhiên `lam-dieu-quan-trong` vẫn mất `36/46` (`78.3%`) citation bị strip — xác nhận `14B` không tự sửa bug `[Phần N]`.
+- **Bug Mode 1 (`intro.py:630-710`) làm Arm B mất `-4` gates:** Trên **`9/9` (`100%`)** sách `picked_14b=True`, `cand_14` ghi đè `summary` sau bước bù **"Dành cho ai / Không dành cho ai"** và bỏ qua `mode1_spoiler_audit` → **`audience_clarity` sập `3.667 → 2.222 (-1.444*, p=0.0156, 0W/2T/7L)`** (`intro_quality` lại tăng nhẹ `3.222 → 3.444`).
+- **Độ trôi judge đo trực tiếp trên văn bản byte-identical giữa `v4.3-A` và `v4.3-B`:** `query (n=59 trùng)` trôi `CiteAcc +0.186` (`29%` đổi) & `Rel +0.169` (`39%` đổi); `sequential (n=10 trùng)` trôi `Faith +0.300` (`30%` đổi) & `Comp +0.200` (`20%` đổi); `intro (n=6 trùng)` trôi `Faith/GA -0.333` (`33%` đổi). **Hệ quả:** mọi phép so sánh pointwise khác phiên nhỏ hơn `±0.30` đều phải kiểm chứng lại bằng **pairwise mù đảo vị trí (`AB/BA`) trong cùng prompt** *(chi tiết từng sách xem [BookSum_v4.3_ArmB_Cascade_Evaluation_Report.pdf](file:///home/tuantb/textsum_book/doc/report/BookSum_v4.3_ArmB_Cascade_Evaluation_Report.pdf))*.
+
+![Hình 7 — Chi phí độ trễ & Tiến hóa Mode 3 từ v3.7 đến v4.3-B](figures/v43_arm_b/fig2_armb_cost_latency_evolution.png)
+
+---
+
 ## 6. Lộ Trình Cải Thiện Ưu Tiên Theo ROI (`P0 → P3`)
 
 | Ưu tiên | Hạng mục & Vị trí sửa | Chi phí | Kỳ vọng tác động đo được | Tiêu chí xác nhận |
 |---|---|---|---|---|
-| **P0** *(sửa ngay, <1 ngày)* | **1. Mở trần `mode4_rel_batch`** ([query.py:732](file:///home/tuantb/textsum_book/src/modes/query.py#L732)): `max_tokens: 512 → 1024` (hoặc ép format 4 dòng JSON thuần, cấm prose) + tăng trần `mode2_l2_reduce` (`13` ca trunc). | Rất thấp (5–15 dòng) | Xóa **`~81%`** số lần cắt cụt (`4.17% → <0.5%`), giảm fallback pointwise & latency Mode 4 | `call_logs` `mode4_rel` truncated `< 2%` |
-| **P0** *(sửa ngay, <1 ngày)* | **2. Đồng bộ `valid_labels` cho `[Phần N]`** ([aspect.py:948](file:///home/tuantb/textsum_book/src/modes/aspect.py#L948) + `verifier.py`) & **bump `cache_version` nghiêm ngặt** (tránh nhầm cache như `v4.2`). | Thấp | Thu hồi `~44` trích dẫn bị gỡ nhầm ở `lam-dieu-quan-trong` & `dinh-gia-thong-minh`, kéo `SAFE CiteEx` về `≥ 0.88–0.92` | `phantom_citations_removed` Mode 3 `< 10` và `SAFE CiteEx ≥ 0.86` |
-| **P0** *(sửa ngay, <1 ngày)* | **3. Thu hẹp `mode1_decider_repair`** ([intro.py](file:///home/tuantb/textsum_book/src/modes/intro.py)) & sửa nhận diện `genre=fiction` cho `franny-tang-hinh` + chặn spoiler recap ở đầu truyện. | Thấp | Tiết kiệm `~2.5–3s`/sách `SAFE/intro`, hết hồi quy `IQ -0.33`, hướng tới **`Spoiler = 0/25`** | `SAFE/intro p50 < 3.2s`, `IQ ≥ 3.7`, `CTRL/intro Sp% = 0%` |
+| **P0** *(sửa ngay, <1 ngày)* | **1. Mở trần `mode4_rel_batch`** ([query.py:732](file:///home/tuantb/textsum_book/src/modes/query.py#L732)): `max_tokens: 512 → 1024` (hoặc ép format 4 dòng JSON thuần, cấm prose) + tăng trần `mode2_l2_reduce` (`13–16` ca trunc). | Rất thấp (5–15 dòng) | Xóa **`~76–81%`** số lần cắt cụt (`4.2% → <0.5%`), giảm fallback pointwise & latency Mode 4 | `call_logs` `mode4_rel` truncated `< 2%` |
+| **P0** *(sửa ngay, <1 ngày)* | **2. Đồng bộ `valid_labels` cho `[Phần N]`** ([aspect.py:948](file:///home/tuantb/textsum_book/src/modes/aspect.py#L948) + `verifier.py`) & **bump `cache_version` nghiêm ngặt** (tránh nhầm cache như `v4.2`). | Thấp | Thu hồi `~36–44` trích dẫn bị gỡ nhầm ở `lam-dieu-quan-trong` & `dinh-gia-thong-minh`, kéo `SAFE CiteEx` về `≥ 0.88–0.92` | `phantom_citations_removed` Mode 3 `< 10` và `SAFE CiteEx ≥ 0.86` |
+| **P0** *(sửa ngay, <1 ngày)* | **3. Vá `mode1_intro_cascade14b` + thu hẹp `mode1_decider_repair`** ([intro.py:630-710](file:///home/tuantb/textsum_book/src/modes/intro.py#L630-L710)) & sửa `genre=fiction` cho `franny-tang-hinh`. | Thấp (~15 dòng) | Lấy lại ngay **`3–4` Release Gates Mode 1** (`audience_clarity`), tiết kiệm `~2.5–3s`/sách `SAFE/intro`, hướng tới `Spoiler = 0/25` | `Audience Both Sides ≥ 0.90`, `IQ ≥ 3.7`, `CTRL/intro Sp% = 0%` |
 | **P1** *(1–2 ngày)* | **4. A/B cô lập `reanchor_existing` (Mode 3) & siết trần độ dài sách `4K–16K` (Mode 2)**: không để `v4.3` phình `franny`/`tien-cua`. | Thấp | Kiểm chứng nguyên nhân `aspect_auto Faith -0.30 (p=0.031*)`; kéo `Conciseness` lại `≥ 3.0` mà giữ `Comp ≥ 3.4` | `aspect_auto Faith ≥ 2.75`, `Seq Conc ≥ 3.0` |
-| **P1** *(1–2 ngày)* | **5. Xuất bộ đo `eval_v2_clean` song song (không xóa v1)**: thay `10` câu `unanswerable` rò, điền đủ `chapter_count` cho `9` sách `SAFE` đang `=0`, sửa `4` sách lệch `genre`, và **tăng `CTRL` lên `≥20` sách** (hạ `MDE` từ `50–61 pp` xuống `~25 pp`). | Trung bình | Xóa ảo giác `AbstF1=0.60` vs thực `0.90`, giảm nhiễu Release Gate | `bad_unanswerable = 0`, `manifest.chapter_count` khớp `100%` |
-| **P2** *(thí nghiệm quyết định)* | **6. Chạy Arm B Decider-Gated Cascade (`summ-8b + jev-8b-r2 → summ-14b` trên `:8114`)** + chấm **Pairwise đối đầu DeepSeek thật bằng trọng tài trung lập (`gpt-6-luna`)** trên tập sách sạch. | `1` lượt B200 | Đo chính xác lượng `Faithfulness` tăng thêm từ `14B` ở bước L3 / Mode 3 / Mode 1 (nếu ~10–15% call lên 14B) | `Seq Faith ≥ 3.5+`, `W+T ≥ 40–50%` vs DeepSeek |
+| **P1** *(1–2 ngày)* | **5. Xuất bộ đo `eval_v2_clean` song song + chuyển sang Pairwise mù `AB/BA`**: thay `10` câu `unanswerable` rò, điền đủ `chapter_count` cho `9` sách `SAFE`, sửa `4` sách lệch `genre`, tăng `CTRL` lên `≥20` sách. | Trung bình | Xóa ảo giác `AbstF1=0.60` vs thực `0.90`, triệt tiêu độ trôi judge `±0.15–0.30` | `bad_unanswerable = 0`, chấm `AB/BA` đảo vị trí cho mọi A/B mới |
+| **P2** *(✅ Arm B đã xong — tối ưu Hybrid)* | **6. Arm B Cascade (`v4.3-B`) đã hoàn tất.** Tiếp theo: gọi **trực tiếp `summ-14b` cho Mode 3** (bỏ nháp `8B` + judge trên 85–90% ca), tắt/hiệu chỉnh lại gate Mode 2/4 (`0/100` escalate), và chạy **Pairwise mù `AB/BA` vs DeepSeek thật** trên `eval_v2_clean`. | `1` lượt B200 | Giữ đỉnh `Cross-Ch 3.65` / `CiteAcc 2.55` ở Mode 3 nhưng giảm **`p50 16.0s → ~9–10s`** | `Mode 3 p50 ≤ 10s`, `W+T ≥ 40–50%` vs DeepSeek |
 | **P3** *(đòn bẩy gốc)* | **7. Huấn luyện SFT/GRPO có mục tiêu cho `summ-8b` (`summ_agent_rl`)**: dữ liệu nhắm đúng 3 điểm yếu nhất của mục 5.7 (gán đúng chủ thể/lời thoại truyện hư cấu & `>128K`, nén trung thực khoa học phổ thông nhiều số liệu, ranh giới chương độc nhất & không lộ cao trào). | Cao | Giải quyết **tận gốc** trần ngữ nghĩa `8B` thay vì phụ thuộc `14B`/prompt | Vượt `Seq Faith ≥ 3.8`, `Aspect CiteAcc ≥ 3.5` trên thuần `8B` |
 
-> **Quy tắc dừng/chuyển hướng rõ ràng:** Sau khi hoàn tất `P0 + P1` (3 ngày kỹ thuật) và chạy `P2` (Arm B `8b → 14b` vs DeepSeek): nếu **Arm A thuần `8B` vẫn giữ `Faith < 3.1`** trong khi **Arm B `8b → 14b` vượt rõ (`+0.5` trở lên, `p < 0.05`)**, hãy **dừng hoàn toàn việc vá prompt trên `8B`** và chuyển trọng tâm sang triển khai **Hybrid 90/10 (`8B` map + `14B` synthesize)** hoặc đầu tư toàn lực cho **P3 (`SFT/GRPO` từ teacher trace)**.
+> **Quy tắc chuyển hướng sau khi hoàn tất `v4.3-B`:** Bằng chứng thực nghiệm đã xác nhận **Hybrid `8B` (Mode 1/2/4) + `14B` (Mode 3)** đem lại lợi ích rõ và rẻ (`+8%` tổng token, `+0.34*–0.37*` ở Mode 3, `+2` Neutrality gates). Sau khi vá **4 bug P0** và xác nhận trên **`eval_v2_clean` + Pairwise `AB/BA`**, hãy **dừng vá prompt tuần tự trên `summ-8b`** để đầu tư nguồn lực chính vào **P3 (`SFT/GRPO` từ teacher trace)**.
 
 ---
 
 ## 7. Phụ Lục Tái Lập Số Liệu & Kiểm Toán
 
-Toàn bộ con số, kiểm định `Wilcoxon`, `Bootstrap 95% CI`, `Wilson 95% CI`, `McNemar exact`, `MDE_80%` và 5 biểu đồ trong báo cáo đều được sinh tất định từ dữ liệu thô (`results.jsonl`, `luna_scores.jsonl`, `bge_coverage.jsonl`, `artifacts/traces/*.json`, `probe_hygiene_audit.json`) bằng `uv run` cô lập:
+Toàn bộ con số, kiểm định `Wilcoxon`, `Bootstrap 95% CI`, `Wilson 95% CI`, `McNemar exact`, `MDE_80%` và 7 biểu đồ trong báo cáo đều được sinh tất định từ dữ liệu thô (`results.jsonl`, `luna_scores.jsonl`, `bge_coverage.jsonl`, `artifacts/traces/*.json`, `probe_hygiene_audit.json`) bằng `uv run` cô lập:
 
-- Script kiểm toán thống kê ghép cặp: `audit_evolution.py` (kết quả: `audit_results.json`)
-- Script truy vết nguyên nhân sâu `v4.0 → v4.3`: `forensic_deep_dive.py` & `diagnose_v43_mysteries.py` (`forensic_results.json`)
-- Script vẽ 5 biểu đồ tiếng Việt: `generate_charts.py` → [doc/report/figures/v37_to_v43/](file:///home/tuantb/textsum_book/doc/report/figures/v37_to_v43)
+- Script kiểm toán thống kê ghép cặp: `audit_evolution.py` (`audit_results.json`) & `audit_arm_b.py` (`audit_arm_b.json`)
+- Script truy vết nguyên nhân sâu `v4.0 → v4.3-B`: `forensic_deep_dive.py` & `diagnose_v43_mysteries.py` (`forensic_results.json`)
+- Script vẽ 7 biểu đồ tiếng Việt: `generate_charts.py` → [doc/report/figures/v37_to_v43/](file:///home/tuantb/textsum_book/doc/report/figures/v37_to_v43) & `generate_armb_charts.py` → [doc/report/figures/v43_arm_b/](file:///home/tuantb/textsum_book/doc/report/figures/v43_arm_b)
+- Báo cáo Arm B chuyên sâu (3 trang A4): [BookSum_v4.3_ArmB_Cascade_Evaluation_Report.pdf](file:///home/tuantb/textsum_book/doc/report/BookSum_v4.3_ArmB_Cascade_Evaluation_Report.pdf)
 - Lưu ý độc lập: [datagen/docs/Khảo sát dữ liệu.pdf](file:///home/tuantb/textsum_book/datagen/docs/Khảo%20sát%20dữ%20liệu.pdf) hiện đang khảo sát bộ dữ liệu SFT/Vi-Legal-Harness (`product_log_65k`, `multi_turns_decoded`), **không** nằm trong phạm vi dữ liệu benchmark sách của báo cáo này.

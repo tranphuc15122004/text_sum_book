@@ -643,7 +643,8 @@ def test_hybrid_b200_yaml_config_loads_cleanly() -> None:
     assert cfg.dense_mode == "rrf"
     assert cfg.max_output_tokens == 4096
     assert cfg.fast_path_max_tokens == 22000
-    assert cfg.cache_version == "v4.3-hybrid"
+    assert cfg.cache_version == "v4.4-hybrid"
+    assert cfg.decider_cascade_direct_mode3 is True
 
 
 def test_pairwise_frontier_hydrates_b200_results_and_filters_system(tmp_path: Path) -> None:

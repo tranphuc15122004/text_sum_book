@@ -35,6 +35,7 @@ decider_mode4_low_ratio_threshold: 0.60
 decider_support_k: 5
 decider_cascade_enabled: true
 decider_cascade_accept: 3.8
+decider_cascade_direct_mode3: true
 
 # Mode 4 relevance cap & listwise batching (8 candidates scored in 2 parallel calls instead of 8)
 mode4_rel_top_k: 8
@@ -58,7 +59,7 @@ mode2_enable_l3_polish: true
 mode2_enable_extract_anchors: true
 mode3_per_aspect_words: 160
 mode4_default_target_words: 150
-cache_version: "v4.3-hybrid"
+cache_version: "v4.4-hybrid"
 
 # Think policy: "baseline" (100% parity with v3.7.0) or "v38_balanced" (faster L1/L2 + retry escalation)
 think_policy: "baseline"

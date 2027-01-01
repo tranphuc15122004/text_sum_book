@@ -33,7 +33,8 @@
 #   Log: $LOGDIR/decider.log. Không đặt DECIDER_MODEL -> không bật (summ_infer chạy bằng luật như cũ).
 #
 # Ngữ cảnh dài: model đã train YaRN (run_long_sft.sh) tự mang cấu hình trong config.json, chỉ cần nâng độ dài:
-#   MAXLEN_8B=65536 (riêng từng model; mặc định MAX_MODEL_LEN=32000). Có thể thêm --kv-cache-dtype fp8 qua cờ thêm.
+#   MAXLEN_8B=65536 (riêng từng model; mặc định MAX_MODEL_LEN=32000). Có thể truyền cờ thêm cho vLLM qua VLLM_EXTRA_ARGS
+#   (vd VLLM_EXTRA_ARGS="--attention-backend FLASH_ATTN" hoặc "--kv-cache-dtype fp8").
 set -euo pipefail
 LOGDIR=${LOGDIR:-./serve_logs}; mkdir -p "$LOGDIR"
 GPU=${GPU:-0}
@@ -80,9 +81,11 @@ start() {  # start <tên> <đường dẫn> <cổng> <tỉ lệ bộ nhớ> <spe
     # chặn decode (vbpl 8k âm tiết, c=32: DFlash 1.5x -> 3.6x). Ghi đè: BATCHED_TOKENS=..., BATCHED_TOKENS=0 để tắt.
     [ "${BATCHED_TOKENS:-16384}" = 0 ] || [[ " $* " == *" --max-num-batched-tokens "* ]] || sp+=(--max-num-batched-tokens "${BATCHED_TOKENS:-16384}")
   fi
-  echo "-> $name: $path (cổng $port, gpu-memory-utilization $mem${spec:+, speculative: $spec k=$k})"
+  local extra=()
+  if [ -n "${VLLM_EXTRA_ARGS:-}" ]; then read -r -a extra <<< "$VLLM_EXTRA_ARGS"; fi
+  echo "-> $name: $path (cổng $port, gpu-memory-utilization $mem${spec:+, speculative: $spec k=$k}${VLLM_EXTRA_ARGS:+, extra: $VLLM_EXTRA_ARGS})"
   CUDA_VISIBLE_DEVICES=$GPU nohup vllm serve "$path" --served-model-name "$name" --port "$port" --dtype bfloat16 \
-    --gpu-memory-utilization "$mem" --max-model-len "$mlen" "${sp[@]}" "$@" > "$LOGDIR/$name.log" 2>&1 &
+    --gpu-memory-utilization "$mem" --max-model-len "$mlen" "${sp[@]}" ${extra[@]+"${extra[@]}"} "$@" > "$LOGDIR/$name.log" 2>&1 &
   local t=0
   until curl -s "localhost:$port/v1/models" > /dev/null; do
     sleep 5; t=$((t + 5))

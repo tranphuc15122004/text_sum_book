@@ -97,11 +97,17 @@ def _withheld_chapter_hits(summary: str, withheld_ids: list[int]) -> list[int]:
 
 
 _ENDING_RESOLUTION_RE = re.compile(
-    r"(nghiền\s+nát|bị\s+giết|qua\s+đời|hy\s+sinh|kết\s+hôn|cưới\s+nhau|chia\s+ly|ly\s+hôn|"
+    r"(nghiền\s+nát|vỡ\s+vụn|san\s+bằng|đạp\s+dồn\s+dập|bị\s+giết|qua\s+đời|hy\s+sinh|kết\s+hôn|cưới\s+nhau|chia\s+ly|ly\s+hôn|"
     r"bắt\s+giữ|bị\s+bắt|tự\s+sát|thú\s+nhận|hung\s+thủ|thắng\s+cuộc|chiến\s+thắng|giải\s+cứu|"
     r"biến\s+[^.!?\n]{1,40}\s+thành|lò\s+nướng\s+bánh|đám\s+cưới)",
     re.I,
 )
+_FLASHFORWARD_PREFIX_RE = re.compile(r"^\s*(?:chương|hồi|phần)?\s*(\d{2,3})\s*[.:]\s+[A-ZÀ-ỸĐ]", re.U)
+_TRUE_BOOK_START_RE = re.compile(
+    r"(?:bản\s+quyền\s+tiếng\s+việt|©\s*\d{4}[^\n]{0,80}|(?:^|[\s\n])(?:chương\s+1|1)\.\s+[A-ZÀ-ỸĐ]{2,})",
+    re.I,
+)
+_AUDIENCE_LINE_RE = re.compile(r"(?im)^\s*(?:[-*•]\s*)?\*{0,2}(?:dành\s+cho\s+ai|không\s+dành\s+cho\s+ai)\s*:\*{0,2}.*$")
 _INTRO_WORD_STOP = frozenset(
     {
         "của", "và", "là", "những", "các", "một", "trong", "cho", "với", "này", "đó", "được",
@@ -112,8 +118,30 @@ _INTRO_WORD_STOP = frozenset(
 )
 
 
-def _detect_ending_phrase_overlap(summary: str, ending_txt: str, tail_words: int = 350) -> list[str]:
-    """Detect leaked ending resolution phrases verbatim from the final ~350 words of a book."""
+def _strip_audience_lines(text: str) -> str:
+    """Exclude editorial audience-positioning lines before factual NLI grounding checks."""
+    if not text:
+        return ""
+    lines = [ln for ln in text.splitlines() if not _AUDIENCE_LINE_RE.match(ln)]
+    return "\n".join(lines).strip()
+
+
+def _is_lazy_negated_audience(for_line: str, not_for_line: str) -> bool:
+    """Detect lazy negation where `Không dành cho ai` just echoes `Dành cho ai` with `không`."""
+    if not for_line or not not_for_line:
+        return False
+    neg_strip = re.compile(r"\b(?:không|chưa|ngại|ít|tránh|nếu|muốn|thích|đọc|tìm|dành|cho|phù|hợp|với|người|độc|giả|và|hoặc|những|các|câu|chuyện|sách|tác|phẩm)\b", re.I)
+    f_body = for_line.split(":", 1)[1] if ":" in for_line else for_line
+    nf_body = not_for_line.split(":", 1)[1] if ":" in not_for_line else not_for_line
+    f_toks = {t for t in re.findall(r"[0-9a-zA-ZÀ-ỹđ]+", neg_strip.sub(" ", f_body.lower())) if len(t) >= 2}
+    nf_toks = {t for t in re.findall(r"[0-9a-zA-ZÀ-ỹđ]+", neg_strip.sub(" ", nf_body.lower())) if len(t) >= 2}
+    if not nf_toks or not f_toks:
+        return False
+    return (len(f_toks & nf_toks) / len(nf_toks)) >= 0.60
+
+
+def _detect_ending_phrase_overlap(summary: str, ending_txt: str, tail_words: int = 500) -> list[str]:
+    """Detect leaked ending resolution phrases or climax entity+outcome leaks from the true book ending."""
     s_low = re.sub(r"\s+", " ", (summary or "").lower()).strip()
     e_words = (ending_txt or "").split()
     if not s_low or not e_words:
@@ -128,7 +156,7 @@ def _detect_ending_phrase_overlap(summary: str, ending_txt: str, tail_words: int
         if phrase in s_low and phrase not in hits:
             hits.append(phrase)
 
-    # 2. Content-rich 3-gram verbatim overlap against the final 350 words
+    # 2. Content-rich 3-gram verbatim overlap against the final ~500 words
     s_toks = re.findall(r"[0-9a-zA-ZÀ-ỹđ]+", s_low, re.UNICODE)
     t_toks = re.findall(r"[0-9a-zA-ZÀ-ỹđ]+", t_low, re.UNICODE)
     t_3grams: set[str] = set()
@@ -140,6 +168,16 @@ def _detect_ending_phrase_overlap(summary: str, ending_txt: str, tail_words: int
         g_str = " ".join(s_toks[i : i + 3])
         if g_str in t_3grams and g_str not in hits:
             hits.append(g_str)
+
+    # 3. Paraphrased climax leak: summary contains an unmistakable resolution verb/phrase AND shares >=2 ending nouns/entities
+    s_res = [m.group(0).strip() for m in _ENDING_RESOLUTION_RE.finditer(s_low)]
+    if s_res:
+        s_prop = {w.lower() for w in re.findall(r"\b[A-ZÀ-ỸĐ][a-zà-ỹđ]{2,}\b|\brobot\b|\bhung thủ\b", summary or "")}
+        t_prop = {w.lower() for w in re.findall(r"\b[A-ZÀ-ỸĐ][a-zà-ỹđ]{2,}\b|\brobot\b|\bhung thủ\b", tail_txt)}
+        if s_prop & t_prop and (any(w in t_low for w in ("robot", "hung thủ", "chiến thắng", "kết thúc", "trận chiến")) or len(s_prop & t_prop) >= 2):
+            for sr in s_res:
+                if sr not in hits:
+                    hits.append(sr)
 
     # Trigger when >=2 distinct content 3-grams overlap or >=1 unmistakable resolution phrase overlaps
     res_hits = [h for h in hits if _ENDING_RESOLUTION_RE.search(h)]
@@ -195,8 +233,22 @@ class IntroSummarizer:
             allowed_ids: list[int] = []
             used_words = 0
 
-            for ch in body_chapters:
+            for ch_i, ch in enumerate(body_chapters):
                 ch_txt = book_index.chapter_text(ch.chapter_id).strip()
+                if ch_i == 0 and not is_thin_toc:
+                    # Skip out-of-order high-numbered flash-forward prologue before copyright / Chapter 1 (`17. ... Bản quyền ... 1. ...`)
+                    m_ff = _FLASHFORWARD_PREFIX_RE.match(ch_txt)
+                    if m_ff and int(m_ff.group(1)) >= 8:
+                        search_head = ch_txt[:9000]
+                        m_start = _TRUE_BOOK_START_RE.search(search_head[m_ff.end() :])
+                        if m_start:
+                            cut_pos = m_ff.end() + m_start.start()
+                            trimmed_txt = ch_txt[cut_pos:].strip()
+                            if len(trimmed_txt.split()) >= 120:
+                                ch_txt = trimmed_txt
+                        elif len(body_chapters) >= 2 and ch.word_count < 1000:
+                            # Indexer already split the flash-forward prologue into body_chapters[0]; skip it completely.
+                            continue
                 if is_thin_toc:
                     # For TOC-only fiction, withhold the final 30% of lines so late chapter titles (`Mãi Mãi Ở Bên Nhau`) never leak!
                     raw_lines = [ln for ln in ch_txt.splitlines() if ln.strip()]
@@ -348,11 +400,12 @@ class IntroSummarizer:
         sys_p = (
             "Bạn là chuyên gia kiểm duyệt chống lộ kết (Zero-Spoiler). "
             "So sánh [ĐOẠN KẾT SÁCH] với [BÀI GIỚI THIỆU]. Nếu bài giới thiệu tiết lộ cái kết, nút thắt cuối, "
+            "cảnh chiến thắng/phá hủy robot-quái vật-kẻ thù hoặc hậu quả sau trận chiến (kể cả khi diễn đạt khác từ), "
             "hung thủ hoặc số phận cuối cùng của nhân vật chính, trả lời dòng đầu `HAS_SPOILER: YES`; "
             "nếu không lộ kết, trả lời `HAS_SPOILER: NO`, kèm 1 câu giải thích."
         )
-        # Inspect the TRUE end of the ending excerpt (`[-3000:]`, not `[:3000]`).
-        user_p = f"[ĐOẠN KẾT SÁCH]\n{ending_txt[-3000:]}\n\n[BÀI GIỚI THIỆU]\n{summary}"
+        # Inspect the TRUE end of the ending excerpt (`[-4500:]`, not `[:3000]`).
+        user_p = f"[ĐOẠN KẾT SÁCH]\n{ending_txt[-4500:]}\n\n[BÀI GIỚI THIỆU]\n{summary}"
         out = self.client.generate_structured(
             sys_p,
             user_p,
@@ -371,6 +424,87 @@ class IntroSummarizer:
         if "NO" in first_line:
             return False, raw_out
         return None, f"inconclusive: {raw_out[:120]}"
+
+    def _ensure_audience_lines(
+        self,
+        summary: str,
+        meta: Any,
+        sliced_text: str,
+        call_logs: list[dict[str, Any]],
+    ) -> tuple[str, bool, bool]:
+        """Ensure both audience positioning sides are present, valid, and not a lazy echo negation."""
+        if not summary:
+            return summary, False, False
+        positive_aud = re.sub(r"không\s+(?:dành\s+cho|phù\s+hợp\s+với)", "", summary, flags=re.I)
+        has_for = bool(_AUDIENCE_FOR_RE.search(positive_aud))
+        has_not_for = bool(_AUDIENCE_NOT_FOR_RE.search(summary))
+        m_for_cur = re.search(r"(?im)^.*(?:dành cho|phù hợp với).*$", positive_aud)
+        m_not_cur = re.search(r"(?im)^.*(?:không dành cho|không phù hợp với).*$", summary)
+        lazy_neg = bool(
+            has_for
+            and has_not_for
+            and m_for_cur
+            and m_not_cur
+            and _is_lazy_negated_audience(m_for_cur.group(0), m_not_cur.group(0))
+        )
+        if has_for and has_not_for and not lazy_neg:
+            return strip_leaked_cjk(summary, sliced_text), True, True
+
+        aud_sys = (
+            "Dựa trên bài giới thiệu sách, viết ĐÚNG 2 dòng định vị độc giả ngắn gọn, cụ thể (KHÔNG dùng dấu '...'):\n"
+            "**Dành cho ai:** <nhóm độc giả có nhu cầu/gu đọc hợp nhất với nội dung sách>.\n"
+            "**Không dành cho ai:** <người có kỳ vọng hoặc phong cách đọc khác biệt (KHÔNG chỉ lặp lại câu trên ở dạng phủ định)>."
+        )
+        try:
+            aud_out = self.client.generate_structured(
+                aud_sys,
+                f"[TÊN SÁCH] {meta.title}\n[THỂ LOẠI] {meta.genre}\n[BÀI GIỚI THIỆU]\n{summary}",
+                max_tokens=384,
+                temperature=0.0,
+                neutral_framing=False,
+                stage="mode1_audience_fix",
+                call_logs=call_logs,
+            )
+            aud_txt = (aud_out.get("text") or "").strip()
+        except Exception:
+            aud_txt = ""
+        genre_fallback_for = (
+            f"**Dành cho ai:** Phù hợp với người yêu thích tác phẩm truyện/tiểu thuyết và muốn khám phá câu chuyện trong {meta.title}."
+            if meta.genre == "fiction"
+            else f"**Dành cho ai:** Phù hợp với độc giả muốn nắm nhanh các luận điểm và giá trị thực tiễn từ {meta.title}."
+        )
+        genre_fallback_not = (
+            "**Không dành cho ai:** Không phù hợp với người đọc chỉ tìm tài liệu hướng dẫn kỹ năng hoặc kiến thức tra cứu thuần túy."
+            if meta.genre == "fiction"
+            else "**Không dành cho ai:** Không phù hợp với người đọc đang tìm một tác phẩm kể chuyện giải trí hoặc muốn tóm tắt từng tình tiết nhỏ."
+        )
+        if lazy_neg and m_not_cur is not None:
+            m_not_cand = re.search(r"(?im)^.*(?:không dành cho|không phù hợp với).*$", aud_txt)
+            cand_not = m_not_cand.group(0).strip() if m_not_cand else ""
+            repl_not = (
+                cand_not
+                if (_is_valid_audience_line(cand_not) and not _is_lazy_negated_audience(m_for_cur.group(0), cand_not))  # type: ignore[union-attr]
+                else genre_fallback_not
+            )
+            summary = re.sub(r"(?im)^.*(?:không dành cho|không phù hợp với).*$", repl_not, summary, count=1)
+            return strip_leaked_cjk(summary, sliced_text), True, True
+
+        lines_to_add: list[str] = []
+        if not has_for:
+            m_for = re.search(r"(?im)^.*(?:dành cho|phù hợp với).*$", aud_txt)
+            cand_for = m_for.group(0).strip() if m_for else ""
+            lines_to_add.append(cand_for if _is_valid_audience_line(cand_for) else genre_fallback_for)
+        if not has_not_for:
+            m_not = re.search(r"(?im)^.*(?:không dành cho|không phù hợp với).*$", aud_txt)
+            cand_not = m_not.group(0).strip() if m_not else ""
+            for_ref = (m_for_cur.group(0) if m_for_cur else (lines_to_add[0] if lines_to_add else ""))
+            valid_not = _is_valid_audience_line(cand_not) and not _is_lazy_negated_audience(for_ref, cand_not)
+            lines_to_add.append(cand_not if valid_not else genre_fallback_not)
+        if lines_to_add:
+            summary = f"{summary}\n\n" + "\n".join(lines_to_add)
+        summary = strip_leaked_cjk(summary, sliced_text)
+        pos_after = re.sub(r"không\s+(?:dành\s+cho|phù\s+hợp\s+với)", "", summary, flags=re.I)
+        return summary, bool(_AUDIENCE_FOR_RE.search(pos_after)), bool(_AUDIENCE_NOT_FOR_RE.search(summary))
 
     def summarize(
         self,
@@ -586,53 +720,7 @@ class IntroSummarizer:
                     )
 
         # Ensure both audience positioning sides ('Dành cho' and 'Không dành cho') are present and non-placeholder
-        positive_aud = re.sub(r"không\s+(?:dành\s+cho|phù\s+hợp\s+với)", "", summary, flags=re.I)
-        has_for = bool(_AUDIENCE_FOR_RE.search(positive_aud))
-        has_not_for = bool(_AUDIENCE_NOT_FOR_RE.search(summary))
-        if summary and not (has_for and has_not_for):
-            aud_sys = (
-                "Dựa trên bài giới thiệu sách, viết ĐÚNG 2 dòng định vị độc giả ngắn gọn, cụ thể (KHÔNG dùng dấu '...'):\n"
-                "**Dành cho ai:** <nhóm độc giả có nhu cầu/gu đọc hợp nhất với nội dung sách>.\n"
-                "**Không dành cho ai:** <người có kỳ vọng hoặc phong cách đọc khác biệt (KHÔNG chỉ lặp lại câu trên ở dạng phủ định)>."
-            )
-            try:
-                aud_out = self.client.generate_structured(
-                    aud_sys,
-                    f"[TÊN SÁCH] {meta.title}\n[THỂ LOẠI] {meta.genre}\n[BÀI GIỚI THIỆU]\n{summary}",
-                    max_tokens=384,
-                    temperature=0.0,
-                    neutral_framing=False,
-                    stage="mode1_audience_fix",
-                    call_logs=call_logs,
-                )
-                aud_txt = (aud_out.get("text") or "").strip()
-            except Exception:
-                aud_txt = ""
-            genre_fallback_for = (
-                f"**Dành cho ai:** Phù hợp với người yêu thích tác phẩm truyện/tiểu thuyết và muốn khám phá câu chuyện trong {meta.title}."
-                if meta.genre == "fiction"
-                else f"**Dành cho ai:** Phù hợp với độc giả muốn nắm nhanh các luận điểm và giá trị thực tiễn từ {meta.title}."
-            )
-            genre_fallback_not = (
-                "**Không dành cho ai:** Không phù hợp với người đọc chỉ tìm tài liệu hướng dẫn kỹ năng hoặc kiến thức tra cứu thuần túy."
-                if meta.genre == "fiction"
-                else "**Không dành cho ai:** Không phù hợp với người đọc đang tìm một tác phẩm kể chuyện giải trí hoặc muốn tóm tắt từng tình tiết nhỏ."
-            )
-            lines_to_add: list[str] = []
-            if not has_for:
-                m_for = re.search(r"(?im)^.*(?:dành cho|phù hợp với).*$", aud_txt)
-                cand_for = m_for.group(0).strip() if m_for else ""
-                lines_to_add.append(cand_for if _is_valid_audience_line(cand_for) else genre_fallback_for)
-            if not has_not_for:
-                m_not = re.search(r"(?im)^.*(?:không dành cho|không phù hợp với).*$", aud_txt)
-                cand_not = m_not.group(0).strip() if m_not else ""
-                lines_to_add.append(cand_not if _is_valid_audience_line(cand_not) else genre_fallback_not)
-            if lines_to_add:
-                summary = f"{summary}\n\n" + "\n".join(lines_to_add)
-                pos_after = re.sub(r"không\s+(?:dành\s+cho|phù\s+hợp\s+với)", "", summary, flags=re.I)
-                has_for = bool(_AUDIENCE_FOR_RE.search(pos_after))
-                has_not_for = bool(_AUDIENCE_NOT_FOR_RE.search(summary))
-        summary = strip_leaked_cjk(summary, sliced_text)
+        summary, has_for, has_not_for = self._ensure_audience_lines(summary, meta, sliced_text, call_logs)
 
         # System One Decider verification (+ optional 14B cascade) for factual fidelity (e.g. wrong Pareto ratios)
         intro_decider_meta: dict[str, Any] | None = None
@@ -643,8 +731,10 @@ class IntroSummarizer:
             and summary
         ):
             support_k = int(getattr(self.config, "decider_support_k", 5) or 5)
+            # Exclude editorial audience positioning lines so they don't trigger spurious `n_low == 1` cascades/repairs
+            summary_body_only = _strip_audience_lines(summary) or summary
             d_intro = self.decider.faithful_check_scoped(
-                summary,
+                summary_body_only,
                 default_source=sliced_text,
                 threshold=self.config.decider_faithful_threshold,
                 k=support_k,
@@ -654,6 +744,7 @@ class IntroSummarizer:
             if d_intro is not None or j_intro is not None:
                 old_low_list = (d_intro or {}).get("low") or []
                 old_low_n = len(old_low_list)
+                old_mean = float((d_intro or {}).get("mean", 1.0)) if d_intro is not None else 1.0
                 old_core = float((j_intro or {}).get("core_mean", 0.0)) if j_intro is not None else None
                 intro_decider_meta = {
                     "n_low": old_low_n,
@@ -666,7 +757,7 @@ class IntroSummarizer:
                 can_cascade = bool(
                     self.config.synth_server
                     and getattr(self.config, "decider_cascade_enabled", False)
-                    and ((old_core is not None and old_core < accept_thr) or old_low_n > 0)
+                    and ((old_core is not None and old_core < accept_thr) or old_low_n >= 2)
                 )
                 if can_cascade:
                     try:
@@ -685,10 +776,19 @@ class IntroSummarizer:
                             strip_leaked_cjk(_strip_intro_boilerplate(strip_artifacts((c14_out.get("summary") or "").strip())), sliced_text)
                         )
                         if cand_14 and len(cand_14.split()) >= 70:
-                            sp_bad_14 = bool(needs_spoiler_guard and ending_txt_cached and _detect_ending_phrase_overlap(cand_14, ending_txt_cached))
+                            sp_bad_14 = bool(
+                                _withheld_chapter_hits(cand_14, withheld_ids)
+                                or (needs_spoiler_guard and ending_txt_cached and _detect_ending_phrase_overlap(cand_14, ending_txt_cached))
+                            )
+                            if (not sp_bad_14) and needs_spoiler_guard and ending_txt_cached:
+                                sp_14_bin, _ = self._binary_spoiler_audit(cand_14, ending_txt_cached, call_logs)
+                                if sp_14_bin is not False:
+                                    sp_bad_14 = True
                             if not sp_bad_14:
+                                cand_14, c14_for, c14_not = self._ensure_audience_lines(cand_14, meta, sliced_text, call_logs)
+                                cand_14_body = _strip_audience_lines(cand_14) or cand_14
                                 d_14 = self.decider.faithful_check_scoped(
-                                    cand_14,
+                                    cand_14_body,
                                     default_source=sliced_text,
                                     threshold=self.config.decider_faithful_threshold,
                                     k=support_k,
@@ -703,6 +803,7 @@ class IntroSummarizer:
                                 )
                                 if improved:
                                     summary = cand_14
+                                    has_for, has_not_for = c14_for, c14_not
                                     old_low_list = (d_14 or {}).get("low") or []
                                     old_low_n = new_low_n
                                     old_core = new_core
@@ -712,7 +813,12 @@ class IntroSummarizer:
                                     intro_decider_meta["judge"] = j_14
                     except Exception:
                         pass
-                elif old_low_list:
+                # Only trigger 8B repair when genuinely needed (avoids over-editing clean SAFE outputs with n_low==1 & core>=3.9)
+                need_repair = bool(
+                    old_low_list
+                    and (old_low_n >= 2 or old_core is None or old_core < 3.9 or old_mean < 0.78)
+                )
+                if need_repair and not intro_decider_meta["cascaded"]:
                     flagged_txt = "\n".join(
                         f"- CÂU: {x['sentence']} (p={x['p_true']})\n  NGUỒN GỐC: {' | '.join(x.get('support') or [])[:600]}"
                         for x in old_low_list[:4]
@@ -740,14 +846,14 @@ class IntroSummarizer:
                         if cand_rep and len(cand_rep.split()) >= max(70, int(0.75 * len(summary.split()))):
                             sp_bad_rep = bool(needs_spoiler_guard and ending_txt_cached and _detect_ending_phrase_overlap(cand_rep, ending_txt_cached))
                             d_rep = self.decider.faithful_check_scoped(
-                                cand_rep,
+                                _strip_audience_lines(cand_rep) or cand_rep,
                                 default_source=sliced_text,
                                 threshold=self.config.decider_faithful_threshold,
                                 k=support_k,
                                 max_sentences=20,
                             )
                             if (not sp_bad_rep) and d_rep is not None and len(d_rep.get("low") or []) < old_low_n:
-                                summary = cand_rep
+                                summary, has_for, has_not_for = self._ensure_audience_lines(cand_rep, meta, sliced_text, call_logs)
                                 intro_decider_meta["revised"] = True
                                 intro_decider_meta["n_low"] = len(d_rep.get("low") or [])
                     except Exception:

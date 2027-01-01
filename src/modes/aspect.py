@@ -247,16 +247,35 @@ def _ground_section_citations(
     *,
     allow_chapter_fallback: bool = True,
     evidence_by_chap: dict[int, str] | None = None,
+    allowed_tags: list[str] | set[str] | None = None,
 ) -> tuple[str, int, set[int]]:
     """Strip phantom citations and anchor multi-chapter evidence only when lexically supported."""
     removed = 0
     valid_pool = allowed_chaps & valid_toc_nums if valid_toc_nums else allowed_chaps
     kept_chaps: set[int] = set()
+    allowed_tag_keys = {
+        re.sub(r"\s+", " ", str(t).strip().lower()).split(",")[0].strip()
+        for t in (allowed_tags or ())
+        if str(t).strip()
+    }
 
     def _repl(m: re.Match[str]) -> str:
         nonlocal removed
         full_tok, num_str = m.group(1), m.group(2)
+        is_bracketed = full_tok.lstrip().startswith("[") and full_tok.rstrip().endswith("]")
+        # Never strip bare prose words like "Phần 4" or "Chương 8" outside brackets
+        if not is_bracketed:
+            return full_tok
+        inner_key = re.sub(r"\s+", " ", full_tok.strip("[]").strip().lower()).split(",")[0].strip()
         num = _parse_chap_num(num_str)
+        if inner_key in allowed_tag_keys:
+            if num is not None and not re.match(r"^(?:phần|part)\b", inner_key):
+                kept_chaps.add(num)
+            return full_tok
+        if re.match(r"^(?:phần|part)\b", inner_key):
+            if allowed_tag_keys:
+                removed += 1
+                return ""
         if num is not None and num in valid_pool:
             kept_chaps.add(num)
             return full_tok
@@ -766,9 +785,14 @@ class AspectSummarizer:
                 )
                 return out_r
 
+            direct_mode3 = bool(
+                self.config.synth_server
+                and getattr(self.config, "decider_cascade_enabled", False)
+                and getattr(self.config, "decider_cascade_direct_mode3", False)
+            )
             try:
                 active_ev_for_cascade = ev_text
-                out = _run_gen(ev_text, "")
+                out = _run_gen(ev_text, "_direct14b" if direct_mode3 else "", force_synth=direct_mode3)
             except ContextLengthError:
                 trimmed = "\n\n".join(
                     f"=== NGUỒN [{sid}] ===\n{_select_aspect_window(asp, c.text, max_words=280)}"
@@ -780,7 +804,7 @@ class AspectSummarizer:
                 slot_to_label = dict(zip(slot_ids, chunk_tags))
                 uniq_tags = list(dict.fromkeys(chunk_tags))
                 active_ev_for_cascade = trimmed
-                out = _run_gen(trimmed, "_trim")
+                out = _run_gen(trimmed, "_trim", force_synth=direct_mode3)
 
             raw_body = trim_to_complete_sentence(
                 deduplicate_sentences(strip_leaked_cjk((out.get("summary") or "").strip(), ev_text))
@@ -803,7 +827,7 @@ class AspectSummarizer:
             nli_verified = False
             nli_threshold = max(0.45, float(self.config.decider_faithful_threshold))
             support_k = int(getattr(self.config, "decider_support_k", 5) or 5)
-            cascaded = False
+            cascaded = direct_mode3
 
             use_nli_reanchor = bool(
                 self.decider is not None
@@ -825,8 +849,8 @@ class AspectSummarizer:
                 nli_verified = bool(nli_stats.get("verified_by_nli"))
                 low_sup = nli_stats.get("low_support") or []
 
-                # Optional Decider-Gated Cascade (`summ-8b` + `jev-8b-r2` -> `summ-14b`)
-                if self.config.synth_server and getattr(self.config, "decider_cascade_enabled", False):
+                # Optional Decider-Gated Cascade (`summ-8b` + `jev-8b-r2` -> `summ-14b`) when not already direct 14B
+                if (not direct_mode3) and self.config.synth_server and getattr(self.config, "decider_cascade_enabled", False):
                     j_8b = self.decider.judge_summary(active_ev_for_cascade, nli_body)
                     accept_thr = float(getattr(self.config, "decider_cascade_accept", 3.8) or 3.8)
                     need_cascade = (
@@ -973,12 +997,14 @@ class AspectSummarizer:
                     valid_toc_nums,
                     allow_chapter_fallback=False,
                     evidence_by_chap=evidence_by_chap,
+                    allowed_tags=uniq_tags,
                 )
                 removed_cnt += extra_rm
                 cited_positions = []
                 cited_section_tags = sorted({
                     t for t in cited_tag_names
                     if re.match(r"^(?:Chương|Phần)\s+(?:\d+|[IVXLCDM]+)$", t, re.I)
+                    and f"[{t}]" in grounded_body
                 })
             return {
                 "aspect": asp,

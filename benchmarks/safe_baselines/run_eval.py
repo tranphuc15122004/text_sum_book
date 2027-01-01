@@ -1353,6 +1353,7 @@ def run_booksum_v3(
     synth_model: str | None = None,
     decider_cascade_enabled: bool = False,
     decider_cascade_accept: float = 3.8,
+    decider_cascade_direct_mode3: bool = False,
 ) -> list[dict[str, Any]]:
     """Run BookSum v3.7+ across all 4 product modes (`intro`, `sequential`, `aspect`, `query`) with traces."""
     if str(REPO_ROOT) not in sys.path:
@@ -1372,7 +1373,7 @@ def run_booksum_v3(
     sys_name = f"booksum_v3:{resolved_model}"
     resolved_overrides = dict(think_stage_overrides or {})
     cascade_active = bool(decider_cascade_enabled and synth_server)
-    base_cache_ver = "v4.3-hybrid" if cascade_active else "v4.3"
+    base_cache_ver = "v4.4-hybrid" if cascade_active else "v4.4"
     resolved_cache_ver = (
         cache_version.strip()
         if cache_version and cache_version.strip()
@@ -1400,6 +1401,7 @@ def run_booksum_v3(
         decider_mode=decider_mode,  # type: ignore[arg-type]
         decider_cascade_enabled=cascade_active,
         decider_cascade_accept=float(decider_cascade_accept),
+        decider_cascade_direct_mode3=bool(decider_cascade_direct_mode3 and cascade_active),
         entity_guard_mode=entity_guard_mode,  # type: ignore[arg-type]
         think_policy=think_policy,
         think_stage_overrides=resolved_overrides,
@@ -1662,6 +1664,7 @@ def main() -> None:
     ap.add_argument("--v3-decider-mode", choices=["off", "selective"], default="selective", help="System One mode for booksum_v3")
     ap.add_argument("--v3-decider-cascade", action="store_true", help="Enable v4.3 Decider-Gated 8B -> 14B cascade (requires --v3-synth-server and active Decider)")
     ap.add_argument("--v3-decider-cascade-accept", type=float, default=3.8, help="Accept threshold for jev-8b-r2 core_mean/faithfulness in Decider-Gated cascade")
+    ap.add_argument("--v3-decider-cascade-direct-mode3", action="store_true", help="Route Mode 3 directly to synth_server when cascade is enabled (skips wasted 8B draft)")
     ap.add_argument("--v3-entity-guard-mode", choices=["off", "hint_only", "strict_exact"], default="strict_exact", help="Mode 4 entity guard mode")
     ap.add_argument("--v3-ocr-executable", default=None, help="Optional OCR executable (e.g. marker_single) for booksum_v3")
     ap.add_argument("--v3-think-policy", default="baseline", help="Per-stage think ablation preset (baseline/A0, A1_all_off_clean, M2_S1_l1_off, ...)")
@@ -1944,6 +1947,7 @@ def main() -> None:
                     synth_model=v3_synth_model,
                     decider_cascade_enabled=args.v3_decider_cascade,
                     decider_cascade_accept=args.v3_decider_cascade_accept,
+                    decider_cascade_direct_mode3=args.v3_decider_cascade_direct_mode3,
                 )
 
             if "truncate_ss" in requested and args.anhha_server:

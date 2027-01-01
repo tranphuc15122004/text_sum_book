@@ -27,7 +27,7 @@ from src.modes.sequential import SequentialSummarizer
 def test_schema_and_cache_version_bump() -> None:
     assert CURRENT_SCHEMA_VERSION >= 3
     cfg = BookSumV3Config()
-    assert cfg.cache_version == "v4.3"
+    assert cfg.cache_version == "v4.4"
 
 
 def test_intro_outro_excluded_from_chapter_ordinals_and_labels() -> None:

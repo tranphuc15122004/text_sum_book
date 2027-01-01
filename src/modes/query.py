@@ -351,6 +351,9 @@ def _audit_query_citations(
     def _repl(m: re.Match[str]) -> str:
         nonlocal removed
         tok, num = m.group(1), int(m.group(2))
+        is_bracketed = tok.lstrip().startswith("[") and tok.rstrip().endswith("]")
+        if not is_bracketed:
+            return tok
         is_part_tok = bool(re.search(r"\bphần\s+\d+\b", tok, re.I))
         valid_num = (num in allowed_parts) if (allow_synthetic_part and is_part_tok and allowed_parts) else (num in allowed_chaps)
         if not valid_num:
@@ -674,13 +677,13 @@ class QuerySummarizer:
                 "1 = chỉ nhắc lướt từ khóa hoặc lệch đối tượng, KHÔNG góp dữ kiện cho câu hỏi\n"
                 "2 = chứa dữ kiện trực tiếp trả lời một phần câu hỏi hoặc đóng góp vào câu hỏi tổng hợp nhiều phần\n"
                 "3 = chứa bằng chứng rõ ràng, trả lời trực tiếp trọng tâm câu hỏi\n"
-                "Dòng đầu BẮT BUỘC ghi đúng định dạng `SCORE: <0|1|2|3>`."
+                "Dòng đầu BẮT BUỘC ghi đúng định dạng `SCORE: <0|1|2|3>`, tối đa 1 câu giải thích ngắn."
             )
             user_p = f"[CÂU HỎI]\n{query}\n\n[ĐOẠN SÁCH — {label}]\n{excerpt}"
             out = self.client.generate_structured(
                 sys_p,
                 user_p,
-                max_tokens=384,
+                max_tokens=768,
                 temperature=0.0,
                 neutral_framing=False,
                 stage=f"mode4_rel_{idx + 1}",
@@ -723,13 +726,14 @@ class QuerySummarizer:
                 sys_p = (
                     "Chấm điểm mức độ chứa bằng chứng cho [CÂU HỎI] trên TỪNG đoạn dưới đây (0-3):\n"
                     "0 = không liên quan | 1 = chỉ nhắc lướt/lệch đối tượng | 2 = trả lời một phần hoặc góp ý cho câu hỏi tổng hợp | 3 = trả lời trực tiếp trọng tâm.\n"
-                    "CHỈ trả về đúng từng dòng định dạng `1: <0|1|2|3>`, `2: <0|1|2|3>`, ... không thêm giải thích."
+                    "CHỈ trả về đúng từng dòng định dạng `1: <0|1|2|3>`, `2: <0|1|2|3>`, ... "
+                    "KHÔNG viết lời mở đầu, tiêu đề hay bất kỳ giải thích nào thêm."
                 )
                 usr_p = f"[CÂU HỎI]\n{query}\n\n" + "\n\n".join(blocks)
                 out = self.client.generate_structured(
                     sys_p,
                     usr_p,
-                    max_tokens=512,
+                    max_tokens=1024,
                     temperature=0.0,
                     neutral_framing=False,
                     stage=f"mode4_rel_batch_{bi + 1}",
@@ -1236,7 +1240,7 @@ class QuerySummarizer:
             grd_out = self.client.generate_structured(
                 grd_sys,
                 grd_usr,
-                max_tokens=512,
+                max_tokens=768,
                 temperature=0.0,
                 neutral_framing=False,
                 stage="mode4_grounding_gate",

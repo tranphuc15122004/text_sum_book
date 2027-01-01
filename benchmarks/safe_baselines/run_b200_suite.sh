@@ -78,6 +78,7 @@ SYNTH_MODEL="${SYNTH_MODEL:-auto}"
 V3_CACHE_VERSION="${V3_CACHE_VERSION:-}"
 DECIDER_CASCADE="${DECIDER_CASCADE:-0}"
 DECIDER_CASCADE_ACCEPT="${DECIDER_CASCADE_ACCEPT:-3.8}"
+DECIDER_CASCADE_DIRECT_MODE3="${DECIDER_CASCADE_DIRECT_MODE3:-0}"
 OUT_DIR="${OUT_DIR:-benchmarks/safe_baselines/results/booksum_eval_v2}"
 PROBES_PATH="${PROBES_PATH:-$OUT_DIR/probes.json}"
 BGE_PYTHON="${BGE_PYTHON:-python3}"
@@ -161,6 +162,7 @@ run_preflight() {
     test/test_v41_b200_fixes.py \
     test/test_v42_slot_grounding.py \
     test/test_v43_decider_and_fixes.py \
+    test/test_v44_ceiling_fixes.py \
     test/test_think_ablation.py \
     test/test_eval_harness_v1.py
   [[ -d "$SAFE_DIR" ]] || { echo "ERROR: SAFE_DIR not found: ${SAFE_DIR}" >&2; exit 1; }
@@ -338,6 +340,9 @@ run_eval_modes() {
   local cascade_args=()
   if is_cascade_enabled; then
     cascade_args=(--v3-decider-cascade --v3-decider-cascade-accept "$DECIDER_CASCADE_ACCEPT")
+    case "${DECIDER_CASCADE_DIRECT_MODE3,,}" in
+      1|true|yes|on) cascade_args+=(--v3-decider-cascade-direct-mode3) ;;
+    esac
   fi
   local cache_args=()
   if [[ -n "$V3_CACHE_VERSION" ]]; then

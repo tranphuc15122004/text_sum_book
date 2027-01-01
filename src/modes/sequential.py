@@ -248,13 +248,24 @@ class SequentialSummarizer:
         """Summarize text with automatic recursive halving if ContextLengthError occurs."""
         length_spec = parse_length_request(length_text) if (retry_on_length and length_text) else None
         try:
-            attempt_holder = {"count": 0, "last_words": 0, "asked": length_spec["value"] if (length_spec and length_spec.get("value")) else 0}
+            attempt_holder = {
+                "count": 0,
+                "last_words": 0,
+                "last_truncated": False,
+                "asked": length_spec["value"] if (length_spec and length_spec.get("value")) else 0,
+            }
 
             def _gen(temp: float, mtoks: int) -> dict[str, Any]:
                 attempt_holder["count"] += 1
                 cur_req = request
                 cur_len = length_text
                 if (
+                    attempt_holder["count"] > 1
+                    and attempt_holder["last_truncated"]
+                    and attempt_holder["last_words"] < 30
+                ):
+                    cur_req = f"{cur_req} QUAN TRỌNG: Suy nghĩ thật ngắn gọn (tối đa 3 câu) để dành trọn vẹn token viết thẳng bản tóm tắt hoàn chỉnh."
+                elif (
                     retry_on_length
                     and attempt_holder["count"] > 1
                     and length_spec
@@ -277,6 +288,7 @@ class SequentialSummarizer:
                     call_logs=call_logs,
                 )
                 attempt_holder["last_words"] = len((out.get("summary") or "").split())
+                attempt_holder["last_truncated"] = bool(out.get("truncated"))
                 return out
 
             ver_fn = lambda r: verify_summary(
@@ -381,14 +393,17 @@ class SequentialSummarizer:
         elif meta.est_tokens >= 32_768:
             resolved_target = 1950
             length_hint = "khoảng 1700 đến 2300 từ"
-        elif meta.est_tokens >= 10_000:
-            resolved_target = max(1100, min(1750, int(body_words * 0.16)))
+        elif meta.est_tokens >= 16_384:
+            resolved_target = max(1000, min(1600, int(body_words * 0.11)))
             length_hint = f"khoảng {int(resolved_target * 0.88)} đến {int(resolved_target * 1.15)} từ"
-        elif meta.est_tokens >= 6_000:
-            resolved_target = max(320, min(1100, int(body_words * 0.22)))
+        elif meta.est_tokens >= 8_000:
+            resolved_target = max(650, min(1050, int(body_words * 0.11)))
+            length_hint = f"khoảng {int(resolved_target * 0.88)} đến {int(resolved_target * 1.15)} từ"
+        elif meta.est_tokens >= 4_000:
+            resolved_target = max(420, min(750, int(body_words * 0.14)))
             length_hint = f"khoảng {resolved_target} từ"
         else:
-            resolved_target = max(240, min(650, int(body_words * 0.18)))
+            resolved_target = max(240, min(550, int(body_words * 0.18)))
             length_hint = f"khoảng {resolved_target} từ"
 
         if is_thin and target_words is None and not custom_spec:
@@ -486,7 +501,7 @@ class SequentialSummarizer:
                 )
                 fp_failed = set(res.get("verification_failed") or [])
                 fp_len_comp = float(res.get("length_compliance", 1.0))
-                severe_length_collapse = (resolved_target >= 400 and fp_len_comp < 0.55)
+                severe_length_collapse = (resolved_target >= 400 and fp_len_comp < 0.50)
                 if (
                     "not_degenerate" in fp_failed
                     or "not_truncated" in fp_failed
@@ -546,10 +561,16 @@ class SequentialSummarizer:
                     return notes[0]
                 if len(notes) <= 6:
                     combined = "\n\n".join(notes)
+                    comb_words = max(1, len(combined.split()))
+                    # Never ask reduce to expand past the combined map notes (prevents 14K-char bloat loops!)
+                    eff_reduce_w = min(int(target_w), max(100, int(comb_words * 0.85)))
                     out = self._summarize_with_split(
                         f"[{title}]\n{combined}",
-                        request=f"{genre_note} Hợp nhất các đoạn thành bản tóm tắt mạch lạc cho {title} khoảng {target_w} từ.",
-                        length_text=f"khoảng {target_w} từ",
+                        request=(
+                            f"{genre_note} Hợp nhất các đoạn thành bản tóm tắt mạch lạc cho {title} khoảng {eff_reduce_w} từ. "
+                            f"KHÔNG lặp lại ý và KHÔNG viết dài vượt quá {int(eff_reduce_w * 1.25)} từ."
+                        ),
+                        length_text=f"khoảng {eff_reduce_w} từ",
                         stage=f"{stage_prefix}_reduce",
                         call_logs=call_logs,
                     )
@@ -928,7 +949,7 @@ class SequentialSummarizer:
                 polish_ok = (
                     bool(polished)
                     and not is_degenerate(polished)
-                    and len(polished.split()) >= max(80, int(0.80 * resolved_target))
+                    and len(polished.split()) >= max(80, int(0.72 * resolved_target))
                     and (not is_chaptered or _check_headings_preserved(polished, titles_list, min_ratio=0.95))
                 )
                 if polish_ok:
@@ -981,7 +1002,7 @@ class SequentialSummarizer:
                                     c14_ok = (
                                         bool(c14_pol)
                                         and not is_degenerate(c14_pol)
-                                        and len(c14_pol.split()) >= max(80, int(0.80 * resolved_target))
+                                        and len(c14_pol.split()) >= max(80, int(0.72 * resolved_target))
                                         and (not is_chaptered or _check_headings_preserved(c14_pol, titles_list, min_ratio=0.95))
                                     )
                                     if c14_ok:

@@ -769,7 +769,7 @@ def verify_conclusion_binary(
     out = client.generate_structured(
         sys_p,
         user_p,
-        max_tokens=512,
+        max_tokens=768,
         temperature=0.0,
         neutral_framing=False,
         stage="verify_conclusion",

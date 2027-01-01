@@ -61,6 +61,7 @@ cmd_preflight() {
     test/test_v41_b200_fixes.py \
     test/test_v42_slot_grounding.py \
     test/test_v43_decider_and_fixes.py \
+    test/test_v44_ceiling_fixes.py \
     test/test_think_ablation.py \
     test/test_eval_harness_v1.py
 
@@ -144,9 +145,10 @@ cmd_bench_cascade() {
   local synth_url="${SYNTH_SERVER:-$THINK_SERVER_14B}"
   local synth_mod="${SYNTH_MODEL:-summ-14b}"
   local accept_thr="${DECIDER_CASCADE_ACCEPT:-3.8}"
-  local cache_ver="${V3_CACHE_VERSION:-v4.3-hybrid}"
+  local direct_m3="${DECIDER_CASCADE_DIRECT_MODE3:-1}"
+  local cache_ver="${V3_CACHE_VERSION:-v4.4-hybrid}"
   local ref_dir="${REF_DIR:-benchmarks/safe_baselines/results/booksum_eval_v40_8b}"
-  local out_dir="${OUT_DIR:-benchmarks/safe_baselines/results/booksum_eval_v43_cascade}"
+  local out_dir="${OUT_DIR:-benchmarks/safe_baselines/results/booksum_eval_v44_cascade}"
   local arm_a_dir="${ARM_A_DIR:-benchmarks/safe_baselines/results/booksum_eval_v43_8b}"
 
   echo "  THINK_SERVER_8B=$THINK_SERVER_8B"
@@ -182,6 +184,7 @@ cmd_bench_cascade() {
     DECIDER_URL="$DECIDER_URL"
     DECIDER_CASCADE=1
     DECIDER_CASCADE_ACCEPT="$accept_thr"
+    DECIDER_CASCADE_DIRECT_MODE3="$direct_m3"
     V3_CACHE_VERSION="$cache_ver"
     BOOKSUM_API_URL="$BOOKSUM_API_URL"
     EXPECTED_MODEL="summ-8b"
